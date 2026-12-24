@@ -480,7 +480,8 @@ A default exclusion list skips reproducible folders such as `node_modules`,
 Python virtual environments, test coverage reports and build-tool caches. Its
 rules name what those tools write, not bare folder names, so a personal folder
 that shares a name with one (a `Coverage` folder of insurance papers, say) is
-still backed up. The list comes with Rewindle and changes only with an update.
+still backed up. It also skips Google Drive for desktop's cache on this PC.
+The list comes with Rewindle and changes only with an update.
 Change the schedule later in **Settings > Edit schedule**. On **Protection**,
 add or remove folders, or leave out parts of them.
 
