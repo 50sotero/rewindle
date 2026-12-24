@@ -343,9 +343,10 @@ password: `--insecure-no-password` on every Restic command, and never next to a
 password source, which Restic refuses only after it has run a password command.
 `restic_common.restic_base` builds the command line from the setting (with a
 password, the DPAPI password command; without one, the option alone), and
-`restic_child_environment` refuses a command that has both. `restore.py` and
-`refresh_recovery_tools.py` carry their own copy of the rule because they also
-run from the standalone recovery folder. `recovery_health.py` and
+`restic_child_environment` refuses a command that has both. `restore.py` carries
+its own copy of the rule because it also runs from the standalone recovery
+folder, and `refresh_recovery_tools.py`, whose checks of that folder
+`recovery_health.py` uses, has one too. `recovery_health.py` and
 `stale_lock_repair.py` follow it too, and `credential_repair.py` and
 `key_rotation.py` refuse a backup without a password at once, since it has no
 key to repair or rotate. The PowerShell side reads the field through
