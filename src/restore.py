@@ -1740,6 +1740,16 @@ _SEF_AVOID_OWNER_CHECK = 0x10
 _TOKEN_QUERY = 0x0008
 _TOKEN_USER = 1
 _TOKEN_ELEVATION = 20
+_ACCESS_ALLOWED_ACE = 0
+_ACCESS_DENIED_ACE = 1
+_INHERIT_ONLY_ACE = 0x08
+# Rights that let a program add or remove entries in a folder, or give itself the right to: add file, add folder,
+# delete child, change permissions, take ownership, generic all and generic write.
+_CHANGES_ENTRIES = 0x0002 | 0x0004 | 0x0040 | 0x00040000 | 0x00080000 | 0x10000000 | 0x40000000
+# SYSTEM, Administrators and TrustedInstaller: a program without elevation cannot act as any of them.
+_ADMINISTRATOR_SIDS = frozenset(
+    {"S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"}
+)
 # The target and the restore folder are held with list access and without delete sharing: Windows then
 # refuses to rename or delete them, or any folder above them. They never hold delete access themselves,
 # which would make Restic's own opens of the folder fail.
@@ -2177,6 +2187,38 @@ def _with_full_access(descriptor: Any, user_sid: str) -> ctypes.Array | None:
         native.local_free(pointer)
 
 
+def _only_administrators_change(descriptor: ctypes.Array) -> bool:
+    """Whether only Windows and Administrators can add or remove entries in the folder `descriptor` belongs to."""
+
+    native = _win32()
+    data = descriptor.raw
+
+    def number(offset: int, size: int) -> int:
+        return int.from_bytes(data[offset : offset + size], "little")
+
+    def trusted(offset: int) -> bool:
+        text = ctypes.c_void_p()
+        if not native.sid_to_string(ctypes.addressof(descriptor) + offset, ctypes.byref(text)):
+            raise _last_error()
+        try:
+            return ctypes.wstring_at(text.value) in _ADMINISTRATOR_SIDS
+        finally:
+            native.local_free(text)
+
+    # Where the owner and the permissions start in a self-relative descriptor; without either, anyone may.
+    owner, permissions = number(4, 4), number(16, 4)
+    if not owner or not permissions or not trusted(owner):
+        return False
+    offset = permissions + 8
+    for _ in range(number(permissions + 4, 2)):
+        kind, flags = data[offset], data[offset + 1]
+        if not flags & _INHERIT_ONLY_ACE and kind != _ACCESS_DENIED_ACE and number(offset + 4, 4) & _CHANGES_ENTRIES:
+            if kind != _ACCESS_ALLOWED_ACE or not trusted(offset + 8):
+                return False
+        offset += number(offset + 2, 2)
+    return True
+
+
 def _process_token_information(information_class: int) -> ctypes.Array:
     native = _win32()
     token = wintypes.HANDLE()
@@ -2288,7 +2330,8 @@ def _hand_back_entry(
 
     `scaffold_user` is given for a folder that was only recreated to hold what is restored (see scaffold_folders):
     its own protected permissions are kept, with full control for that account added, so the copy can be moved and
-    deleted, and what inherits below it is handed back like anything else. Nobody else gains access.
+    deleted, and what inherits below it is handed back like anything else. Nobody else gains access. The caller
+    gives it only for a folder no program can have swapped for another (see _hand_back_tree).
     """
 
     if attributes & _FILE_ATTRIBUTE_REPARSE_POINT:
@@ -2349,19 +2392,26 @@ def _hand_back_tree(
     parent: Any,
     scaffold: frozenset[tuple[str, ...]] = frozenset(),
     user_sid: str | None = None,
+    elevated: bool = True,
 ) -> None:
     """Hand back everything below an open folder, one open folder per level, without following any link.
 
     Each folder below gets its own permissions last, once everything inside it has been handed back. `scaffold`
     names the folders that only hold what is restored, which `user_sid` gets to manage.
+
+    A name alone does not show that a folder is one of those: where a program may add and remove entries, it can
+    move another folder into that name, even a locked one it cannot read. After an elevated restore the account
+    therefore gets a folder only if every folder above it, up to the restore folder, lets only Windows and
+    Administrators do that, as `C` and `C\\Users` do.
     """
 
-    stack: list[tuple[int, Any, Any, bool, tuple[str, ...]]] = [
-        (directory, parent, iter(_directory_entries(directory)), False, ())
+    # The last value of a level says that no program of the user's can have swapped what the folder holds.
+    stack: list[tuple[int, Any, Any, bool, tuple[str, ...], bool]] = [
+        (directory, parent, iter(_directory_entries(directory)), False, (), True)
     ]
     try:
         while stack:
-            handle, descriptor, entries, owned, above = stack[-1]
+            handle, descriptor, entries, owned, above, fixed = stack[-1]
             entry = next(entries, None)
             if entry is None:
                 stack.pop()
@@ -2372,18 +2422,22 @@ def _hand_back_tree(
                         _close(handle)
                 continue
             path = (*above, entry[0].casefold())
-            opened = _hand_back_entry(handle, descriptor, *entry, user_sid if path in scaffold else None)
+            opened = _hand_back_entry(handle, descriptor, *entry, user_sid if fixed and path in scaffold else None)
             if opened is None:
                 continue
             child, child_descriptor = opened
             try:
                 listing = iter(_directory_entries(child))
+                # Read while it still has the permissions Restic left: its new ones are written last.
+                inside = fixed and path in scaffold and (
+                    not elevated or _only_administrators_change(_read_security(child))
+                )
             except BaseException:
                 _close(child)
                 raise
-            stack.append((child, child_descriptor, listing, True, path))
+            stack.append((child, child_descriptor, listing, True, path, inside))
     finally:
-        for handle, _descriptor, _entries, owned, _above in stack:
+        for handle, _descriptor, _entries, owned, _above, _fixed in stack:
             if owned:
                 _close(handle)
 
@@ -2494,6 +2548,7 @@ class RestoreFolder:
                     _read_security(self.target_handle),
                     self.scaffold,
                     current_user_sid() if self.scaffold else None,
+                    process_is_elevated(),
                 )
             left: list[str] = []
             deadline = time.monotonic() + _MOVE_RETRY_BUDGET

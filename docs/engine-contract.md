@@ -100,12 +100,16 @@ open without delete sharing until the restore ends, so neither it nor any folder
 Administrators only (the user is added only when `restore.py` runs unelevated). Afterwards every restored item gets,
 through its own handle, the DACL it would inherit in the target, deepest first (a folder's own DACL is written after
 everything inside it), and is moved into the target by handle without replacing anything. Links are never followed,
-permissions Restic restored as protected are kept (a folder recreated only to hold what is restored, such as `C` and
-`C\Users` above a chosen item or a backed-up folder, also gets full control for the requesting user, so the copy can be
-moved and deleted; nobody else gains access), and a file with a second name (a hard link) is left as it is, so after
-an elevated restore it keeps the restore folder's administrator-only entries. A move that fails with access denied or a
-sharing violation is tried again for a few seconds. An item that still cannot move stays in that folder, which is then
-left visible and open, and the report is `partial` with an `error` that names the folder and says whether a name appeared
+permissions Restic restored as protected are kept, and a file with a second name (a hard link) is left as it is, so
+after an elevated restore it keeps the restore folder's administrator-only entries. One addition lets the copy be moved
+and deleted: a folder recreated only to hold what is restored (above a chosen item or a backed-up folder) whose
+permissions are protected also gets full control for the requesting user, and nobody else gains access. After an
+elevated restore that is done only where no program of that user can have moved another folder into its name: every
+folder above it, inside the restore folder, is owned by SYSTEM, Administrators or TrustedInstaller and lets only them
+add or remove entries. In practice that is `C\Users` and the profile folders in it; protected folders deeper down are
+left as restored. A move that fails with access denied or a sharing violation is tried again for a few seconds. An item
+that still cannot move stays in that folder, which is then left visible and open, and the report is `partial` with an
+`error` that names the folder and says whether a name appeared
 in the target meanwhile or another program was using the item. The report's `target` is still the chosen folder. If
 `restore.py` is stopped during the restore (a power cut, for example), the hidden folder stays in the target with its
 administrator-only DACL; nothing removes it automatically yet (`src/RECOVERY.md` says how to delete it). Other new
