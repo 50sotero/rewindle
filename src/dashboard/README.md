@@ -85,7 +85,10 @@ or when a running backup isn't finishing, the dashboard shows one Windows
 notification for each problem (a balloon from its notification-area icon, which
 Windows 10 and 11 show as a notification) and marks that icon: an amber
 triangle while something needs attention, a red disc while backups keep
-failing, with a dark ring so it reads on a light or dark taskbar. Selecting an alert opens Protection, unless a restore, run details or
+failing, with a dark ring so it reads on a light or dark taskbar. A folder
+change, key change or move that stopped part-way raises the amber triangle at
+once, without a notification of its own, and the icon's hover text says that
+backups are paused. Selecting an alert opens Protection, unless a restore, run details or
 the folder chooser is open; the alert keeps that until another balloon from
 Rewindle replaces it (Windows' report that a balloon closed is not used, since
 it can arrive for the balloon an alert replaced after the alert is up). An

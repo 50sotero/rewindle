@@ -774,8 +774,9 @@ The dashboard shows a pending journal on the Protection page and offers **Repair
 interrupted folder change**, which runs the manager with `-Recover`: it restores,
 reports which folders were not added or removed, and what was not left out or
 included again, and changes nothing else. While a key change is unfinished, the
-manager refuses to change folders or what is left out of them, and the
-Protection page points to Recovery readiness. A move of the backup location
+manager refuses to change folders or what is left out of them, the
+Protection page points to Recovery readiness, and Restore and Edit schedule are
+off, as their managers refuse its journal. A move of the backup location
 waits for an unfinished folder change, because it would rewrite the settings
 that change has to put back. A folder change's journal left in kept
 state belongs to a configuration that is gone: Setup removes the part-written
@@ -845,11 +846,14 @@ A backup drive that Windows gives another letter is not copied anywhere. When
 the chosen folder has the configured repository's path under another letter, the
 configured volume serial number answers at the new letter and not at the old
 one, the manager validates the configuration, recovery tools and repository ID
-where they are now, then points the configuration, runtime manifest, the
+where they are now (the repository is read with `--no-lock`, so a lock left when
+the drive was pulled out does not stop it), then points the configuration, runtime manifest, the
 recovery tools' copy of the configuration, `repository.json` and the recovery
 key's `Repository` line at the new letter under a journal in the state
 `rebinding`. It starts a new plan
-generation. Repair of an unfinished one restores the old letter everywhere,
+generation. The window offers this only for a drive with that serial number,
+and refuses any other folder before the Windows prompt while the backup drive is
+not connected. Repair of an unfinished one restores the old letter everywhere,
 the recovery tools' copy included, so it needs the backup drive, under any
 letter: without it nothing is changed and the journal, which alone holds the
 originals, is kept. Setup accepts the recovery tools beside such a folder the
@@ -1067,7 +1071,9 @@ engine profile have no clean-up. The requests, records and checks are in
   in a row, when no first backup is verified after two scheduled times, or when
   a running backup has made no progress for hours (or outlasts two later
   scheduled times), the dashboard shows one Windows notification per problem
-  and marks its tray icon amber or red until the problem is put right. A missed slot is
+  and marks its tray icon amber or red until the problem is put right. A folder
+  change, key change or move that stopped part-way raises the amber mark at once
+  and the icon's hover text says that backups are paused. A missed slot is
   explained from the run history and the task's `LastRunTime` and
   `LastTaskResult`, read best effort with the user's rights; a value that
   cannot be read leaves only "the backup didn't happen". A slot Windows is
