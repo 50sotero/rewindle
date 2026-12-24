@@ -1697,8 +1697,14 @@ namespace ResticBackuper.Dashboard
         // bind it to.
         private static string ReadConfiguredRepository()
         {
-            SourceConfiguration plan = ReadInstalledPlan();
-            return plan == null ? string.Empty : plan.RepositoryPath ?? string.Empty;
+            try
+            {
+                return SourceConfiguration.Load().RepositoryPath ?? string.Empty;
+            }
+            catch (Exception)
+            {
+                return string.Empty;
+            }
         }
 
         // The installed backup plan, or null when it cannot be read.

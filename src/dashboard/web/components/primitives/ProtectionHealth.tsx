@@ -183,8 +183,8 @@ export function protectionHealthItems(state: DashboardState, context: HealthCont
       timestamp: unavailable || cloudOptional ? '' : cloud.checkedAt,
       timestampLabel: cloudTone === 'success' ? 'Last verified' : 'Last checked',
       // Rewindle checks the off-site copy by itself (nothing on this page starts that check), so there is no button and nothing to wait for.
-      nextStep: cloudUnscheduled ? cloud.nextStep?.trim() || ''
-        : cloudOverdue ? cloudOverdue.nextStep
+      nextStep: cloudOverdue ? cloudOverdue.nextStep
+        : cloudUnscheduled ? cloud.nextStep?.trim() || ''
         : cloud.kind === 'Failed' ? cloud.nextStep?.trim() || `Make sure ${provider || 'the off-site location'} is available. Rewindle checks again automatically.`
         : cloud.kind === 'StatusUnavailable' ? 'Rewindle checks again automatically. The details below say what it found.' : '',
       reason: cloudProblem && !cloudUnscheduled ? briefReason(cloud.detail) : '',
