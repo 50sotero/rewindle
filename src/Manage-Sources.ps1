@@ -4,6 +4,9 @@ param(
     [string]$Add,
     [Parameter(Mandatory = $true, ParameterSetName = 'Remove')]
     [string]$Remove,
+    # Only put back a folder change that stopped part-way, so backups can run again. Changes nothing else.
+    [Parameter(Mandatory = $true, ParameterSetName = 'Recover')]
+    [switch]$Recover,
     [string]$ExpectedUserSid,
     [string]$ResultPath,
     [string]$RequestNonce,
@@ -893,21 +896,26 @@ function Assert-FileMatchesBytes {
 }
 
 function Write-SourceUpdateJournal {
-    param([byte[]]$Bytes, [string]$UserSid)
+    param([byte[]]$Bytes, [string]$UserSid, [string]$TransactionId)
     if ($Bytes.Length -le 0 -or $Bytes.Length -gt $journalMaximumBytes) {
         throw "The source-update journal is outside its supported size range: $($Bytes.Length) bytes."
     }
     if ([IO.File]::Exists($journalPath) -or [IO.Directory]::Exists($journalPath)) {
         throw 'A source-update recovery journal already exists.'
     }
+    # Written beside the journal and renamed into place, so a stop part-way never leaves a journal that can't be read.
+    foreach ($leftover in [IO.Directory]::GetFiles($stateRoot, 'source-update.journal.*.tmp')) {
+        [IO.File]::Delete($leftover)
+    }
+    $temporary = Join-Path $stateRoot "source-update.journal.$TransactionId.tmp"
     $stream = $null
     try {
         if ($isTestMode) {
-            $stream = [IO.File]::Open($journalPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+            $stream = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
         }
         else {
             $stream = [IO.FileStream]::new(
-                $journalPath,
+                $temporary,
                 [IO.FileMode]::CreateNew,
                 [Security.AccessControl.FileSystemRights]::Write,
                 [IO.FileShare]::Read,
@@ -918,14 +926,39 @@ function Write-SourceUpdateJournal {
         }
         $stream.Write($Bytes, 0, $Bytes.Length)
         $stream.Flush($true)
+        $stream.Dispose()
+        $stream = $null
+        [IO.File]::Move($temporary, $journalPath)
     }
     finally {
         if ($null -ne $stream) { $stream.Dispose() }
+        if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
     }
     Assert-NormalFile -File $journalPath
     if (-not $isTestMode) {
         Assert-ProtectedSourceUpdateAcl -Path $journalPath -UserSid $UserSid
     }
+}
+
+# True for an empty or cut-short journal, which earlier versions could leave by writing it in place.
+function Test-SourceUpdateJournalCutShort {
+    param([string]$UserSid)
+    Assert-NormalFile -File $journalPath
+    if (-not $isTestMode) {
+        Assert-ProtectedSourceUpdateAcl -Path $stateRoot -UserSid $UserSid
+        Assert-ProtectedSourceUpdateAcl -Path $journalPath -UserSid $UserSid
+    }
+    $length = (Get-Item -LiteralPath $journalPath -Force).Length
+    if ($length -eq 0) { return $true }
+    if ($length -gt $journalMaximumBytes) { return $false }
+    try {
+        [void](ConvertFrom-StrictJsonBytes -Bytes ([IO.File]::ReadAllBytes($journalPath)) `
+            -Description 'Source-update recovery journal')
+    }
+    catch {
+        return $true
+    }
+    return $false
 }
 
 function Get-ValidatedSourceUpdateJournal {
@@ -1021,6 +1054,7 @@ function Remove-DerivedTransactionStagingFiles {
     }
 }
 
+# Returns $false when no folder change was left unfinished, otherwise what putting it back undid.
 function Invoke-SourceUpdateRecovery {
     param([string]$UserSid)
     if (-not [IO.File]::Exists($journalPath)) {
@@ -1029,7 +1063,20 @@ function Invoke-SourceUpdateRecovery {
         }
         return $false
     }
+    if (Test-SourceUpdateJournalCutShort -UserSid $UserSid) {
+        # Nothing is published before the journal is whole and has been read back, so when the four files agree with one
+        # another there is nothing to undo. When they don't, this throws and the journal is kept.
+        $current = Get-ValidatedConfiguration -File $configPath -AllowOfflineNonCanary
+        [void](Get-ValidatedRuntimeManifest -Validated $current)
+        [void](Get-ValidatedRecoveryBundle -Validated $current)
+        [IO.File]::Delete($journalPath)
+        return [pscustomobject]@{ NotAdded = @(); NotRemoved = @() }
+    }
     $journal = Get-ValidatedSourceUpdateJournal -UserSid $UserSid
+    $oldSources = @((ConvertFrom-StrictJsonBytes -Bytes ([byte[]]$journal.Entries['protected_config'].OldBytes) `
+        -Description 'Old protected configuration in the source-update journal').sources)
+    $newSources = @((ConvertFrom-StrictJsonBytes -Bytes ([byte[]]$journal.Entries['protected_config'].NewBytes) `
+        -Description 'New protected configuration in the source-update journal').sources)
     $undoCount = 0
     foreach ($targetId in $journal.TargetIds) {
         $entry = $journal.Entries[$targetId]
@@ -1064,7 +1111,23 @@ function Invoke-SourceUpdateRecovery {
     if ([IO.File]::Exists($journalPath) -or [IO.Directory]::Exists($journalPath)) {
         throw 'The source-update recovery journal could not be deleted after full OLD-state verification.'
     }
-    return $true
+    return [pscustomobject]@{
+        NotAdded = @($newSources | Where-Object { $oldSources -notcontains $_ })
+        NotRemoved = @($oldSources | Where-Object { $newSources -notcontains $_ })
+    }
+}
+
+function Assert-NoPendingProtectedChange {
+    # An unfinished key change, move or plan change is bound to the configuration as it is: changing folders under one of
+    # them can leave it impossible to finish. The other managers refuse the same way.
+    foreach ($pending in @(
+        @('credential-rotation.journal.json', 'A key change didn''t finish, so your folders can''t be changed yet. Open Recovery readiness, choose Resume key rotation, then try again.'),
+        @('repository-relocation.journal.json', 'A move of your backup location didn''t finish, so your folders can''t be changed yet. Choose Repair interrupted move, then try again.'),
+        @('plan-migration.journal.json', 'A change to your backup plan didn''t finish, so your folders can''t be changed yet.')
+    )) {
+        $file = Join-Path $stateRoot $pending[0]
+        if ([IO.File]::Exists($file) -or [IO.Directory]::Exists($file)) { throw $pending[1] }
+    }
 }
 
 function Invoke-AtomicFileSet {
@@ -1106,7 +1169,7 @@ function Invoke-AtomicFileSet {
         targets = @($records)
     }
     [byte[]]$journalBytes = ConvertTo-Utf8JsonBytes -Value $journalDocument
-    Write-SourceUpdateJournal -Bytes $journalBytes -UserSid $UserSid
+    Write-SourceUpdateJournal -Bytes $journalBytes -UserSid $UserSid -TransactionId $transactionId
     [void](Get-ValidatedSourceUpdateJournal -UserSid $UserSid)
     Invoke-TestPauseBoundary -Boundary 'JournalPrepared'
     try {
@@ -1816,13 +1879,13 @@ try {
         Assert-ProtectedSourceUpdateAcl -Path $stateRoot -UserSid $currentSid
     }
 
-    if ($Action -ne 'List' -and [string]::IsNullOrWhiteSpace($Path)) {
+    if ($Action -in @('Add', 'Remove') -and [string]::IsNullOrWhiteSpace($Path)) {
         throw 'The add or remove path must not be empty.'
     }
     # Bind the result to the exact request before any protected state is touched. An installed run
     # always needs the dashboard's nonce-bound result channel; a disposable test may pass a nonce to
     # receive the same bound document on standard output.
-    $requestPath = if ($Action -eq 'List') { '' } else { Get-CanonicalLocalPath -Value $Path }
+    $requestPath = if ($Action -in @('List', 'Recover')) { '' } else { Get-CanonicalLocalPath -Value $Path }
     if (-not $isTestMode) {
         Initialize-ResultChannel -UserSid $currentSid -CanonicalPath $requestPath
     }
@@ -1833,10 +1896,12 @@ try {
     }
 
     $lockStream = Enter-RunLock -File $lockPath
-    [void](Invoke-SourceUpdateRecovery -UserSid $currentSid)
+    $recovered = Invoke-SourceUpdateRecovery -UserSid $currentSid
+    # After the recovery above, which puts the configuration back as the other journals know it.
+    if ($Action -in @('Add', 'Remove')) { Assert-NoPendingProtectedChange }
     $removalCandidate = if ($Action -eq 'Remove') { Get-CanonicalLocalPath -Value $Path } else { $null }
     $validated = Get-ValidatedConfiguration -File $configPath -RemovalCandidate $removalCandidate `
-        -AllowOfflineNonCanary:($Action -in @('Add', 'Remove'))
+        -AllowOfflineNonCanary:($Action -in @('Add', 'Remove', 'Recover'))
     $runtime = Get-ValidatedRuntimeManifest -Validated $validated
     $recovery = Get-ValidatedRecoveryBundle -Validated $validated
     $sources = [Collections.Generic.List[string]]::new()
@@ -1914,7 +1979,7 @@ try {
     }
 
     $userSources = @($sources | Where-Object { -not (Test-PathEqual -Left $_ -Right $validated.CanarySource) })
-    Write-ManagerResult -Response ([ordered]@{
+    $response = [ordered]@{
         ok = $true
         action = $Action.ToLowerInvariant()
         changed = $changed
@@ -1927,7 +1992,13 @@ try {
         canary_source = $validated.CanarySource
         required_sources = @($validated.CanarySource)
         sources = @($sources)
-    })
+    }
+    if ($Action -eq 'Recover') {
+        $response.recovered = [bool]$recovered
+        $response.not_added = @(if ($recovered) { $recovered.NotAdded })
+        $response.not_removed = @(if ($recovered) { $recovered.NotRemoved })
+    }
+    Write-ManagerResult -Response $response
 }
 catch {
     $failureMessage = $_.Exception.Message
