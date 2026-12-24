@@ -121,7 +121,8 @@ export function createSampleState(now = Date.now()): DashboardState {
       detail: 'Run missed backups • Wait for AC power',
     },
     // The sample's backups have a password, as a backup does unless the person chose otherwise (`?access=no_password|unknown` shows the others).
-    repository: { path: repositoryPath, volume: 'D:\\  •  Backup drive  •  96.0 GiB free', space: sampleSpace(), repositoryAccess: 'password' },
+    repository: { path: repositoryPath, volume: 'D:\\  •  Backup drive  •  96.0 GiB free', space: sampleSpace(), repositoryAccess: 'password',
+      recoveryKeyPath: 'C:\\Users\\you\\ResticBackuper-RecoveryKey.txt' },
     freshness: {
       title: 'Healthy', detail: `Last verified ${formatWhen(new Date(latest.started))}. Next scheduled ${formatWhen(next)}.`,
       state: 'Healthy', verifiedAt: new Date(Date.parse(latest.started) + latest.durationSeconds * 1000).toISOString(),

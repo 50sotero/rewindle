@@ -17,7 +17,7 @@ export type CommandName = 'ready' | 'refresh' | 'navigate' | 'setTheme' | 'toggl
   // and a path the search found. See the file-search block at the end of this file.
   | 'restoreFlowFindFiles' | 'restoreFlowFindMore' | 'restoreFlowFindClear' | 'restoreFlowPickFound'
   // Settings > About: opens the licenses folder beside the app. The host builds the path itself; the page sends none.
-  | 'openLicensesFolder'
+  | 'openLicensesFolder' | 'showRecoveryKey'
   // Settings > Old backups (clean-up of old backups). Only the dialogs' own buttons send retentionConfigure and retentionApply.
   | 'retentionConfigure' | 'retentionCheckNow' | 'retentionOpenReview' | 'retentionReviewPage' | 'retentionApply'
   | 'retentionCloseReview'
@@ -298,7 +298,9 @@ export interface DashboardState {
    * configuration, or one that names something else). The page claims nothing about protection for null (see repositoryAccess.ts, which
    * reads this strictly). Additive: an older host does not send it, which reads as null.
    */
-  repository: { path: string; volume: string; volumeReady?: boolean; space?: BackupSpaceState | null; repositoryAccess?: 'password' | 'no_password' | null };
+  repository: { path: string; volume: string; volumeReady?: boolean; space?: BackupSpaceState | null; repositoryAccess?: 'password' | 'no_password' | null;
+    /** Where the recovery key was saved, for backups with a password; null or absent otherwise. Additive: an older host does not send it. */
+    recoveryKeyPath?: string | null };
   /** How far back the backups in the backup location go, or null when that is not known for the plan and location in use. Additive: an older host sends nothing. */
   backupRange?: BackupRangeState | null;
   /** `CatchingUp`: a backup was missed while the PC was off, asleep or signed out, and Windows starts it by itself shortly (not a problem; an older host never sends it). */

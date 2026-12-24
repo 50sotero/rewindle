@@ -155,6 +155,9 @@ namespace ResticBackuper.Dashboard
         // written before the choice existed), "no_password", or null when the configuration names anything else. The page and the
         // texts never claim encryption, or its absence, for null (the engine refuses such a configuration anyway).
         public string RepositoryAccess { get; private set; }
+        // Where the recovery key was saved (recovery_key_file), for backups with a password; null otherwise, or when the
+        // configuration names no usable path. Only ever used to show the file in File Explorer: it is never opened or read.
+        public string RecoveryKeyPath { get; private set; }
 
         private SourceConfiguration()
         {
@@ -374,7 +377,8 @@ namespace ResticBackuper.Dashboard
                 Sources = sources,
                 RepositoryStorageMode = storageMode,
                 MinimumFreeBytes = minimumFreeBytes,
-                RepositoryAccess = ReadRepositoryAccess(document)
+                RepositoryAccess = ReadRepositoryAccess(document),
+                RecoveryKeyPath = ReadRecoveryKeyPath(document)
             };
         }
 
@@ -403,6 +407,55 @@ namespace ResticBackuper.Dashboard
                 return "no_password";
             }
             return null;
+        }
+
+        // The recovery key's path, when the backups have a password and the configuration names a file on a drive. Never throws.
+        internal static string ReadRecoveryKeyPath(IDictionary<string, object> document)
+        {
+            object value;
+            if (ReadRepositoryAccess(document) != "password" || !document.TryGetValue("recovery_key_file", out value))
+            {
+                return null;
+            }
+            string path = value as string;
+            if (path == null || path.Length < 4 || path.Length > 1024 || !char.IsLetter(path[0]) || path[1] != ':' || path[2] != '\\' ||
+                path.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || path.IndexOf('"') >= 0)
+            {
+                return null;
+            }
+            return path;
+        }
+
+        // Opens File Explorer with the recovery key selected. The path is the one the protected configuration names, and nothing
+        // of the file is read. False, with a sentence for the person, when it can't be shown.
+        public bool ShowRecoveryKey(out string error)
+        {
+            error = string.Empty;
+            if (RecoveryKeyPath == null)
+            {
+                error = "Rewindle doesn't know where a recovery key for these backups was saved.";
+                return false;
+            }
+            if (!File.Exists(RecoveryKeyPath))
+            {
+                error = "The recovery key isn't where Rewindle saved it (" + RecoveryKeyPath + "). If you moved it, keep that copy safe.";
+                return false;
+            }
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = "/select,\"" + RecoveryKeyPath + "\"",
+                    UseShellExecute = true
+                });
+                return true;
+            }
+            catch (Exception exception)
+            {
+                error = "File Explorer couldn't be opened. Details: " + exception.Message;
+                return false;
+            }
         }
 
         // Reads the storage mode and the reserve, both engines' way. Never throws for them. The reserve is a number of GiB, fractions

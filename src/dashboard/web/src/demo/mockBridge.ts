@@ -42,6 +42,7 @@ export function installSampleBridge(): void {
   const access = new URLSearchParams(window.location.search).get('access');
   if (access === 'no_password') state.repository.repositoryAccess = 'no_password';
   else if (access === 'unknown') state.repository.repositoryAccess = null;
+  if (state.repository.repositoryAccess !== 'password') state.repository.recoveryKeyPath = null;
   // What the host would answer to the command being handled when it says something on success.
   let answer = '';
   const idleStatus = JSON.stringify(state.status);
