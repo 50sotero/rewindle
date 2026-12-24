@@ -422,7 +422,7 @@ class CancellationTests(unittest.TestCase):
             and node.func.id in {"run_capture", "stream_command"}
         ]
         self.assertEqual(
-            sum(node.func.id == "run_capture" for node in restic_calls), 3
+            sum(node.func.id == "run_capture" for node in restic_calls), 4
         )
         self.assertGreaterEqual(
             sum(node.func.id == "stream_command" for node in restic_calls), 4

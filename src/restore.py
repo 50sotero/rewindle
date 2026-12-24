@@ -3773,14 +3773,13 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 report["result"] = "partial"
                 report["partial_target_retained"] = True
-                plain_reason = None
                 if access == "no_password" and returncode == RESTIC_WRONG_PASSWORD_EXIT:
                     # Restic opened these backups a moment ago (the queries above) and no longer does.
-                    plain_reason = NOW_ASKS_FOR_A_PASSWORD_MESSAGE
+                    report["error"] = NOW_ASKS_FOR_A_PASSWORD_MESSAGE
+                    if left_in_restore_folder:
+                        report["error"] += " " + restore_folder.left_message()
                 elif returncode == RESTIC_LOCKED_EXIT:
-                    plain_reason = LOCKED_MESSAGE
-                if plain_reason is not None:
-                    report["error"] = plain_reason
+                    report["error"] = LOCKED_MESSAGE
                     if left_in_restore_folder:
                         report["error"] += " " + restore_folder.left_message()
                 else:

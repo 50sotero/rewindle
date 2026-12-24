@@ -708,7 +708,8 @@ class NoPasswordRestoresThatResticEndsTests(FixtureCase):
     """Backups without a password, a restore that Restic itself ends: only exit code 12 says that they now ask for a password.
 
     The stand-in opens the backups for every query and then ends the restore (the drill's own restore too) after one item, with a
-    code of the test's choosing. Any other code keeps the exit-code words that every restore has had, and no word about a password.
+    code of the test's choosing. Exit code 11 says that the backups are locked; any other code keeps the exit-code words that
+    every restore has had. Neither says a word about a password.
     """
 
     config_access = "no_password"
@@ -734,7 +735,7 @@ class NoPasswordRestoresThatResticEndsTests(FixtureCase):
                 result, report, stderr = self.restored(f"restored-{code}")
                 self.assertEqual(code, result)
                 self.assertEqual(
-                    ("partial", True, code, self.ENDED.format(code=code)),
+                    ("partial", True, code, restore.LOCKED_MESSAGE if code == 11 else self.ENDED.format(code=code)),
                     (report["result"], report["partial_target_retained"], report["restic_exit_code"], report["error"]),
                 )
                 self.assertNotIn("password", report["error"].casefold())
@@ -751,7 +752,7 @@ class NoPasswordRestoresThatResticEndsTests(FixtureCase):
                 self.assertEqual(code, result)
                 report = json.loads((self.state / name).read_text(encoding="utf-8"))
                 self.assertEqual(
-                    ("partial", False, code, self.ENDED.format(code=code)),
+                    ("partial", False, code, restore.LOCKED_MESSAGE if code == 11 else self.ENDED.format(code=code)),
                     (report["result"], report["verified"], report["restic_exit_code"], report["error"]),
                 )
                 self.assertNotIn("password", report["error"].casefold())
