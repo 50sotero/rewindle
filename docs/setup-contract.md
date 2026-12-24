@@ -252,6 +252,8 @@ below, and the console shows the text the installer has always shown for it.
 | `repository_on_system_disk` | repository | The repository is on the Windows drive, or on another partition of the same physical disk. |
 | `repository_exists` | repository | The folder already holds a Rewindle repository. Setup reuses it and keeps its snapshots. |
 | `repository_access_differs` | repository | `-RepositoryAccess` contradicts how the backups already in the folder are recorded (`resolved.existing_repository_access`): "The backups in this location were made without a password. If they still open without one, Setup stops before changing anything. Choose no password to continue them, or choose another location." (for backups made with a password: "The backups in this location were made with a password. If they still need one, Setup stops before changing anything. Choose a password to continue them, or choose another location."). An install with that choice stops before changing anything when the backups still open the recorded way, with `repository_access_mismatch` (section 3.5); backups switched by hand since the records were written go on. Only a given parameter raises it; nothing is ever switched. |
+| `left_out_kept` | sources | The backup plan being continued left folders or files out of its folders (the uninstall saved the list, `left-out.json` in the state folder) and they will stay left out. Each is checked again: one that is no longer inside a chosen folder is dropped, so it is backed up. The message gives the count; the console form names them. |
+| `left_out_unreadable` | sources | That saved list can't be read, so nothing is left out. |
 | `webview2_missing` | environment | The WebView2 Runtime is missing; the install downloads it from Microsoft. |
 | `os_unsupported` | environment | Not 64-bit Windows 10 or 11. |
 | `environment_probe_failed` | environment | Part of `environment` could not be read; it is empty or null. `detail` says which. |
@@ -569,9 +571,14 @@ The result line has `type: "result"`, `ok`, `error` and:
 | `install_root` | The program folder. |
 | `removed` | `{ "install_root": bool, "scheduled_tasks": [names], "start_menu_shortcut": bool, "installed_apps_entry": bool }`; null on failure. `install_root` is false when the program folder was already gone (see below); `start_menu_shortcut` and `installed_apps_entry` are false when there was none or when it did not belong to Rewindle and was kept (with a warning). |
 | `kept` | What an uninstall never deletes, so a wizard can tell the user: `state_root` (`C:\ProgramData\ResticBackuper`: settings, history, restore canary), `repository`, `repository_access` (`password` or `no_password`, from the installed configuration, where a missing value means `password`; null when it could not be read or names a way of opening the backups that is not known), `recovery_key` (null for backups without a password, which have none), `recovery_tools` (paths from the installed configuration; null when it could not be read) and `cloud_verification_root` (null unless it exists). |
-| `warnings` | `uninstall_metadata_unreadable`, `shortcut_kept_unexpected_target`, `registration_kept_unexpected_owner`. |
+| `warnings` | `uninstall_metadata_unreadable`, `shortcut_kept_unexpected_target`, `registration_kept_unexpected_owner`, `left_out_not_saved` (the list of folders and files left out of the backups couldn't be saved for a reinstall). |
 
 **Leftovers of a removed program folder.** When `C:\Program Files\ResticBackuper` no longer exists but the Installed apps entry, the Start menu shortcut or a scheduled task under Rewindle's names remains, the uninstaller removes those instead of stopping with `not_installed` (which it still reports when nothing at all remains). Each leftover goes through the same ownership check as in a full uninstall, and one that is not provably Rewindle's is kept with a warning. This is what lets setup clear a `stale_registration` that would otherwise block a new install, since Windows' own uninstall entry points at the missing uninstaller.
+
+The folders and files a person left out of their protected folders are recorded in the installed configuration, which goes
+with the program folder, so the uninstaller first saves them in the state folder (`left-out.json`: `schema_version` 1,
+`plan_id`, `excluded_paths`), and removes that file when nothing is left out. An install that continues the same plan applies
+the list again (`left_out_kept`) and removes the file once it has verified the installation.
 
 Uninstall removes the **application**, not the backups. Tell the user so: the repository, its snapshots, the recovery key and
 the recovery tools stay, and a later install can reuse them. (Backups without a password have no recovery key: say "Your

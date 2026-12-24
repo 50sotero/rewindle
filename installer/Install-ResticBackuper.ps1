@@ -137,6 +137,7 @@ $repositoryParent = $null
 $recoveryTools = $null
 $repositoryPreviouslyInitialized = $false
 $preservedPlan = $null
+$keptExclusions = $null
 $sources = @()
 $useVss = -not $DisableVss
 $canarySource = Join-Path $stateRoot 'Canary'
@@ -2748,8 +2749,60 @@ function Get-PreservedPlanIdentity {
     return [pscustomobject]@{ plan_id = @($planIds)[0]; config_generation = $highest; last_success = $lastSuccess }
 }
 
+# The folders and files the person had left out of the backup plan this install continues, which Uninstall-ResticBackuper.ps1
+# saved in the state folder (left-out.json). Each is checked again against the folders being installed, by the rules the
+# backup engine holds it to (configured_exclusions in restic_common.py); one that no longer fits is dropped, so it is backed
+# up again. It never stops an install: a list that can't be read leaves nothing out.
+function Get-KeptExclusions {
+    $result = [pscustomobject]@{ paths = [string[]]@(); unreadable = $false }
+    if ($null -eq $preservedPlan) {
+        return $result
+    }
+    $path = Join-Path $stateRoot 'left-out.json'
+    try {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $result }
+        $item = Get-Item -LiteralPath $path -Force
+        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -gt 1MB) {
+            throw 'The saved left-out list is not a small normal file.'
+        }
+        $saved = [IO.File]::ReadAllText($path, [Text.UTF8Encoding]::new($false, $true)) | ConvertFrom-Json
+        if ($saved.schema_version -ne 1 -or $saved.plan_id -cne $preservedPlan.plan_id) { return $result }
+        $folders = @($configuredSources | Where-Object { -not [string]::Equals($_, $canarySource, [StringComparison]::OrdinalIgnoreCase) })
+        $kept = [Collections.Generic.List[string]]::new()
+        $total = 0
+        foreach ($value in @($saved.excluded_paths)) {
+            if ($value -isnot [string] -or $value.Length -gt 4096 -or $value -cnotmatch '^[A-Za-z]:(\\[^\\/:*?"<>|]+)+$' -or
+                $value -match '[\x00-\x1f]' -or @($value.Split('\') | Where-Object { $_.EndsWith(' ') -or $_.EndsWith('.') }).Count -gt 0) {
+                continue
+            }
+            # A lone surrogate can't be written into Restic's exclusion file.
+            try { [void][Text.UTF8Encoding]::new($false, $true).GetByteCount($value) } catch { continue }
+            # Inside exactly one of the folders being backed up (not one of them), and apart from the others left out.
+            $inside = @($folders | Where-Object {
+                (Test-IsWithin -Candidate $value -Parent $_) -and -not (Test-IsWithin -Candidate $_ -Parent $value)
+            })
+            $overlapping = @($kept | Where-Object {
+                (Test-IsWithin -Candidate $value -Parent $_) -or (Test-IsWithin -Candidate $_ -Parent $value)
+            })
+            if ($inside.Count -ne 1 -or $overlapping.Count -gt 0 -or (Test-IsWithin -Candidate $canaryFile -Parent $value)) { continue }
+            if ($kept.Count -ge 200 -or ($total + $value.Length) -gt 32768) { break }
+            $total += $value.Length
+            $kept.Add($value)
+        }
+        $result.paths = $kept.ToArray()
+    }
+    catch [UnauthorizedAccessException] {
+        # A plan made without administrator rights may not be let into the state folder; the install reads it again.
+        $result.unreadable = -not $PlanOnly
+    }
+    catch {
+        $result.unreadable = $true
+    }
+    return $result
+}
+
 # The configuration generation a reinstall over kept state writes. A generation names one backup scope: the folders and the
-# drives they are on, the exclusion list, this computer, and the backup location. A backup looks for the one before it only
+# drives they are on, the exclusion list, what is left out of the folders, this computer, and the backup location. A backup looks for the one before it only
 # within its generation (backup.py: --group-by host,paths,tags, with the generation's tag), and the Google Drive check, the
 # off-site copy, recovery readiness, the anomaly review and restore drills accept evidence of the current generation only. So
 # when the latest verified backup is of the highest generation the kept state records, and was made with exactly the scope of
@@ -2793,6 +2846,15 @@ function Get-ContinuedConfigGeneration {
             -not [string]::Equals($evidence.repository_volume_serial, [string]$Configuration['repository_volume_serial'], $ignoreCase) -or
             $evidence.exclude_file_sha256 -isnot [string] -or $evidence.exclude_file_sha256 -cne $excludeSha256) {
             return $next
+        }
+        # The same folders and files left out. A record of a backup made before anything could be left out names none.
+        $leftOut = @(if ($Configuration.Contains('excluded_paths')) { $Configuration['excluded_paths'] })
+        $leftOutThen = @(if ($null -ne $properties['excluded_paths']) { $evidence.excluded_paths })
+        if ($leftOut.Count -ne $leftOutThen.Count) { return $next }
+        $unmatched = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($item in $leftOut) { [void]$unmatched.Add([string]$item) }
+        foreach ($item in $leftOutThen) {
+            if ($item -isnot [string] -or -not $unmatched.Remove($item)) { return $next }
         }
         # The same folders, each on the drive it was on (the volume serial every backup checks it against).
         $configured = @($Configuration['sources'])
@@ -2895,6 +2957,7 @@ function Resolve-ProtectedBindings {
         Assert-NtfsProtectedPath -Path $protectedBinding[0] -Label $protectedBinding[1]
     }
     $script:preservedPlan = Get-PreservedPlanIdentity
+    $script:keptExclusions = Get-KeptExclusions
 }
 
 function Assert-RepositoryTarget {
@@ -3022,6 +3085,17 @@ function Get-InstallWarnings {
         if ($null -ne $differs) {
             $warnings += New-InstallFinding -Code 'repository_access_differs' -Field 'repository' -Message $differs -Path $repositoryPath
         }
+    }
+    if ($null -ne $keptExclusions -and $keptExclusions.paths.Count -gt 0) {
+        $what = if ($keptExclusions.paths.Count -eq 1) { '1 folder or file you left out before. You can include it' }
+            else { "$($keptExclusions.paths.Count) folders and files you left out before. You can include them" }
+        $warnings += New-InstallFinding -Code 'left_out_kept' -Field 'sources' `
+            -Message "Rewindle will keep leaving out $what again on the Protection page." `
+            -Console "Left out of the backups, as before: $($keptExclusions.paths -join '; ')"
+    }
+    elseif ($null -ne $keptExclusions -and $keptExclusions.unreadable) {
+        $warnings += New-InstallFinding -Code 'left_out_unreadable' -Field 'sources' `
+            -Message "The list of folders and files you had left out can't be read, so everything in your folders will be backed up. You can leave them out again on the Protection page after setup."
     }
     return $warnings
 }
@@ -4024,6 +4098,9 @@ try {
         $configuration['drivefs_my_drive_root'] = $DriveFsMyDriveRoot
         $configuration['drivefs_cache_directory'] = $DriveFsCacheDirectory
     }
+    if ($null -ne $keptExclusions -and $keptExclusions.paths.Count -gt 0) {
+        $configuration['excluded_paths'] = @($keptExclusions.paths)
+    }
     if ($null -ne $preservedPlan) {
         # The same generation when nothing the backups cover changed, the next one otherwise. It reads the exclusion list
         # just installed, which the payload manifest has checked.
@@ -4201,6 +4278,8 @@ try {
             Add-InstallWarning -Code 'recovery_key_not_readable_by_user' -Message $verificationDetail
         }
     }
+    # What was left out before is in the new configuration now. A failed install keeps the saved list for the next try.
+    try { [IO.File]::Delete((Join-Path $stateRoot 'left-out.json')) } catch { }
     Complete-InstallPhase 'verification' $verificationDetail
 
     if ($StartBackup) {
