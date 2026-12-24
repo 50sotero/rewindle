@@ -12,7 +12,8 @@ the run lock held, for one of these steps:
 ``apply-forget``
     Removes exactly the list the person saw and confirmed, by explicit backup IDs, after checking that the preview file
     is the one they saw, that the latest backup is a verified one with no open change review, that no change journal is
-    pending, and that a fresh read-only listing still gives the identical list. Anything else removes nothing.
+    pending, and that a fresh read-only listing still gives the identical list. Anything else removes nothing. Before the
+    first removal it records the attempt, so a clean-up that is cut off (a shutdown, a killed process) is not forgotten.
 ``apply-prune`` / ``apply-check`` / ``apply-record``
     Frees the space, checks the remaining backups, and records the outcome.
 
@@ -20,6 +21,10 @@ Restic's keep rules do not know which backups Rewindle checked. The list is ther
 checked backup is never removed when it is the only checked backup of a day, week or month that is kept, the newest
 backup before each unreviewed unusual change is kept, and the latest verified backup is always kept. Removing fewer
 backups than Restic proposes is always safe, because removal names each backup.
+
+A backup that stopped because the backup drive was too full made no backup, and nor did one that could not reach the
+backup location. When the latest run stopped for lack of space and every run since the latest verified backup was one of
+those, the gate stays open, because clean-up is how a full drive gets room again.
 """
 
 from __future__ import annotations
@@ -90,6 +95,11 @@ LOG_TAIL_BYTES = 64 * 1024
 MAX_LOGS = 20_000
 CLOCK_SLACK = timedelta(days=1)
 SUCCESS_STATES = frozenset({"success", "success_unchanged"})
+# The failure_code a backup records when the backup drive had too little free space (restic_common.RepositoryLowSpace).
+LOW_SPACE_CODE = "repository_low_space"
+# The codes of runs that may lie between the latest verified backup and a full drive without closing the gate: the drive
+# was full, or it was not there (unplugged, or another drive at its letter). None of them made a backup.
+NO_BACKUP_CODES = frozenset({LOW_SPACE_CODE, "repository_storage_unavailable", "volume_identity_mismatch"})
 LOCAL_NTFS = "local_ntfs"
 BACKUP_LOG_NAME = re.compile(r"^backup-([0-9]{8}T[0-9]{6}-[0-9a-f]{8})\.jsonl\.log$")
 RUN_KEY = re.compile(r"^[0-9]{8}T[0-9]{6}-[0-9a-f]{8}$")
@@ -423,11 +433,12 @@ def evaluate_gates(ctx: Context, evidence: Evidence | None) -> str | None:
         status = _read_protected_object(ctx, "status.json", MAX_EVIDENCE_BYTES)
     except RetentionError:
         status = None
+    if status is None:
+        return "last_backup_not_verified"
+    latest = status[0]
     if (
-        status is None
-        or status[0].get("run_id") != document.get("run_id")
-        or status[0].get("state") not in SUCCESS_STATES
-    ):
+        latest.get("run_id") != document.get("run_id") or latest.get("state") not in SUCCESS_STATES
+    ) and not _stopped_only_for_space(ctx, latest, document):
         return "last_backup_not_verified"
     if document.get("plan_id") != config["plan_id"] or document.get("config_generation") != config["config_generation"]:
         return "folders_changed"
@@ -437,6 +448,53 @@ def evaluate_gates(ctx: Context, evidence: Evidence | None) -> str | None:
     if finished is None or finished > ctx.now() + CLOCK_SLACK:
         return "clock_problem"
     return None
+
+
+def _log_failure_code(path: Path) -> str | None:
+    """The failure_code a backup's log ends with, or None when it records no failure."""
+    failures = [event for event in _tail_events(path) if event.get("wrapper_event") == "failure"]
+    code = failures[-1].get("failure_code") if failures else None
+    return code if isinstance(code, str) else None
+
+
+def _stopped_only_for_space(ctx: Context, status: dict[str, Any], verified: dict[str, Any]) -> bool:
+    """Whether the latest run stopped because the backup drive was too full, with no backup since the verified one.
+
+    Such a run made no backup, and clean-up of old backups is how a full drive gets room again. The latest run's status
+    must say so, and the log of every run since the verified one must say the drive was full or not there
+    (NO_BACKUP_CODES): a run that failed for any other reason, was cancelled or never finished its log still closes the
+    gate.
+    """
+    if (
+        status.get("state") != "failed"
+        or status.get("failure_code") != LOW_SPACE_CODE
+        or status.get("snapshot_created") is True
+        or status.get("snapshot_id")
+        or status.get("plan_id") != ctx.config["plan_id"]
+        or status.get("config_generation") != ctx.config["config_generation"]
+    ):
+        return False
+    verified_log = f"backup-{verified.get('run_id')}.jsonl.log"
+    latest_log = f"backup-{status.get('run_id')}.jsonl.log"
+    try:
+        found = _backup_logs(ctx)
+        if found is None:
+            return False
+        logs, names = found
+        if verified_log not in names:
+            return False
+        # After it: started in a later second (the name begins with the local start time), or written to later (UTC, so a
+        # clock change for summer time hides none, and two runs of one second are told apart).
+        written = os.lstat(logs / verified_log).st_mtime_ns
+        second = len("backup-YYYYMMDDTHHMMSS")
+        since = [
+            name for name in names
+            if name != verified_log
+            and (name[:second] > verified_log[:second] or os.lstat(logs / name).st_mtime_ns > written)
+        ]
+    except (OSError, RetentionError):
+        return False
+    return latest_log in since and all(_log_failure_code(logs / name) in NO_BACKUP_CODES for name in since)
 
 
 def authenticate_location(ctx: Context, repository_id: str) -> None:
@@ -699,6 +757,20 @@ def _tail_events(path: Path) -> list[dict[str, Any]]:
     return events
 
 
+def _backup_logs(ctx: Context) -> tuple[Path, list[str]] | None:
+    """The protected logs folder and the names of the backups' logs in it, oldest name first; None without the folder."""
+    logs = ctx.state / "logs"
+    try:
+        info = os.lstat(logs)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT:
+        raise RetentionError("records_unprotected", "the logs folder is not a normal folder")
+    ctx.acl_check(logs)
+    with os.scandir(logs) as entries:
+        return logs, sorted(entry.name for entry in entries if BACKUP_LOG_NAME.fullmatch(entry.name))
+
+
 def read_backup_records(
     ctx: Context, repository_id: str, confirmed: frozenset[str] | None
 ) -> BackupRecords:
@@ -711,16 +783,10 @@ def read_backup_records(
     is left out only when its run is one of `confirmed`, the runs that were there when they did (read_confirmed). That is
     a list of runs, not a time, so a clock that was wrong or was set back cannot clear a change nobody looked at.
     """
-    logs = ctx.state / "logs"
-    try:
-        info = os.lstat(logs)
-    except FileNotFoundError:
+    found = _backup_logs(ctx)
+    if found is None:
         return BackupRecords(set(), [], False)
-    if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT:
-        raise RetentionError("records_unprotected", "the logs folder is not a normal folder")
-    ctx.acl_check(logs)
-    with os.scandir(logs) as entries:
-        names = sorted(entry.name for entry in entries if BACKUP_LOG_NAME.fullmatch(entry.name))
+    logs, names = found
     complete = len(names) <= MAX_LOGS
     names = names[-MAX_LOGS:]
     checked: set[str] = set()
@@ -949,6 +1015,17 @@ def check_state_folder(ctx: Context) -> None:
     ctx.acl_check(ctx.state)
 
 
+def _named_changes(changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The changes a list names, at most MAX_EARLIER_CHANGES: the unusual ones ("hold") first, newest first, always with
+    the oldest of them, then the others. One tick confirms them all, so an unusual change is never cut for a newer backup
+    that only could not be compared."""
+    holds = [change for change in changes if change["kind"] == "hold"]
+    if len(holds) > MAX_EARLIER_CHANGES:
+        holds = holds[: MAX_EARLIER_CHANGES - 1] + holds[-1:]
+    others = [change for change in changes if change["kind"] != "hold"]
+    return (holds + others)[:MAX_EARLIER_CHANGES]
+
+
 def compute(ctx: Context, *, require_policy: bool = True) -> Computed:
     """Everything a preview says, without writing it. Gates first; Restic only when they are all open."""
     check_state_folder(ctx)
@@ -1015,7 +1092,7 @@ def compute(ctx: Context, *, require_policy: bool = True) -> Computed:
             "keep": [_item_document(item, with_reasons=True) for item in plan.keep],
             "earlier_changes": [
                 {"finished_utc": change["finished_utc"], "kind": change["kind"]}
-                for change in records.changes[:MAX_EARLIER_CHANGES]
+                for change in _named_changes(records.changes)
             ],
             "earlier_changes_unknown": unknown,
             "first_cleanup": confirmed is None,
@@ -1175,6 +1252,7 @@ def apply_forget(
     expected_remove_set_sha256: str,
     expected_remove_count: int,
     confirm_earlier_changes: bool,
+    request_nonce: str,
 ) -> dict[str, Any]:
     """Remove exactly the confirmed list, or nothing."""
     config = ctx.config
@@ -1258,6 +1336,13 @@ def apply_forget(
         return result
 
     result["free_bytes_before"] = ctx.free_bytes(Path(config["repository"]))
+    _record_attempt(
+        ctx,
+        request_nonce=request_nonce,
+        confirmed_count=len(confirmed),
+        files_confirmed=bool(confirm_earlier_changes),
+        free_bytes_before=result["free_bytes_before"],
+    )
     failed = False
     succeeded: list[str] = []
     for start in range(0, len(confirmed), FORGET_BATCH):
@@ -1335,6 +1420,72 @@ class _open_log:
         self.handle.close()
 
 
+def _write_history(ctx: Context, entry: dict[str, Any]) -> None:
+    """Add `entry` to the history, in place of any earlier entry of the same request, keeping the newest MAX_HISTORY."""
+    entries, readable = read_history(ctx)
+    if not readable:
+        entries = []
+    entries = [other for other in entries if other.get("request_nonce") != entry["request_nonce"]]
+    path = ctx.state / HISTORY_NAME
+    atomic_write_json(
+        path,
+        {
+            "schema": HISTORY_SCHEMA,
+            "schema_version": 1,
+            "plan_id": ctx.config["plan_id"],
+            "updated_utc": utc_now(),
+            "entries": (entries + [entry])[-MAX_HISTORY:],
+        },
+    )
+    ctx.acl_check(path)
+
+
+def _record_attempt(
+    ctx: Context,
+    *,
+    request_nonce: str,
+    confirmed_count: int,
+    files_confirmed: bool,
+    free_bytes_before: int,
+) -> None:
+    """Before the first removal: an entry saying a removal started and nobody can yet say what it removed.
+
+    apply-record replaces it under the same request. If the clean-up is cut off before that (a shutdown, a power cut, a
+    killed process), the entry stays: the dashboard says so, and the next list offers to free the space. The list on disk
+    goes too, since it may name backups that are no longer there.
+    """
+    daily, weekly, monthly = _policy_counts(_safe_policy(ctx))
+    now = utc_now()
+    _write_history(
+        ctx,
+        {
+            "request_nonce": request_nonce,
+            "started_utc": now,
+            "finished_utc": now,
+            "outcome": "partial",
+            "confirmed_count": confirmed_count,
+            "removed_count": 0,
+            "removed_set_sha256": set_digest(REMOVE_SET_DOMAIN, []),
+            "prune_completed": False,
+            "check_completed": False,
+            "check_unfinished": False,
+            "removal_unverified": True,
+            "prune_mode": "none",
+            "files_confirmed": files_confirmed,
+            "keep_daily": daily,
+            "keep_weekly": weekly,
+            "keep_monthly": monthly,
+            "free_bytes_before": free_bytes_before,
+            "free_bytes_after": None,
+        },
+    )
+    try:
+        (ctx.state / PREVIEW_NAME).unlink(missing_ok=True)
+    except OSError as error:
+        # The list stays; a removal from it still lists again first, and removes nothing when that differs.
+        _log(ctx, {"event": "preview_not_cleared", "error": sanitize(str(error))})
+
+
 def apply_prune(ctx: Context) -> dict[str, Any]:
     """Free the space of removed backups. With little room left, only wholly unused data is deleted, which needs
     almost no extra space; otherwise partly used data is also tidied, up to 5% left unused."""
@@ -1393,9 +1544,6 @@ def apply_record(
     """
     if outcome not in OUTCOMES:
         raise RetentionError("invalid_request", "unknown clean-up outcome")
-    entries, readable = read_history(ctx)
-    if not readable:
-        entries = []
     policy = _safe_policy(ctx)
     daily, weekly, monthly = _policy_counts(policy)
     free_after = ctx.free_bytes(Path(ctx.config["repository"]))
@@ -1419,19 +1567,7 @@ def apply_record(
         "free_bytes_before": free_bytes_before,
         "free_bytes_after": free_after,
     }
-    entries = (entries + [entry])[-MAX_HISTORY:]
-    path = ctx.state / HISTORY_NAME
-    atomic_write_json(
-        path,
-        {
-            "schema": HISTORY_SCHEMA,
-            "schema_version": 1,
-            "plan_id": ctx.config["plan_id"],
-            "updated_utc": utc_now(),
-            "entries": entries,
-        },
-    )
-    ctx.acl_check(path)
+    _write_history(ctx, entry)
     if files_confirmed:
         # The person said their files looked right: the backup runs there now are the ones they looked over. If this
         # cannot be recorded, the next list simply asks again.
@@ -1549,6 +1685,7 @@ def run_step(args: argparse.Namespace, ctx: Context) -> dict[str, Any]:
             expected_remove_set_sha256=remove_sha,
             expected_remove_count=count,
             confirm_earlier_changes=_required(args.confirm_earlier_changes, "--confirm-earlier-changes") == "1",
+            request_nonce=args.request_nonce,
         )
     if step == "apply-prune":
         return apply_prune(ctx)
