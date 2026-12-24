@@ -10,14 +10,20 @@ labels. Releases before 0.2.0 were published under the name ResticBackuper.
 ### Added
 
 - **Backup alerts.** When backups are overdue, paused or have failed three
-  times in a row, Rewindle shows one Windows notification for each problem and
-  marks its icon in the notification area, amber or red, until the problem is
-  put right. Protection says why a scheduled backup didn't run (the PC was off,
-  asleep or signed out, the backup drive was unplugged, or Windows couldn't
-  start it, with its error code) and what to do next, and the schedule card
-  says when Windows last started the backup. Settings > Backup plan > Backup
-  alerts chooses all notifications, problems only or none; the mark on the icon
-  stays.
+  times in a row, when no backup has been verified although two scheduled times
+  have passed, or when a running backup has made no progress for hours or is
+  still going two scheduled times later, Rewindle shows one Windows
+  notification for each problem and marks its icon in the notification area,
+  amber or red, until the problem is put right. Protection says why a scheduled
+  backup didn't run (the PC was off, asleep or signed out, the backup drive was
+  unplugged, or Windows couldn't start it, with its error code) and what to do
+  next, and the schedule card says when Windows last started the backup. With
+  backups in Google Drive, a missed backup says to start Google Drive for
+  desktop and sign in rather than to plug in a drive. When a drive that a
+  backup is waiting for comes back, Rewindle says so once, so you can choose
+  **Back up now**. Settings > Backup plan > Backup alerts chooses **All**
+  notifications, **Problems only** (no "Backup started" or "Backup verified")
+  or **Off** (no "Backup didn't finish" either); the mark on the icon stays.
 - **Backup drive space.** Protection and Settings show how much space your
   backups use (measured after each backup), how much is free on the backup
   drive (or in your Google storage) and about when it will be full at the rate
@@ -37,13 +43,20 @@ labels. Releases before 0.2.0 were published under the name ResticBackuper.
 - **Clean-up of old backups, off until you turn it on.** Settings has an Old
   backups card: choose how many days, weeks and months to keep, see exactly
   which backups would go and which stay, and confirm before anything is
-  removed. Windows asks for your permission each time. Nothing is removed
-  while the last backup didn't finish or needs a look, or while another
-  change is unfinished. It works for a backup location on a drive of this PC
-  (not yet for Google Drive), and installing, updating or reinstalling
-  Rewindle turns it off until you turn it on again. If a clean-up stops
-  part-way, it says what was removed and what is left to do. The backup drive
-  forecast takes away the space a clean-up frees, and how far back your
+  removed. Windows asks for your permission each time. Nothing is removed while
+  the last backup didn't finish or needs a look, or while another change is
+  unfinished. The exception is a backup that stopped for lack of space: you can
+  remove old backups then, unless your folders changed since your last checked
+  backup, that backup changed unusually many files, or a later backup was saved
+  without being checked or failed for another reason. It works for a backup
+  location on a drive of this PC (not yet for Google Drive), and installing,
+  updating or reinstalling Rewindle turns it off until you turn it on again. If
+  a clean-up stops part-way, it says what was removed and what is left to do;
+  one cut off by a shutdown is reported as unconfirmed, with **Finish freeing
+  space**. Backups made with an earlier choice of folders are counted
+  separately, so removing a folder doesn't free all of its space. The backup
+  drive forecast takes away the space freed by clean-ups that recur (one with
+  no other in the last 16 weeks is not taken away), and how far back your
   backups go is counted again after one. The earlier personal edition says
   clean-up isn't available.
 - **Restore can find a file in all your backups.** On the first step, choose
@@ -70,6 +83,37 @@ labels. Releases before 0.2.0 were published under the name ResticBackuper.
   have, with or without a password, keep the way they were made, and Rewindle
   never switches them. SECURITY.md has the details and a guide to switching an
   existing backup yourself with Restic.
+- **Leave folders and files out.** On Protection, **Leave something out…**
+  under a protected folder stops backing up one folder or file inside it, such
+  as virtual machine disks or raw recordings. Everything left out is listed
+  under its folder, where **Include again** brings it back. Earlier backups
+  still hold it; if clean-up of old backups is on, it offers them for removal
+  as they age. Windows asks for your permission for each change. The list is
+  kept across an uninstall and reinstall, and Setup says what stays left out.
+  Not available with the earlier personal edition.
+- **Restore shows its progress.** While a restore runs, Rewindle shows how much
+  has been copied and then that the copies are being checked. If the window is
+  closed or behind others, a notification says how the restore ended, and
+  **Exit Rewindle** asks first while a restore is running.
+- **Dates when browsing a backup.** Restore's file list shows when each item
+  last changed, with folders first and names in the order File Explorer uses.
+- **The recovery key is easier to find again.** For backups with a password,
+  Settings > Backup plan shows where the recovery key was saved, says to keep a
+  copy away from this PC and opens it in File Explorer. After a key change,
+  Recovery readiness asks you to replace your copy and can show the new key.
+- **Carry on with your backups on a new PC.** When the backups in the folder
+  you choose have a password this PC doesn't have, Setup asks for their
+  recovery key: choose the file, or type its password (the console installer
+  takes `-RecoveryKeyFile`). Setup checks that it opens them, keeps the
+  password for your account and takes over their backup plan, so every earlier
+  day stays listed under Restore. The backup folder and its recovery tools
+  brought from the old PC are secured for your account, also when the drive has
+  another letter. A new README section, **If this PC is lost or replaced**,
+  says what you need, and how to get your files back with Restic alone, also
+  from Google Drive.
+- Setup warns when the Windows account always has administrator rights (User
+  Account Control off, or the built-in Administrator), because the Rewindle
+  window can't open for it, and the message at start-up now says why.
 - Tests: one test (`tests/test_rclone_version_parity.py`) ties together the two
   places that read `rclone version`, the nightly Google Drive check and the
   installer that sets it up. It gives both the same outputs and fails if they
@@ -77,6 +121,26 @@ labels. Releases before 0.2.0 were published under the name ResticBackuper.
   1.65.0, so the two can't drift apart unnoticed.
 
 ### Changed
+
+- **An incomplete restore says why.** It names the reason (for example, the
+  drive ran out of space), how many items could not be restored and the first
+  of them, instead of an exit code.
+- **Back up now** is off, with the reason, while automatic backups are paused
+  or a change that stopped part-way is waiting to be finished, and pausing says
+  so first.
+- The footer says which day the status is from, and a window that stops
+  updating says when it last heard from Rewindle.
+- The dashboard targets .NET Framework 4.8, so it follows a move between
+  monitors with different scaling and uses the newer accessibility support. It
+  reads the backup task from Task Scheduler without starting a program every 30
+  seconds.
+- Checking your folders before a backup is faster, especially with many
+  folders.
+- The recovery key is headed with Rewindle's name and says what to do with it
+  on a new PC.
+- CI runs its checks as three jobs side by side instead of one long one, so a
+  pull request hears back sooner and a failure in one job no longer hides what
+  the others find. `windows-safety-tests` is still the check that has to pass.
 
 A pass over every page of the dashboard and Setup, so that nothing raises an
 alarm without saying what to do, each fact is said once, and the words are
@@ -119,20 +183,25 @@ ones a home user reads without a glossary.
   are stored only in the cloud, with a bounded check that never refuses a
   folder on a guess.
 - **Setup** renames its steps Protected folders and Automatic backups, explains
-  how to format a FAT32 or exFAT drive as NTFS, walks through OneDrive's
-  "Always keep on this device", marks the recovery key "Saved and checked",
-  ignores Enter on the Review page so a stray key press never installs, and
-  uses a slightly larger type scale, shared with the dashboard.
+  how to format a FAT32 or exFAT drive as NTFS, walks through "Always keep on
+  this device" for files that are only online, marks the recovery key "Saved
+  and checked", ignores Enter on the Review page so a stray key press never
+  installs, and uses a slightly larger type scale, shared with the dashboard.
 - **Restore** waits less at every step. The backup service's check of its own
   files walks each folder once instead of once per file in it (with the full
   Python library the earlier personal edition ships, that check alone took
-  about 7 seconds, and now takes under 1). Listing backups and
-  opening folders read through the cache the backup keeps, so only what is new
-  is fetched from the backup location, and they no longer write and remove a
-  lock file there (the run lock already keeps backups out meanwhile); a restore
-  keeps its lock, and the recovery drill still reads only the backup location.
-  While it works, the dialog says what each stage means instead of showing the
-  service's log line.
+  about 7 seconds, and now takes under 1). Opening a folder in a backup starts
+  Restic once instead of three times. Listing backups and opening folders read
+  through the cache the backup keeps, so only what is new is fetched from the
+  backup location, and they no longer write and remove a lock file there (the
+  run lock already keeps backups out meanwhile); a restore keeps its lock, and
+  the recovery drill still reads only the backup location. While it works, the
+  dialog says what each stage means instead of showing the service's log line.
+
+### Removed
+
+- The retired local-mirror sync script and its upload verifier, which no
+  release ever included.
 
 ### Fixed
 
@@ -164,14 +233,13 @@ ones a home user reads without a glossary.
   started Windows PowerShell for the check itself, and a program started that
   way shows a console window for a moment, even when told to hide it. With
   Windows Terminal as the default terminal a whole terminal window opened, at
-  03:00 or whenever Windows made up for a missed night, over a full-screen
-  game too. The check now starts through the task launcher the backup uses,
-  which runs it without any window and with Windows' own settings only, and
-  ends every program it started when the task is stopped. Setting the check up
-  also records which rclone it uses and refuses one older than 1.65.0, which
-  can't read Google Drive's file checksums. A check set up with an earlier
-  version opens the window until it is set up again, as Rewindle's guide to
-  Google Drive describes.
+  03:00 or whenever Windows made up for a missed night, over a full-screen game
+  too. The check now starts through the task launcher the backup uses, which
+  runs it without any window and with Windows' own settings only, and ends
+  every program it started when the task is stopped. Setting the check up also
+  records which rclone it uses and refuses one older than 1.65.0, which can't
+  read Google Drive's file checksums. A check set up with an earlier version
+  stops opening it once Rewindle is updated, which schedules the check again.
 - **The nightly Google Drive check can pass.** The check proves the copy in
   Google Drive can be restored by restoring a small test file from it, and the
   backup program also rebuilt each folder above that file with its original
@@ -305,20 +373,22 @@ ones a home user reads without a glossary.
   cancelled, Rewindle is still running in the notification area; before, it
   had already quit.
 - **Dashboard buttons and lists behave.** "See what happened" under a failed
-  backup stayed greyed out until a run was picked in Activity; it now opens that
-  run's details at once. A double-click on Back up now, Stop backing up, Add
-  folder, Restore now and the other buttons that ask for something sent the
+  backup stayed greyed out until a run was picked in Activity; it now opens
+  that run's details at once. A double-click on Back up now, Stop backing up,
+  Add folder, Restore now and the other buttons that ask for something sent the
   request twice, so a second confirmation opened or a red "wait" message stayed
-  on screen. Each of them now stays off until its first press has been answered,
-  and Rewindle never starts a second folder change while one is waiting for
-  Windows approval. When the backup status can't be read, Protection no longer
-  adds "No verified backup yet" under it. "Last 7 days" and the other ranges in
-  Activity move on at midnight instead of turning into fixed dates. Restore
-  lists the newest 50 backups, with **Show older backups** for the rest, so a
-  long backup history no longer slows the window down; the search still looks
-  through all of them. Review restore and Restore now check the restore folder
-  without freezing the window while a sleeping drive wakes up, and the restore
-  still starts only if that check passes.
+  on screen. Each of them now stays off until its first press has been
+  answered, and Rewindle never starts a second folder change while one is
+  waiting for Windows approval. Double-clicking **Close** or **Browse** in
+  Restore, or pressing Escape twice, no longer leaves it showing an error, or
+  hidden while still open. When the backup status can't be read, Protection no
+  longer adds "No verified backup yet" under it. "Last 7 days" and the other
+  ranges in Activity move on at midnight instead of turning into fixed dates.
+  Restore lists the newest 50 backups, with **Show older backups** for the
+  rest, so a long backup history no longer slows the window down; the search
+  still looks through all of them. Review restore and Restore now check the
+  restore folder without freezing the window while a sleeping drive wakes up,
+  and the restore still starts only if that check passes.
 - **Restoring a file or folder with square brackets in its name works.**
   Choosing something like `Photos [2020]` or `Notes[1].txt` restored nothing,
   or a different item with a similar name (`Photos 2`, `Notes1.txt`), and the
@@ -354,6 +424,239 @@ ones a home user reads without a glossary.
   letters outside English, such as an accented letter or the euro sign, the
   way rclone reads it; before, rclone received the wrong bytes and could not
   open its configuration.
+- **Browsing a backup's folders works.** In Restore, Browse files and the "Go
+  straight to" buttons answered "That folder could not be opened" for every
+  folder, so single files and folders couldn't be picked by browsing. A folder
+  no longer lists itself, and going straight to a folder that the chosen backup
+  doesn't have says that it isn't in that backup.
+- **Restore copes with names in any language.** A folder holding a name with an
+  accent, a curly apostrophe, an emoji or non-Latin letters couldn't be opened,
+  and a search that matched such a name failed. When a backed-up folder's own
+  path had one (a user folder such as José), the dashboard couldn't even list
+  the backups. With such a letter in the backup folder's path, an update or a
+  reinstall refused the folder, saying the recovery tools folder held files
+  from something else, after Reinstall or repair had already removed the app.
+- **Much larger folders open in Restore, and the filter searches all of them.**
+  A folder with about 20,000 files directly in it couldn't be opened. About
+  twice as many now fit, and past that Rewindle says to tick the folder itself
+  or to use Find a file. In a folder with more than 1,000 items the filter
+  looked only at the first 1,000, so it said "No matching files" for files that
+  were in the backup.
+- **A restore that runs into trouble says why and keeps its result.** A restore
+  onto a drive that fills up, or with thousands of file errors, no longer fails
+  because Restic wrote too much, and a source drive that can't be read no
+  longer stops a restore to another drive. A temporary file left behind by a
+  power cut no longer blocks every later restore, clean-up or move of the
+  backup location. A folder left by an unfinished restore is named as such, and
+  the advice after choosing a system folder no longer suggests Documents.
+  Restored copies of folders such as C:\Users can be moved and deleted by the
+  person who restored them, and `restore.py` run by hand shows Restic's output
+  and its password question.
+- **A backup cut off part-way no longer stops every later one.** After a power
+  cut, a forced shutdown or an unplugged drive, Restic's leftover lock made
+  later backups, checks, clean-ups or restores fail until someone repaired it.
+  The next backup, clean-up, restore or Setup reinstall now removes a lock that
+  Restic judges stale, and never while Restic is running. **Repair stale
+  locks** also works when there is a lock: Recovery readiness could not read
+  Restic's list of locks, so the button stayed dimmed.
+- **A locked or unreachable backup is no longer blamed on the saved password.**
+  Rewindle says the backups are locked, or that it couldn't open them, and
+  keeps the password wording for a password that really doesn't open them. A
+  restore that can't start says which of these it was, instead of "Restore
+  report is not bound...".
+- **The PC stays awake while Rewindle works.** A backup, Google Drive check,
+  restore, location move or clean-up is no longer paused by the idle sleep
+  timer. You can still put the PC to sleep yourself, and some PCs on battery
+  still sleep a few minutes after their usual timeout.
+- **A backup that can't start now says so.** A renamed or missing backup
+  folder, another drive at its letter, a program file removed by antivirus, or
+  a change to your folders or backup location that was cut short used to leave
+  nothing in Activity or the logs. Each is now recorded as a failed backup,
+  with what to do, and a backup cut short, for example by a shutdown or power
+  cut, appears as **Interrupted**.
+- **A stopped backup says what is really wrong.** A drive unplugged or filled
+  during a backup is reported as that, not as a failed backup step or check,
+  and online-only files, a protected whole drive and a full PC drive holding
+  Google Drive's cache each have their own message, instead of a missing folder
+  or a full backup drive. Run details show Restic's own reason.
+- **The first backup shows its progress and time left** instead of staying at
+  4% while it calculates, and the first steps of a backup no longer say that
+  Rewindle doesn't recognise the current step. The dashboard that starts when
+  you sign in now runs at normal priority (after the next update or reinstall).
+- **Unusual changes can no longer slip past.** Each backup is now compared with
+  your last checked backup, so files changed or encrypted before an unfinished
+  or cancelled run are still counted and held for review. The warning stays
+  until you confirm it instead of disappearing after the next backup, Activity
+  and run details mark the backup that changed far more than usual, and the
+  warning says when the last backup before the change finished.
+- **A failed check of your saved data is no longer forgotten.** Rewindle reads
+  the same part again until it passes, and Recovery readiness shows the check
+  as failed until then, instead of the next run checking a different part and
+  reporting Verified.
+- **A replaced or reformatted drive no longer stops backups for good.**
+  Rewindle now says that the drive changed, and **This is the new drive** on
+  Protection lets backups carry on, after you confirm and Windows asks for your
+  permission.
+- **Folders that could never be backed up are refused when you choose them.** A
+  whole drive, a folder Rewindle always leaves out (such as one inside
+  node_modules) and, with open-file backup on, a folder on a USB stick, memory
+  card or non-NTFS drive are refused with the reason, instead of failing later
+  or being backed up empty. Removing your only folder is no longer offered;
+  Rewindle says to add the new folder first.
+- **OneDrive folders are explained.** Rewindle and Setup say that OneDrive
+  folders can't be backed up yet, instead of suggesting you download their
+  files. Setup no longer selects a folder OneDrive keeps and then refuses it as
+  a link, and one you add is explained, with a button to leave it out.
+- **A folder change that can't be confirmed is no longer reported as "nothing
+  changed".** Rewindle reads its settings again and says what it can see, and a
+  removal no longer keeps saying it is waiting for the Windows prompt after you
+  answered it.
+- **A folder change, move or key change that stops part-way can be finished.**
+  Backups stayed paused with nothing that said why or put it right. Protection
+  now says which change didn't finish: **Repair interrupted folder change**
+  puts the folder list back as it was, and **Resume key rotation**, now always
+  available while a key change is waiting, finishes that one. Until then
+  folders can't be added, removed, left out or included again, and Change
+  location waits. A key change that fails before anything on the PC changed no
+  longer pauses backups. Setup and the uninstaller ask you to finish a stopped
+  change first. If Rewindle was already removed, the install finishes an
+  unfinished key change, or puts back the password from before it when you
+  chose other backups; a change it can't finish it sets aside, or it stops, and
+  says what to check.
+- **Rewindle keeps working after a reinstall or update.** Installing over the
+  kept records took away permissions Rewindle needs, so Restore, Edit schedule,
+  folder changes, Cancel backup, Change location and clean-up were refused
+  afterwards, the next key change could stop every backup, confirming unusual
+  changes was refused, and the recovery check turned red, asked you to confirm
+  changes you had already confirmed or couldn't read your restore drill
+  history. Installing again also repairs a PC already in that state.
+- **A reinstall keeps your folders, backup time and open-file setting.** Setup
+  started again from the suggested folders and 02:00, so a folder you had added
+  could silently stop being backed up. It now fills in what you had, also the
+  time from earlier alphas, shows a folder that is no longer on the PC and
+  names, before installing, any you leave out. Setup can't take a folder with a
+  semicolon in its name; add it again in Rewindle afterwards.
+- **Reinstall or repair checks before it removes anything.** Rewindle is
+  removed only if Setup can install again on your backup location. Until it
+  has, Setup says that backups are off, also after a cancel or a failure, and
+  asks before closing.
+- **Trying again keeps your earlier backups.** Reinstalling before the first
+  backup, or trying again after an install that failed, goes on with the
+  backups already in the folder instead of starting a second history that hides
+  their earlier days.
+- **Uninstall leaves running work alone and can be run again.** It removes
+  nothing while a restore, move, clean-up or key change is running. If a file
+  is still in use, it keeps what it needs to try again, from Installed apps
+  too, instead of leaving a folder that neither Setup nor Uninstall would
+  touch, and an install cut off while copying files can be uninstalled. Setup
+  uses its own uninstaller unless the installed version is newer.
+- **Backups on a nearly full drive can be connected again.** Setup now warns
+  about the low space instead of saying the drive isn't available, and doesn't
+  start a first backup there; backups run once there is more room. It says your
+  earlier backups are on a drive only when it finds them, and no longer says
+  your folders probably won't fit when you carry on with existing backups.
+- **Setup says why something failed.** A failed backup location step keeps its
+  reason, and over existing backups it is no longer reported as a recovery key
+  failure. Why an installation failed is in Setup's log, which also keeps the
+  log of the run before. When Setup can't prepare its protected copy, it says
+  why and that nothing was changed.
+- **Setup keeps the recovery key in view.** Closing it while a new key is still
+  only on this PC asks first, and the last page keeps its warning after a copy
+  saved to this PC or to the backup drive. A restarted graphics or helper
+  process no longer stops Setup, and if its page is lost after installing, the
+  window says Rewindle is installed and where your recovery key is.
+- **Setup works in more situations.** It works when your temporary folder has
+  been moved, or when you choose Run as administrator, and stops with an
+  explanation when it runs as another account than the one signed in to
+  Windows. A standard account is told at the start that it can't set Rewindle
+  up, why another account's password won't help, and to sign in again once it
+  has been made an administrator. The elevated window of the console installer
+  or uninstaller now waits for Enter, so you can read it. A backup location
+  inside a protected folder is pointed out where you choose it, and cancelling
+  while Setup checks your choices is no longer described as a refused Windows
+  prompt.
+- **A backup folder on an ordinary drive lettered G: works.** Setup and Change
+  location accepted it, and then every backup and restore refused it as if it
+  were Google Drive. Only a folder inside `G:\My Drive` is treated as Google
+  Drive now.
+- **A backup drive that gets a new letter no longer needs Disk Management.**
+  Choose Change location and pick your backup folder on it: Rewindle checks
+  that it is the same drive and uses it there, copying nothing, and writes the
+  new folder into your recovery key. Setup accepts that folder too, and the
+  "drive isn't connected" messages say what to do. If the change stops
+  part-way, connect the drive and choose Repair.
+- **Moving your backups holds up better.** A move that stops part-way no longer
+  gets stuck when the new drive is unplugged or dies, a file is locked during
+  the clean-up, the PC restarts or a temporary file is left behind: your
+  backups in the old location are kept, and Rewindle says where part of a copy
+  may be left. Moving to Google Drive from the app works (Rewindle proposes a
+  new folder inside the one you choose), and a later move back to Google Drive
+  is no longer refused because of recovery tools left from before. A drive that
+  isn't NTFS, a folder that isn't empty, too little space or recovery tools
+  already next to it are refused before Windows asks for your permission. A
+  large move reads each side in full once instead of several times over, its
+  progress bar keeps moving, and it is no longer undone because Rewindle was
+  reading its progress as it was written.
+- **Recovery readiness stays right after keys, folders or the location
+  change.** After a key rotation, changing a folder or moving your backups
+  turned the check red. A move now writes the new folder into your recovery
+  key, and for a key that still names an old folder the window offers **Update
+  recovery key**. With the backup drive unplugged, the check now says to
+  connect it instead of "Recovery-health field is missing", and changes you
+  have confirmed are no longer reported as waiting for you.
+- **A failed repair says why.** **Repair active credential** failed without a
+  message, and the other key repairs didn't give a reason. Each now says what
+  stopped it, such as a running backup, another Windows account or a backup
+  drive that isn't connected.
+- **Setup can finish when the kept password can't be read.** A saved password
+  made for another Windows account, or damaged, is written again from your
+  recovery key when the key opens those backups, and new backups in another
+  folder get a new one.
+- **The manual restore instructions work as written.** For backups on a drive
+  in this PC or a USB drive, the commands failed with "Access is denied" unless
+  PowerShell ran as administrator. The instructions now say so, and the
+  commands that only read add `--no-lock`.
+- **The Google Drive check keeps up with updates and moves.** An update or a
+  reinstall schedules the check again, or says that it couldn't, and the
+  Off-site copy card says when the check isn't scheduled. A newer backup that
+  didn't finish no longer fails it: it restores its test file from the latest
+  verified backup, and the card doesn't say your backup settings changed. After
+  you move your backups off Google Drive, the card stops showing that copy, the
+  nightly check ends without reporting a failure, and uninstalling, updating or
+  reinstalling is no longer refused because of its task. Setting the check up
+  tries the password and sign-in, so a mistake shows then rather than at the
+  next nightly check, and `-ReplaceAssets` sets it up again.
+- **Back up now, Cancel backup and schedule changes say what happened.** When
+  **Back up now** starts nothing, the message says what Windows recorded (busy
+  with another job, the program couldn't start, the drive isn't connected, or a
+  code) instead of always suggesting AC power. **Cancel backup** no longer says
+  the backup had finished when the schedule couldn't be read, and a failed
+  schedule change says whether the schedule was left unchanged, put back, or
+  needs checking.
+- Moving the backup time earlier and restarting Rewindle no longer reports an
+  overdue backup for a time that never existed, opening Rewindle while it is in
+  the notification area brings up its window at once, and hidden animations no
+  longer run during every backup.
+- **Save problem report makes a file again.** It ended in a self-check error
+  once a backup or dry run had run, after the Google Drive check had run, or
+  with a Windows account or computer name such as User, Ken, Pat, Ted or Val.
+  It stays available while an unfinished backup-location move is recorded and
+  nothing is running, and no longer keeps names that follow an apostrophe or a
+  semicolon in a path, such as the files in a folder called "Kids' school" or
+  "Tax; divorce".
+- **Backup logs no longer fill up with progress lines.** About ten were written
+  a second, so logs grew for good and Run details and problem reports lost the
+  early errors of a long backup. One a minute is now kept. Logs written before
+  stay as they are.
+- **Zoom, contrast themes and screen readers.** At 175-200% on a small screen,
+  the folder chooser, run details, Restore and clean-up dialogs no longer cut
+  off their bottom buttons; in a very short window the whole dialog scrolls. In
+  Windows contrast themes the selected backup in Restore is readable again, and
+  the clean-up list shows which of To remove and Staying is selected. With a
+  screen reader, Setup no longer reads folder sizes and file counts over and
+  over while it measures.
+- The architecture page told you to move the recovery key, which stops restores
+  in Rewindle. Copy it and leave the original in place, as the README says.
 
 ### Security
 
@@ -424,6 +727,40 @@ ones a home user reads without a glossary.
   The GitHub workflows now run only actions pinned to an exact commit, and the
   release workflow publishes a signed record of how each download was built,
   which `gh attestation verify` checks. Releases are still not code-signed.
+- **A backup no longer goes through a link.** If a protected folder, or a
+  folder above it, has been replaced by a junction or symbolic link, the run
+  stops, names the link and backs up nothing, and each protected folder is held
+  open until Restic has read it. Before, a link above a folder was followed
+  with administrator rights, and a folder that had become a link was saved as
+  an empty entry. Under Protected folders you can add the real folder and
+  remove the linked one.
+- **The tasks that run with administrator rights start a native program.** The
+  backup and Google Drive check tasks started a .NET launcher, into which a
+  program running as you could load its own code. Building from source now also
+  needs the Visual C++ compiler. SECURITY.md says what still applies to the
+  actions you approve at a Windows prompt.
+- **Restic 0.20.0, and safer restores.** Restic 0.19.1 could be made to write
+  outside the folder you chose. Rewindle also refuses, before writing anything,
+  a restore where a link and another item have the same name apart from capital
+  letters, or where a name holds a colon. If the record of one backup is
+  damaged, Rewindle still lists, searches and restores the others, and says how
+  many it left out; moving the backup folder is then refused before anything is
+  copied.
+- **Only Administrators can change Rewindle's protected records.** A program
+  running as you could write the record of reviewed changes and silence the
+  warning about unusual changes. Key rotation records and a repaired password
+  file could be changed the same way.
+- **A program running as you can no longer redirect Setup's permission
+  changes.** During an install your account could write to Rewindle's folders
+  before Setup reset their permissions as administrator, so a planted link
+  could aim that at other folders. Your account can now only read them, Setup
+  refuses a link it finds in or above one, and it holds each folder in place
+  while it works, so a folder above it can't be swapped for a link.
+- **Releases and protected results are checked more strictly.** The release
+  workflow builds and attests a release only from a tag named `v` followed by
+  the contents of `VERSION`, on a commit whose CI run passed. The repository,
+  restore and clean-up managers check the permissions on their protected
+  results as strictly as the other managers do.
 
 ## [0.2.0-alpha.2] - 2026-10-08
 
