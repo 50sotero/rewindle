@@ -882,13 +882,13 @@ class UnarchivableLinkScanTests(unittest.TestCase):
         )
         links = result["unarchivable_links"]
         self.assertEqual([{"relative_path": "ok", "tag": "lx_symlink"}], links["candidates"])
-        self.assertEqual(14, links["found"])
+        self.assertEqual(13, links["found"])
         self.assertEqual(
             {
                 "case_twin": 6,
                 "control_character": 3,
                 "invalid_unicode": 1,
-                "trailing_dot_or_space": 3,
+                "trailing_dot_or_space": 2,
             },
             links["not_left_out_reasons"],
         )
@@ -906,7 +906,6 @@ class UnarchivableLinkScanTests(unittest.TestCase):
                 ("lone\udc80", "invalid_unicode"),
                 ("solo ", "trailing_dot_or_space"),
                 ("...", "trailing_dot_or_space"),
-                ("dir \\inside", "trailing_dot_or_space"),
             },
             {
                 (sample["relative_path"], sample["reason"])

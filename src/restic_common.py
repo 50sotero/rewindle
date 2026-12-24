@@ -251,6 +251,12 @@ class SourceOnlineOnly(SourcePreflightFailed):
     failure_code = "source_online_only"
 
 
+class SourceNamesUnreadable(EngineFailure):
+    """Protected files or folders have names ending in a dot or a space, which Restic cannot read: the backup lacks them."""
+
+    failure_code = "source_name_unreadable"
+
+
 class RepositoryAccessMismatch(EngineFailure):
     """Backups set up without a password now ask for one (changed outside Rewindle, or replaced by other backups)."""
 
@@ -1297,6 +1303,9 @@ def scan_cloud_placeholders(
         "excluded_directories_skipped": 0,
         "vanished_entries_skipped": 0,
         "samples": [],
+        # Files and folders whose names end in a dot or a space: not in the backup.
+        "unreadable_name_count": 0,
+        "unreadable_names": [],
     }
 
     def record_sample(path: str | Path, classification: str, **details: Any) -> None:
@@ -1409,6 +1418,17 @@ def scan_cloud_placeholders(
                                 winerror=getattr(error, "winerror", None),
                                 errno=getattr(error, "errno", None),
                             )
+                        continue
+                    # Restic asks Windows for each item by its full path, which drops dots and spaces at the end of a
+                    # name. So it never reads this one, and says nothing, or reads the item without them in its place.
+                    # (A WSL special file stays with the check below.)
+                    if entry.name.endswith((" ", ".")) and _unarchivable_reparse_tag(
+                        entry_stat, getattr(entry_stat, "st_file_attributes", None)
+                    ) is None:
+                        result["unreadable_name_count"] += 1
+                        if len(result["unreadable_names"]) < sample_limit:
+                            # As text only: canonicalizing it would drop the very characters that matter.
+                            result["unreadable_names"].append(_without_extended_prefix(entry.path))
                         continue
                     _classification, attributes = classify(entry.path, entry_stat)
                     special_tag = _unarchivable_reparse_tag(entry_stat, attributes)

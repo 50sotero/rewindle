@@ -326,6 +326,16 @@ not count. `status.json` records what was left out and what was kept in, and why
 (`unarchivable_links`); the change-anomaly comparison still hashes only the
 installed list. The dry run, which Rewindle itself never starts, is unchanged.
 
+Restic (0.20.0) cannot read a file or folder whose name ends in a dot or a
+space: it asks Windows for each item by its full path, which drops them, with
+or without a VSS snapshot. It leaves the item out, everything in it too, and
+still exits 0 (only a run that scans first names some of them), or, where an
+item of the same name without them is beside it, saves that one's contents
+under both names. The source check's walk therefore counts such names (not
+inside excluded or left-out folders, and without walking into them), and a run
+that found any ends as incomplete (`partial`, `failure_code`
+`source_name_unreadable`) once Restic has saved the rest.
+
 ### With a password or without one
 
 One setting says how Restic opens a set of backups: `repository_access` in

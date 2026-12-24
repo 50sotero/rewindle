@@ -590,6 +590,22 @@ separate system you have tested.
 5. Restore a few real files to a new folder and open them (see below). Repeat
    this from time to time and after changing your setup.
 
+### Names that end in a dot or a space
+
+Restic can't read a file or folder whose name ends in a dot or a space (some
+Linux tools, zip programs and network shares make them). Rewindle backs up
+everything else, lists those names in the run's details (the first ones, if
+there are many) and does not count the backup as finished. If there is also an item with the same name without the dot
+or space, the backup holds a copy of that one under both names.
+
+Rename them, or leave out the folder they are in with **Leave something out…**.
+File Explorer often can't rename such a name; in Windows PowerShell this does,
+with `\\?\` in front of the full path:
+
+```powershell
+Rename-Item -LiteralPath '\\?\C:\Users\you\Documents\report.' -NewName 'report (2)'
+```
+
 ## Restore files
 
 **In the dashboard.** Go to **Restore > Open Restore Center**:
