@@ -291,18 +291,19 @@ def _is_retryable_atomic_write_error(error: OSError) -> bool:
 
 
 def atomic_write_json(path: Path, value: Any) -> None:
+    # A Windows name can hold an unpaired surrogate, which UTF-8 cannot; written as \udc80 it is still valid JSON.
     atomic_write_text(
-        path, json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+        path, json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False) + "\n", errors="backslashreplace"
     )
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+def atomic_write_text(path: Path, text: str, *, errors: str = "strict") -> None:
     """Replace a file with UTF-8 text (no BOM, LF line endings) in one step."""
     path.parent.mkdir(parents=True, exist_ok=True)
     for attempt in range(ATOMIC_WRITE_ATTEMPTS):
         temporary = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
         try:
-            with temporary.open("w", encoding="utf-8", newline="\n") as handle:
+            with temporary.open("w", encoding="utf-8", errors=errors, newline="\n") as handle:
                 handle.write(text)
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -488,6 +489,11 @@ def split_excluded_path(path: str, sources: list[str]) -> tuple[str, list[str]] 
     return None
 
 
+def _is_or_is_below(child: str, parent: str) -> bool:
+    """_is_within for two paths that are already canonical and normcased."""
+    return child == parent or child.startswith(parent.rstrip("\\") + "\\")
+
+
 def configured_exclusions(value: Any, sources: list[str], canary_file: str) -> list[str]:
     """backup-config.json "excluded_paths", checked again by the engine; absent or null is none.
 
@@ -500,7 +506,10 @@ def configured_exclusions(value: Any, sources: list[str], canary_file: str) -> l
     if not isinstance(value, list) or len(value) > MAX_EXCLUDED_PATHS:
         raise ValueError(f"excluded_paths must be a list of at most {MAX_EXCLUDED_PATHS} paths")
     canary = Path(canary_file)
+    canary_key = _normalized_windows_path(canary)
+    canary_folder_key = _normalized_windows_path(canary.parent)
     result: list[str] = []
+    keys: list[str] = []
     total = 0
     for item in value:
         if (
@@ -517,11 +526,14 @@ def configured_exclusions(value: Any, sources: list[str], canary_file: str) -> l
         path = canonical_windows_path(item)
         if split_excluded_path(path, sources) is None:
             raise ValueError(f"excluded_paths entry is not inside a protected folder: {path}")
-        if _is_within(canary, Path(path)) or _is_within(Path(path), canary.parent):
+        # Canonical already, so compared as text: asking Windows about every pair took minutes for a long list.
+        key = ntpath.normcase(path)
+        if _is_or_is_below(canary_key, key) or _is_or_is_below(key, canary_folder_key):
             raise ValueError(f"excluded_paths would leave out the restore test file: {path}")
-        if any(_paths_overlap(path, other) for other in result):
+        if any(_is_or_is_below(key, other) or _is_or_is_below(other, key) for other in keys):
             raise ValueError(f"excluded_paths entries repeat or contain one another: {path}")
         result.append(path)
+        keys.append(key)
     return result
 
 
