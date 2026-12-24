@@ -177,10 +177,14 @@ each result back and checks it against the request before reporting a change.
 
 **Export diagnostics** writes a new ZIP after redacting it: whole paths (either
 slash direction), Windows user and computer names, account IDs, email
-addresses, long tokens and cloud-proof hashes. A final check refuses the export
-if anything remains, and leaves the crash log out if it cannot be made safe.
-`manifest.json` names the engine and lists every skipped document with its
-reason.
+addresses, long tokens and cloud-proof hashes. A path ends only at a double
+quote, the end of the line or ": " (or, inside single quotes, at the quote that
+closes it), so an apostrophe or a semicolon in a folder name does not cut it
+short. A user or computer name is replaced where it stands on its own, not
+inside another word, and the documents' own field names are left alone. A
+final check of the values refuses the export if anything remains, and leaves
+the crash log out if it cannot be made safe. `manifest.json` names the engine
+and lists every skipped document with its reason.
 
 ## Build
 
