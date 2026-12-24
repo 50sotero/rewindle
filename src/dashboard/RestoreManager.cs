@@ -1594,6 +1594,11 @@ namespace ResticBackuper.Dashboard
                 }
             }
             string safe = result.ToString().Trim();
+            // A search words this one itself (the window's DescribeRestoreFlowSearchFailure).
+            if (action != "find_files" && safe.IndexOf("already holds the run lock", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "A backup or another task is using your backups right now. Try again when it has finished.";
+            }
             return safe.Length == 0 ? "The restore step failed." : PlainBackendMessage(safe, action == "restore");
         }
 
@@ -1619,6 +1624,15 @@ namespace ResticBackuper.Dashboard
             if (text.Contains("restore session"))
             {
                 return "Rewindle lost its connection to the restore step." + outcome;
+            }
+            // The restore tool refuses while a change is unfinished, naming that change's record.
+            if (text.Contains("pending protected-operation journal"))
+            {
+                return text.Contains("credential-rotation")
+                    ? "A key change didn’t finish, so your backups can’t be opened yet. Open Recovery readiness, choose Resume key rotation, then try again."
+                    : text.Contains("repository-relocation")
+                        ? "A move of your backup location didn’t finish, so your backups can’t be opened yet. Choose Repair interrupted move, then try again."
+                        : "A change to your backup settings didn’t finish, so your backups can’t be opened yet. Restart Rewindle, then try again.";
             }
             if (text.Contains("restore target must be absent or an empty directory"))
             {

@@ -88,7 +88,9 @@ namespace ResticBackuper.Dashboard
             try
             {
                 BackupAlertNotification toast = backupAlerts.Update(BuildBackupAlertInputs(snapshot), presence);
-                ApplyTrayBadge(backupAlerts.Current.Level);
+                BackupAlertLevel level = backupAlerts.Current.Level;
+                // The amber mark goes up at once for a stopped change, without waiting for a backup to become overdue.
+                ApplyTrayBadge(level == BackupAlertLevel.None && BackupsPausedForRepair() ? BackupAlertLevel.Attention : level);
                 if (toast != null && trayIcon != null)
                 {
                     ShowTrayMessage(

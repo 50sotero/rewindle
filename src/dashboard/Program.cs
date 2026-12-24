@@ -189,7 +189,9 @@ namespace ResticBackuper.Dashboard
             {
                 return "Rewindle doesn’t open for an account that always has administrator rights, which is the case " +
                     "when User Account Control is off and for the built-in Administrator account. Scheduled backups still " +
-                    "run. To see and manage them, turn User Account Control on, or use another administrator account.";
+                    "run. To see and manage them, turn User Account Control on. If you can’t, remove Rewindle and set it up " +
+                    "again from another administrator account; to keep these backups, you need their recovery key if they " +
+                    "have a password.";
             }
             return "This dashboard intentionally runs without administrator privileges. " +
                 "Protected folder changes and manual backup requests ask for Windows approval when needed. " +

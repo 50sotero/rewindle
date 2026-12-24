@@ -38,6 +38,7 @@ namespace ResticBackuper.Dashboard
             {
                 pendingChange = found;
                 UpdateSourceButtons();
+                UpdateRestoreReadiness();
             }
             UpdatePendingChangeCard();
         }
@@ -51,6 +52,14 @@ namespace ResticBackuper.Dashboard
                 return PendingChangeKind.None;
             }
             return pendingChange;
+        }
+
+        // A change that stopped part-way, which starts no backup until it is repaired: the tray says so and carries its mark.
+        private bool BackupsPausedForRepair()
+        {
+            return ShownPendingChange() != PendingChangeKind.None ||
+                (!repositoryRecoveryInProgress && repositoryRecoveryStatus != null && repositoryRecoveryStatus.Exists &&
+                    !repositoryRecoveryStatus.IsMoveRunning);
         }
 
         private static string PendingChangeTitle(PendingChangeKind kind)

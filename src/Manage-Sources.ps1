@@ -632,6 +632,14 @@ function Assert-ConfiguredStorageLocations {
         [string]$RecoveryTools,
         [pscustomobject]$Storage
     )
+    # Asked first: an unplugged backup drive is the usual reason these folders are missing, and every change needs them.
+    if (-not [IO.Directory]::Exists($Repository)) {
+        $remedy = if ($Storage.Mode -eq $localNtfsMode) {
+            'Connect the drive that holds your backups and try again. If Windows gave it a new letter, choose Change location and pick your backup folder on it.'
+        }
+        else { 'Check that Google Drive is running and signed in, then try again.' }
+        throw "Nothing was changed: Rewindle can't find your backup folder ($Repository). $remedy"
+    }
     foreach ($directory in @($Repository, $RecoveryTools)) {
         Assert-NormalDirectoryChain -Directory $directory
     }
