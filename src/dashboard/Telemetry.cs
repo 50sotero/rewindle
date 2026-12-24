@@ -1156,14 +1156,45 @@ namespace ResticBackuper.Dashboard
             {
                 return new OffsiteStatusView();
             }
-            if (plan != null
+            bool? checkScheduled = plan != null
                 && string.Equals(plan.RepositoryStorageMode, DriveFsStorageMode, StringComparison.Ordinal)
                 && CloudCheckScheduled != null
-                && CloudCheckScheduled() == false)
+                    ? CloudCheckScheduled()
+                    : null;
+            if (checkScheduled == false)
             {
                 return CheckNotScheduledStatus(read);
             }
-            return BuildOffsiteEvidenceStatus(read, failureRead, currentStatus, lastSuccess);
+            OffsiteStatusView status = BuildOffsiteEvidenceStatus(read, failureRead, currentStatus, lastSuccess);
+            // A scheduled check that has left neither a proof nor a failure record is set up, not missing.
+            return checkScheduled == true && status.Kind == OffsiteStatusKind.NotConfigured
+                ? FirstCheckStatus()
+                : status;
+        }
+
+        // A check that is set up and has no result yet waits for its first run. The list of its assets says when it was set up,
+        // so a first result that never comes is overdue as a later one is.
+        private OffsiteStatusView FirstCheckStatus()
+        {
+            OffsiteStatusView result = new OffsiteStatusView();
+            result.Kind = OffsiteStatusKind.Stale;
+            result.ProviderLabel = DriveFsProviderLabel;
+            result.StatusLabel = "The Google Drive copy is waiting for its first check";
+            result.StatusDetail = "Rewindle checks it every night, and the first result appears here.";
+            JsonReadResult assets = ReadJsonObject(
+                EngineProfile.Current.CloudVerificationAssetsManifestPath(),
+                MaximumOffsiteJsonLength);
+            DateTime setUpUtc;
+            if (assets.Document != null
+                && TryGetUtc(assets.Document, "created_utc", out setUpUtc)
+                && IsOffsiteCheckOverdue(setUpUtc))
+            {
+                result.CheckOverdue = true;
+                result.StatusLabel = "The Google Drive copy hasn\u2019t been checked yet";
+                result.StatusDetail = "The check was set up on " + FormatOffsiteTime(setUpUtc)
+                    + ", and none has worked since.\n" + OffsiteCheckOverdueNextStep;
+            }
+            return result;
         }
 
         // Whatever an earlier check left, nothing checks the copy until the task is back.

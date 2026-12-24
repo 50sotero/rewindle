@@ -1079,7 +1079,8 @@ engine profile have no clean-up. The requests, records and checks are in
   engine's own) shows the mark but never notifies or writes that file.
 - A direct off-site proof that is waiting for (or shows) a check is calm for
   48 hours after its last check; after that it is reported as overdue, since a
-  check that fails writes no proof of its own.
+  check that fails writes no proof of its own. A scheduled check with no result
+  yet is calm for 48 hours after it was set up.
 - A status that says a backup is running is believed only while the process
   that wrote it still runs (the same process ID with exactly the creation time
   the engine recorded), or for two minutes after its last write. A run cut

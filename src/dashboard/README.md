@@ -369,6 +369,9 @@ these user-facing rules when you change the dashboard:
   each show their own evidence and time, on Protection and in Settings. The
   off-site card names a provider only when the evidence names one; without an
   off-site copy it is one quiet line, "Off-site copy · Not set up (optional)".
+  A Google Drive check that is scheduled and has no proof and no failure record
+  yet shows as waiting for its first check, and as not checked once it is two
+  days past the time its assets were set up.
 - **A failed Google Drive check is shown, with a next step, and "verified" has a
   maximum age.** The nightly check's failure record (when it is newer than the
   last proof, and about the installed plan rather than one from before
