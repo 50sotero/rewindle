@@ -39,6 +39,10 @@ ATOMIC_WRITE_ATTEMPTS = 20
 ATOMIC_WRITE_MAX_DELAY_SECONDS = 0.5
 PROCESS_STOP_TIMEOUT_SECONDS = 10
 PROCESS_POLL_INTERVAL_SECONDS = 0.1
+# Restic's --json progress line ("message_type": "status") comes about ten times a second. A run log keeps one a minute of
+# them: the live figures are in status.json, run logs are never deleted, and what reads a log looks at its newest part, which
+# the events it is after have to be in.
+PROGRESS_LOG_INTERVAL_SECONDS = 60.0
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 CANCEL_EVENT_PREFIX = r"Local\ResticBackuper.Cancel."
@@ -2890,6 +2894,17 @@ def run_capture(
                 raise
 
 
+def _is_progress_line(line: str) -> bool:
+    """Whether a line of Restic's output is one of its --json progress updates."""
+    if '"status"' not in line:
+        return False
+    try:
+        value = json.loads(line)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(value, dict) and value.get("message_type") == "status"
+
+
 def stream_command(
     command: list[str],
     log_handle,
@@ -2899,7 +2914,12 @@ def stream_command(
     cancellation: CancellationToken | None = None,
     on_cancellation: CancellationCallback | None = None,
 ) -> int:
+    """Run a command and write its output to the run log, passing every line to on_line.
+
+    The log gets every line except most of Restic's progress updates (see PROGRESS_LOG_INTERVAL_SECONDS).
+    """
     cancellation_checkpoint(cancellation, on_cancellation)
+    progress_logged = float("-inf")
     with _WindowsCtrlBreakConsole(bool(cancellation and cancellation.enabled)) as console:
         with _WindowsKillOnCloseJob() as job:
             process = subprocess.Popen(
@@ -2923,8 +2943,16 @@ def stream_command(
                 assert process.stdout is not None
 
                 def consume(_stream_name: str, line: str) -> None:
-                    log_handle.write(line)
-                    log_handle.flush()
+                    nonlocal progress_logged
+                    keep = True
+                    if _is_progress_line(line):
+                        now = time.monotonic()
+                        keep = now - progress_logged >= PROGRESS_LOG_INTERVAL_SECONDS
+                        if keep:
+                            progress_logged = now
+                    if keep:
+                        log_handle.write(line)
+                        log_handle.flush()
                     if on_line is not None:
                         on_line(line.rstrip("\r\n"))
 
