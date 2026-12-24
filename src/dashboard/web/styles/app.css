@@ -91,7 +91,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 /* That ring is drawn outside the element, so an overflow:hidden/auto ancestor clips it when the
  * focusable fills the ancestor (step rows, history rows). Such rows draw the ring inside instead.
  * Rule of thumb: any focusable inside an overflow clip needs an inset ring or >= 5px of padding. */
-.backup-tasks button:focus-visible, .restore-steps button:focus-visible { outline-offset: -2px; border-radius: inherit; }
+.backup-tasks button:focus-visible { outline-offset: -2px; border-radius: inherit; }
 .history-table .filter-table-row:focus-visible { outline-offset: -2px; border-radius: 0; }
 /* The sidebar's search draws its focus ring on the field, not on the bare input inside it. The field clips its overflow, so the
  * input's own outline (drawn outside the input) was cut off; the ring is inset for the same reason, and the field sits flush
@@ -299,7 +299,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .toast-region { position: fixed; right: 26px; bottom: 24px; z-index: 80; max-width: min(440px, calc(100vw - 52px)); }
 .toast { display: flex; align-items: flex-start; gap: 14px; padding: 13px 18px; border-radius: var(--r-card); background: var(--surface); box-shadow: var(--shadow-overlay); font-size: var(--type-sm); color: var(--ink); }
 .toast.error { border-left: 3px solid var(--red); }
-.restore-steps { max-width: none !important; }
 .restore-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; }
 .restore-layout .surface { padding: 24px; }
 .restore-layout h2 { font-size: var(--type-xl); font-weight: 500; letter-spacing: -.5px; margin: 15px 0 8px; }
@@ -605,7 +604,6 @@ html[data-reduced-motion=true] dialog.app-dialog::backdrop { animation: none; ba
 .connection-warning .inline-details { margin-top: 4px; }
 .connection-warning .inline-details .muted-copy { margin: 4px 0 0; }
 .sidebar-view-all { border: 1px solid var(--line); }
-.restore-steps button { min-height: 50px; }
 /* The page's breakpoints, asked of the workspace (see .workspace) and not of the window: the width each one names is what is left once
  * the sidebar has taken its share, so the layout answers to the room it has whether the sidebar is open (224px) or folded (52px), or
  * the window is zoomed. With the sidebar open they come where the window widths they replace did, less its 224px (1180, 1080 and 980
