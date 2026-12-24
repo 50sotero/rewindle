@@ -2,8 +2,13 @@
 
 ## Supported versions
 
-This project is currently an alpha. Security fixes are applied to the newest
-published release only.
+This project is currently an alpha. Only the newest published release is
+supported, and security fixes reach it with the next release.
+
+The newest one, 0.2.0-alpha.2 (8 October 2026), does not yet have the security
+fixes listed under [Unreleased in CHANGELOG.md](CHANGELOG.md#unreleased), and
+this page describes the current source code, not that release. To have the
+fixes before the next release, [build from source](README.md#build-from-source).
 
 ## Reporting a vulnerability
 
@@ -216,6 +221,11 @@ switch makes the backup's earlier copies private again. In every case the safe
 way is new backups: set Rewindle up with a new, empty backup location and the
 choice you want, and keep the old backups until you no longer need them. Read
 this whole section before you switch anything.
+
+The published 0.2.0-alpha.2 cannot set Rewindle up for backups without a
+password: its installer has no `-RepositoryAccess` parameter, so step 5 below
+fails after the backup's key has already been changed. Do not start unless the
+Rewindle you will set up again with is newer, or built from the current source.
 
 **From a password to no password.** Choose a time when no backup is running.
 As soon as the key Rewindle uses is gone, Rewindle's own backups to that

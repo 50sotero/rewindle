@@ -38,6 +38,18 @@ and asks Windows for approval before anything changes.
 > Before you rely on it, restore some of your own files and open them, and keep
 > another backup that does not depend on Rewindle.
 
+> [!IMPORTANT]
+> **This page describes the current source code, which is newer than the
+> published download.** 0.2.0-alpha.2 (8 October 2026) lacks the changes listed
+> under [Unreleased in CHANGELOG.md](CHANGELOG.md#unreleased). They include
+> security fixes, among them ways a program running as you could get
+> administrator rights and a Restic restore flaw in the version it ships; fixes
+> for things that did not work, such as moving the backup location; and features
+> described here, such as Find a file, clean-up of old backups, backup alerts
+> and backups without a password. To have them before the next release,
+> [build from source](#build-from-source); such a build still calls itself
+> 0.2.0-alpha.2.
+
 ## Contents
 
 - [Features](#features)
