@@ -56,6 +56,8 @@ namespace ResticBackuper.Dashboard
         private readonly AppOptions options;
         private readonly TelemetryReader reader;
         private readonly EventWaitHandle showEvent;
+        // Waits on showEvent, so a second launch is answered at once. Null once the window has closed.
+        private RegisteredWaitHandle showRequest;
         private readonly DispatcherTimer refreshTimer;
         private readonly Forms.NotifyIcon trayIcon;
         private Drawing.Icon trayApplicationIcon;
@@ -387,6 +389,27 @@ namespace ResticBackuper.Dashboard
             refreshTimer.Interval = TimeSpan.FromSeconds(1);
             refreshTimer.Tick += OnRefreshTick;
             refreshTimer.Start();
+            if (showEvent != null)
+            {
+                showRequest = ThreadPool.RegisterWaitForSingleObject(
+                    showEvent,
+                    OnShowRequested,
+                    null,
+                    Timeout.Infinite,
+                    false);
+            }
+        }
+
+        // A second launch asks for the window. Raised on a thread-pool thread.
+        private void OnShowRequested(object state, bool timedOut)
+        {
+            Dispatcher.BeginInvoke(new Action(delegate
+            {
+                if (showRequest != null)
+                {
+                    ShowDashboard();
+                }
+            }));
         }
 
         private UIElement BuildInterface()
@@ -3516,10 +3539,6 @@ namespace ResticBackuper.Dashboard
 
         private async void OnRefreshTick(object sender, EventArgs args)
         {
-            if (showEvent.WaitOne(0))
-            {
-                ShowDashboard();
-            }
             CheckWebPresentationResponsive();
             if (refreshTickInFlight)
             {
@@ -6001,7 +6020,7 @@ namespace ResticBackuper.Dashboard
             }
             catch (Exception error)
             {
-                managerResult = ScheduleManagerResult.Failure(error.Message, -1);
+                managerResult = ScheduleManagerResult.Failure(error.Message, -1, ScheduleChangeOutcome.Unknown);
             }
 
             if (managerResult.UserCancelled)
@@ -6043,16 +6062,42 @@ namespace ResticBackuper.Dashboard
                 SetCurrentTaskSchedule(independentRead.Succeeded
                     ? independentRead.Schedule
                     : null);
-                SetScheduleStatus(
-                    "Windows did not confirm the new schedule. Check it before relying on it.",
-                    Rose,
-                    "error");
+                ScheduleChangeOutcome outcome = managerResult.Succeeded
+                    ? ScheduleChangeOutcome.Unknown
+                    : managerResult.Outcome;
+                string status;
+                string title = "Schedule change failed";
+                string explanation;
+                switch (outcome)
+                {
+                    case ScheduleChangeOutcome.NotChanged:
+                        status = "The schedule was not changed.";
+                        explanation = "The new schedule could not be applied. The schedule was not changed.";
+                        break;
+                    case ScheduleChangeOutcome.Restored:
+                        status = "The change failed. The previous schedule is back.";
+                        explanation = "The new schedule could not be applied, so the previous schedule was put back.";
+                        break;
+                    case ScheduleChangeOutcome.RestoreFailed:
+                        status = "Check the backup schedule: the previous one may not be back.";
+                        title = "Check the backup schedule";
+                        explanation = "The new schedule could not be applied, and the previous schedule could not be " +
+                            "restored for certain. Check the schedule shown in Rewindle, then set it again in Edit schedule.";
+                        break;
+                    default:
+                        status = "Windows did not confirm the new schedule. Check it before relying on it.";
+                        explanation = "Windows did not confirm the new schedule. Check the schedule shown in Rewindle " +
+                            "before relying on it.";
+                        break;
+                }
+                bool untouched = outcome == ScheduleChangeOutcome.NotChanged || outcome == ScheduleChangeOutcome.Restored;
+                SetScheduleStatus(status, untouched ? Amber : Rose, untouched ? "warning" : "error");
                 // One plain sentence first. What Windows reported follows it, for anyone who needs the reason.
                 DashboardDialog.Notify(
                     this,
                     themeResolution.Palette,
-                    "Schedule change failed",
-                    "Windows did not confirm the new schedule. Check the schedule shown in Rewindle before relying on it.",
+                    title,
+                    explanation,
                     new[] { "What Windows reported: " + scheduleReadError },
                     "Close",
                     true);
@@ -7782,6 +7827,11 @@ namespace ResticBackuper.Dashboard
         {
             // A restore approval session ends with the app (its broker also notices the closed channel and this process exiting).
             CloseRestoreFlowApprovalSession();
+            if (showRequest != null)
+            {
+                showRequest.Unregister(null);
+                showRequest = null;
+            }
             DisposeWebPresentation();
             WriteHeartbeat(lastSnapshot, false);
             refreshTimer.Stop();

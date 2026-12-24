@@ -262,6 +262,10 @@ trust boundaries.
 - 64-bit Windows 10 or Windows 11 with Windows PowerShell 5.1 and .NET
   Framework 4.8 (the installer checks .NET before changing anything).
 - A Windows account that is an administrator, with User Account Control on.
+  The built-in Administrator account, and any account while User Account
+  Control is off, always has administrator rights, and the Rewindle window
+  refuses to open with them: backups would run, but you couldn't see them.
+  Setup warns about this.
   Approve the UAC prompt with that same account: the repository password, when
   the backups have one, is protected for your account (DPAPI), so the
   installer refuses an approval from a different administrator account.

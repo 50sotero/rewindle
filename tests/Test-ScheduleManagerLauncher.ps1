@@ -170,7 +170,7 @@ Assert-Match '^ERROR\|' (Validate (New-ResultJson -Action 'remove') 0) 'An actio
 Assert-Match '^ERROR\|' (Validate (New-ResultJson -BackupStarted $true) 0) 'Any reported backup start must fail closed.'
 Assert-Match '^ERROR\|' (Validate (New-ResultJson) 7) 'Success with a nonzero exit must fail.'
 Assert-Match '^ERROR\|' (Validate (New-ResultJson -Ok $false -Schedule $null -ErrorText 'failed') 0) 'Failure with a zero exit must fail.'
-Assert-Match '^ERROR\|' (Validate (New-ResultJson -Ok $false -Schedule $null -RollbackPerformed $true -RollbackVerified $false -ErrorText 'failed') 7) 'An unverified rollback must fail.'
+Assert-Match ('^OK\|0\|0\|1\|0\|' + $baseline + '\|failed$') (Validate (New-ResultJson -Ok $false -Changed $false -Schedule $null -RollbackPerformed $true -RollbackVerified $false -InstalledFingerprint $baseline -ErrorText 'failed') 7) 'A failure whose rollback could not be verified must validate as that failure.'
 Assert-Match '^ERROR\|' (Validate (New-ResultJson -InstalledFingerprint ('A' * 64)) 0) 'The installed fingerprint must be lowercase hex.'
 Assert-Match '^ERROR\|' (Validate (New-ResultJson -Schedule $null) 0) 'A successful result must include its exact schedule.'
 

@@ -2986,6 +2986,11 @@ function Get-InstallationConflicts {
 # Warnings the installer can raise; a finding with no console text is reported only to a plan.
 function Get-InstallWarnings {
     $warnings = @()
+    # The dashboard refuses an administrator token, and some accounts have no other kind (see Get-UnelevatedTokenSids).
+    if (-not $SkipDashboard -and @(Get-UnelevatedTokenSids) -contains 'S-1-5-32-544') {
+        $message = "This Windows account always has administrator rights (User Account Control is off, or it is the built-in Administrator), and the Rewindle window doesn't open for such an account. Backups would run on schedule, but you couldn't see them or restore from the app. Turn User Account Control on, or set up Rewindle from another administrator account."
+        $warnings += New-InstallFinding -Code 'account_always_administrator' -Field 'environment' -Message $message -Console $message
+    }
     if ($null -ne $volume) {
         $systemVolume = [IO.Path]::GetPathRoot($systemDirectory)
         $repositoryOnSystemVolume = $volume.root -eq $systemVolume
