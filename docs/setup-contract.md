@@ -653,7 +653,10 @@ saves and a printout are the supported ways to keep it.
   install that setup starts a new, empty repository there, which needs room for a full first backup and does not show the
   earlier backups. An uninstall your wizard ran itself reports the folder it kept (`kept.repository`), read from the
   installed configuration; prefer that one in the same session. The console installer suggests the same kept folder at its
-  prompt.
+  prompt. The record does not say the backups are still there: when the plan for that folder reports `repository_low_space`,
+  they are not (the folder was deleted, or another drive has the letter now), so treat them as missing.
+* **A nearly full backup drive.** With the warning `repository_low_free_space` the backups there are connected but none
+  runs, so don't ask for a first backup (`-StartBackup`), and say that backups start once there is more free space.
 * **The password choice.** Offer it only when the plan's `resolved.existing_repository_access` is null (the backup folder
   holds no backups), with the sentences of section 2.8 before it and "You can't change this later for these backups.", and
   pass `-RepositoryAccess` only then; otherwise leave it out, and the installer uses the way the backups are recorded or

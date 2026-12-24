@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { motion } from 'motion/react';
 import { BookOpen, Check, CalendarClock, KeyRound, LayoutDashboard, PlayCircle } from 'lucide-react';
 import { messageOf } from '../bridge';
+import { lowOnSpace } from '../contract';
 import { driveRoot, formatBytes, formatTime, nextRunDay, plural } from '../format';
 import { selectedPaths, selectedTotal, type Wizard } from '../useWizard';
 import { copyPlace, type RecoveryState } from './Recovery';
@@ -14,6 +15,8 @@ export function Done({ wizard, recovery }: { wizard: Wizard; recovery: RecoveryS
   const result = wizard.operation?.result;
   const firstBackup = wizard.operation?.phases.find(phase => phase.phase === 'first_backup');
   const started = choices.startBackup && firstBackup?.state === 'completed' && !result?.warnings.some(warning => warning.code === 'first_backup_not_started');
+  // The install asked for no first backup onto a drive short of space (runOperation): none would run until there is room.
+  const full = lowOnSpace(wizard.validation.plan, choices.repository);
   const noAutostart = !!result?.warnings.some(warning => warning.code === 'dashboard_autostart_failed');
   // "Skip for now", or a copy that went to this PC's own drive or the backup drive, leaves the key where a lost PC or drive takes
   // it; this page is the last place to say so. Only backups that have a key can have one left unsaved: without a password there
@@ -61,6 +64,7 @@ export function Done({ wizard, recovery }: { wizard: Wizard; recovery: RecoveryS
           <span className="point-icon">{started ? <PlayCircle size={18} aria-hidden="true" /> : <CalendarClock size={18} aria-hidden="true" />}</span>
           <span>
             {started ? <><strong>Your first backup has started.</strong> It copies everything once{total.measuring ? '' : ` (${formatBytes(total.bytes, locale)})`}, so a large library can take hours. You can keep using your PC, and closing this window doesn’t stop it. Open Rewindle to watch its progress.</>
+              : full ? <><strong>Backups start once there is more free space on the backup drive.</strong> Make room there, then open Rewindle and choose Back up now, or wait for the run {when}.</>
               : choices.startBackup ? <><strong>Your first backup didn’t start on its own.</strong> It will run {when}, or open Rewindle and choose Back up now.</>
                 : <><strong>Your first backup runs {when}.</strong> If your PC is off or asleep then, it runs when you next sign in. To start sooner, open Rewindle and choose Back up now.</>}
           </span>

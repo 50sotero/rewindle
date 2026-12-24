@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ContractError, INSTALL_PHASES, NO_PASSWORD_PHASE_TITLES, UNINSTALL_PHASES, accessToSend, installAccess, isUnsupported, keptEntriesOf,
-  locationMayHaveChanged, parsePlan, parseProgressLine, passwordPageFor, plannedAccess, recoveryNeededFor, reviewIssues,
+  locationMayHaveChanged, lowOnSpace, parsePlan, parseProgressLine, passwordPageFor, planFor, plannedAccess, recoveryNeededFor, reviewIssues,
   type InstallPlan, type InstallResult, type KnownFolderKey, type PasswordPage, type PlanInputs, type PlanVolume, type ProgressPhase,
   type RepositoryAccess, type StorageMode,
 } from './contract';
@@ -274,6 +274,11 @@ export function useWizard() {
   // the one the installer found in the state an uninstall keeps. Location says when that drive is not there, or when another
   // place is chosen.
   const [keptRepository, setKeptRepository] = useState<string | null>(null);
+  // True once the installer, asked about that folder, found no backups in it and too little room for new ones: the folder is gone,
+  // or another drive has that letter now. Setup then treats those backups as missing. The ref is true while that folder is chosen
+  // only because Setup preselected it, until the installer has answered for it.
+  const [keptAbsent, setKeptAbsent] = useState(false);
+  const keptPreselected = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshNote, setRefreshNote] = useState<string | null>(null);
   // Whether the time field on the Schedule page currently holds a valid time; choices.schedule keeps the last valid one.
@@ -434,6 +439,8 @@ export function useWizard() {
       // choices may be the same as before (Try again, or a reinstall that keeps its folder), and then nothing else would ask about them.
       setRevalidation(count => count + 1);
       setKeptRepository(kept ?? null);
+      setKeptAbsent(false);
+      keptPreselected.current = !!kept && samePath(initial.repository, kept);
       setValidation({ plan, checking: false, error: null, blocked: false });
       setScreen(firstScreen(plan));
       setMaintenance(!!plan.environment.existingInstall.rewindle);
@@ -491,6 +498,23 @@ export function useWizard() {
 
   const update = useCallback((change: (current: Choices) => Choices) => setChoices(current => current ? change(current) : current), []);
 
+  // A location the person moves to is theirs: Setup moves nobody off it, even back on the kept folder.
+  useEffect(() => {
+    if (choices && keptRepository && !samePath(choices.repository, keptRepository)) keptPreselected.current = false;
+  }, [choices, keptRepository]);
+
+  // Only the installer's answer for the kept folder says whether the backups are still there: the record it comes from doesn't.
+  useEffect(() => {
+    const answer = keptRepository ? planFor(validation.plan, keptRepository) : null;
+    if (!keptRepository || !answer) return;
+    const absent = answer.errors.some(issue => issue.code === 'repository_low_space');
+    setKeptAbsent(absent);
+    // As when its drive isn't there at all, a drive with room is preselected instead (the Location page says why).
+    const drive = absent && keptPreselected.current && base ? initialDrive(base) : undefined;
+    keptPreselected.current = false;
+    if (drive) update(current => ({ ...current, storageMode: 'local_ntfs', driveRoot: drive.root, repository: defaultRepositoryFor(drive.root, base), customRepository: false }));
+  }, [base, keptRepository, update, validation.plan]);
+
   const actions = useMemo(() => ({
     retry: () => void start(),
     goTo: (next: Screen) => { setNotice(null); setScreen(next); },
@@ -547,7 +571,9 @@ export function useWizard() {
       } catch (error) { setNotice({ screen: 'folders', text: messageOf(error) }); }
     },
     chooseDrive: (root: string) => update(current => ({
-      ...current, storageMode: 'local_ntfs', driveRoot: root, customRepository: false, repository: defaultRepositoryFor(root, base),
+      // A nearly full drive is only chosen on purpose, for the backups on it: looking for drives again must not move off it.
+      ...current, storageMode: 'local_ntfs', driveRoot: root, repository: defaultRepositoryFor(root, base),
+      customRepository: !!base?.environment.volumes.some(volume => volume.ineligibleReason === 'low_free_space' && samePath(volume.root, root)),
     })),
     /** Asks the installer to describe this PC again, for a drive that was connected after Setup started. */
     refreshDrives: async () => {
@@ -558,6 +584,8 @@ export function useWizard() {
         const after = plan.environment.volumes.filter(volume => volume.eligible).length;
         setBase(plan);
         setRevalidation(count => count + 1);
+        // The drive with the earlier backups may be connected now; they are asked about again when their folder is next chosen.
+        if (keptRepository && choices && !samePath(choices.repository, keptRepository)) setKeptAbsent(false);
         // Unless the person chose a folder themselves, a drive that is now better than the one chosen (a separate one, not Windows') is taken.
         update(current => {
           if (current.storageMode !== 'local_ntfs' || current.customRepository) return current;
@@ -635,8 +663,10 @@ export function useWizard() {
     if (!choices) return;
     setNotice(null);
     reinstalling.current = kind === 'uninstall' && !!options.reinstall;
+    // A backup drive short of space would refuse the first backup at once, so none is asked for (Done says when backups start).
+    const startBackup = choices.startBackup && !lowOnSpace(validation.plan, choices.repository);
     setOperation({
-      operation: kind, stage: 'preparing', phases: [], lines: [], result: null, finished: null, cancelling: false, startBackup: choices.startBackup,
+      operation: kind, stage: 'preparing', phases: [], lines: [], result: null, finished: null, cancelling: false, startBackup,
       reinstall: reinstalling.current, access: plannedAccess(validation.plan, choices.repository, choices.repositoryAccess),
     });
     setScreenState(kind === 'install' ? 'installing' : 'uninstalling');
@@ -646,7 +676,7 @@ export function useWizard() {
         // already there keep the mode the installer recorded for them or finds out itself.
         const repositoryAccess = accessToSend(validation.plan, choices.repository, choices.repositoryAccess);
         await bridge.request('install', {
-          choices: { ...inputsOf(choices, base), ...(repositoryAccess ? { repositoryAccess } : {}), startBackup: choices.startBackup },
+          choices: { ...inputsOf(choices, base), ...(repositoryAccess ? { repositoryAccess } : {}), startBackup },
         });
       } else {
         await bridge.request('uninstall');
@@ -723,7 +753,7 @@ export function useWizard() {
 
   return {
     host, theme, screen, furthest, base, hostError, choices, validation, sizes, operation, notice, maintenance, refreshing, refreshNote,
-    scheduleDraftValid, keptRepository,
+    scheduleDraftValid, keptRepository, keptAbsent,
     /** The Password page's state: the choice, what existing backups have, or a wait. */
     passwordPage,
     /** The mode the backups have or will have, as far as is known (null when the installer finds that out itself). */

@@ -561,8 +561,8 @@ console.log(JSON.stringify(report));
 
     def test_choosing_another_place_is_warned_about_with_the_way_back(self) -> None:
         self.assertIn("const keptElsewhere = !!kept && !samePath(choices.repository, kept);", self.location)
-        self.assertIn("const keptHere = !!kept && !!keptPlace(wizard.base!, kept);", self.location)
-        self.assertIn("const keptMissing = keptElsewhere && !keptHere;", self.location)
+        self.assertIn("const keptHere = !!kept && !wizard.keptAbsent && !!keptPlace(wizard.base!, kept);", self.location)
+        self.assertIn("const keptMissing = wizard.keptAbsent || (keptElsewhere && !keptHere);", self.location)
         start = self.location.index("{keptElsewhere && keptHere && (")
         block = self.location[start:self.location.index("\n      )}", start)]
         self.assertIn("onClick={() => wizard.actions.chooseKeptRepository()}>Use my earlier backups</Button>", block)
@@ -2728,7 +2728,7 @@ class PasswordWiringTests(unittest.TestCase):
         body = self.wizard[start:self.wizard.index("  }, [base, choices, validation.plan]);", start)]
         self.assertEqual(1, self.wizard.count("accessToSend(validation.plan, choices.repository, choices.repositoryAccess)"))
         self.assertLess(body.index("accessToSend("), body.index("bridge.request('install'"))
-        self.assertIn("choices: { ...inputsOf(choices, base), ...(repositoryAccess ? { repositoryAccess } : {}), startBackup: choices.startBackup },", body)
+        self.assertIn("choices: { ...inputsOf(choices, base), ...(repositoryAccess ? { repositoryAccess } : {}), startBackup },", body)
         self.assertIn("access: plannedAccess(validation.plan, choices.repository, choices.repositoryAccess)", body)
         # The uninstall request carries nothing of it.
         self.assertIn("await bridge.request('uninstall');", body)

@@ -1,6 +1,7 @@
 import { CalendarClock, Cloud, CircleCheck, FolderCheck, HardDrive, LockKeyhole, LockKeyholeOpen, Pencil, PlayCircle } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Button } from '@/components/atoms/Button';
+import { lowOnSpace } from '../contract';
 import { driveLetter, folderName, formatBytes, formatTime, nextRunDay, plural, samePath } from '../format';
 import { Callout, IssueList, Spinner, Switch } from '../ui';
 import { onlineOnlyPaths, selectedPaths, selectedTotal, type Screen, type Wizard } from '../useWizard';
@@ -51,6 +52,8 @@ export function Review({ wizard }: { wizard: Wizard }) {
   const volume = environment.volumes.find(item => samePath(item.root, choices.driveRoot));
   const go = (screen: Screen) => () => wizard.goTo(screen);
   const password = passwordRow(wizard);
+  // Nothing backs up while the drive is short of space, so there is no first backup to ask for (runOperation sends none).
+  const full = lowOnSpace(plan, choices.repository);
   // Every finding, the ones about a recovery key left behind only while the password choice makes them matter, and all of them for a
   // plan an install was refused with (reviewIssues, through the wizard: the footer's Install reads the same answer).
   const all = wizard.findings;
@@ -92,9 +95,9 @@ export function Review({ wizard }: { wizard: Wizard }) {
         <div className="review-row is-toggle">
           <span className="review-icon"><PlayCircle size={18} aria-hidden="true" /></span>
           <div className="review-body">
-            <Switch checked={choices.startBackup} onChange={value => wizard.actions.setStartBackup(value)}
+            <Switch checked={choices.startBackup && !full} disabled={full} onChange={value => wizard.actions.setStartBackup(value)}
               label="Run my first backup right after setup"
-              description={choices.startBackup
+              description={full ? 'Backups can’t run until there is more free space on the backup drive.' : choices.startBackup
                 ? `The first one copies everything${total.measuring ? '' : ` (${formatBytes(total.bytes, locale)})`}, so it can take a while. It runs in the background while you use your PC.`
                 : `The first backup will run ${nextRunDay(choices.schedule)} at ${formatTime(choices.schedule, locale)}, or you can start it from Rewindle.`} />
           </div>

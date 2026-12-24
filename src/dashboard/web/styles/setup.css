@@ -230,6 +230,7 @@ button.rail-link:hover .rail-label { color: var(--ink); text-decoration: underli
 .switch-description { margin: 0; font-size: var(--type-sm); line-height: 1.6; color: var(--ink-2); }
 .switch { position: relative; flex-shrink: 0; width: 40px; height: 24px; margin-top: 1px; padding: 0; border: 0; border-radius: var(--r-pill); background: var(--line-strong); transition: background .18s; }
 .switch[aria-checked="true"] { background: var(--accent); }
+.switch:disabled { opacity: .5; cursor: default; }
 .switch-thumb { position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / .25); transition: transform .2s var(--ease-out-strong, ease-out); }
 .switch[aria-checked="true"] .switch-thumb { transform: translateX(16px); }
 .dark .switch[aria-checked="true"] .switch-thumb { background: var(--page); }
