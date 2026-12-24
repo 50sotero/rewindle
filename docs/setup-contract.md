@@ -227,9 +227,11 @@ below, and the console shows the text the installer has always shown for it.
 | `source_drive_unavailable` | sources | A source drive is not ready or not a fixed or removable drive. |
 | `source_vss_unsupported` | sources | Open-file backup is on and the source is not on a fixed NTFS drive. |
 | `source_not_found` | sources | A source folder does not exist or cannot be opened. |
+| `source_whole_drive` | sources | A source is the whole of an NTFS or ReFS drive, which holds folders that no backup can open (such as System Volume Information). |
 | `source_duplicate` | sources | A source is listed twice. |
 | `sources_overlap` | sources | One source is inside another. |
-| `source_has_reparse_point` | sources | A source is, or sits below, a link or junction. |
+| `source_has_reparse_point` | sources | A source is, or sits below, a link or junction. OneDrive's folders are links: for a source inside this account's OneDrive the message says so. `path` is the source. |
+| `source_excluded` | sources | A source is, or is inside, something the shipped exclusion list (`excludes.txt`) leaves out, so its backup would be empty. |
 | `source_overlaps_repository` | sources | A source contains the repository or is inside it. |
 | `source_overlaps_install` | sources | A source overlaps Rewindle's own folders. |
 | `schedule_invalid` | schedule | The time is not `HH:mm` on the 24-hour clock. |
