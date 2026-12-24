@@ -511,14 +511,16 @@ export function passwordFindingsApply(plan: InstallPlan | null, repository: stri
   return planFor(plan, repository)?.resolved.existingRepositoryAccess !== 'no_password';
 }
 
-/**
- * The environment findings that keep the first page from going on: all but the ones that depend on the password, which is chosen
- * later (they count where Install is, see installIssues). A problem with the PC itself stops the person at once.
- */
+// A protected folder that holds the backup location, or is inside it: shown where the location is chosen too, since either
+// choice can be what has to change.
 export function overlapIssues(plan: InstallPlan | null) {
   return issuesFor(plan, 'sources').errors.filter(issue => issue.code === 'source_overlaps_repository');
 }
 
+/**
+ * The environment findings that keep the first page from going on: all but the ones that depend on the password, which is chosen
+ * later (they count where Install is, see installIssues). A problem with the PC itself stops the person at once.
+ */
 export function welcomeIssues(plan: InstallPlan | null) {
   const { errors, warnings } = issuesFor(plan, 'environment');
   return { errors: errors.filter(issue => !dependsOnPassword(issue)), warnings: warnings.filter(issue => !dependsOnPassword(issue)) };
