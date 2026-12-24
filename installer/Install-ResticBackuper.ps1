@@ -1391,6 +1391,42 @@ function Protect-RunLockFile {
     finally { $stream.Dispose() }
 }
 
+function Repair-KeptStateProtection {
+    param([string]$StateRoot, [string]$UserSid)
+    # Set-ProtectedDirectory gives everything in the state folder that folder's inherited permissions. The managers and the
+    # restore drill want permissions of their own on these, and refuse a results folder or a drill record without them, so
+    # without this an install over kept state leaves Restore, Edit schedule, folder changes, Change location and clean-up
+    # failing. The results folders hold only short-lived receipts, which the managers make again.
+    foreach ($name in @('BackupManagerResults', 'RepositoryManagerResults', 'RestoreManagerResults',
+            'RetentionManagerResults', 'ScheduleManagerResults', 'SourceManagerResults')) {
+        $folder = Join-Path $StateRoot $name
+        if (-not (Test-Path -LiteralPath $folder)) { continue }
+        Assert-NormalDirectory -Path $folder
+        [IO.Directory]::Delete($folder, $true)
+    }
+    $history = Join-Path $StateRoot 'restore-history.json'
+    if (-not (Test-Path -LiteralPath $history)) { return }
+    $item = Get-Item -LiteralPath $history -Force
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Expected a normal, non-reparse file: $history"
+    }
+    # The permissions Manage-Restore.ps1 gives the drill record: Administrators and SYSTEM change it, the user reads it.
+    $security = [Security.AccessControl.FileSecurity]::new()
+    $security.SetAccessRuleProtection($true, $false)
+    $security.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+    $read = [Security.AccessControl.FileSystemRights]::ReadAndExecute -bor [Security.AccessControl.FileSystemRights]::Synchronize
+    foreach ($rule in @(
+            @('S-1-5-18', [Security.AccessControl.FileSystemRights]::FullControl),
+            @('S-1-5-32-544', [Security.AccessControl.FileSystemRights]::FullControl),
+            @($UserSid, $read),
+            @('S-1-3-4', $read))) {
+        $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            [Security.Principal.SecurityIdentifier]::new([string]$rule[0]), $rule[1],
+            [Security.AccessControl.AccessControlType]::Allow))
+    }
+    [IO.File]::SetAccessControl($history, $security)
+}
+
 function Get-DefaultRepository {
     $systemRoot = [IO.Path]::GetPathRoot($systemDirectory)
     $candidates = @(
@@ -4115,6 +4151,7 @@ try {
     Set-ProtectedDirectory -Path $installRoot -UserSid $currentSid
     Set-ProtectedDirectory -Path $stateRoot -UserSid $currentSid
     Protect-RunLockFile -StateRoot $stateRoot
+    Repair-KeptStateProtection -StateRoot $stateRoot -UserSid $currentSid
     if ($RepositoryStorageMode -eq 'local_ntfs') {
         Set-ProtectedDirectory -Path $repositoryPath -UserSid $currentSid
     }
