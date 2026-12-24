@@ -1327,28 +1327,87 @@ function New-ProtectedDirectorySecurity {
     return $acl
 }
 
+function Get-FolderHandleVolume {
+    param([IntPtr]$Handle, [string]$Path)
+    $native = Get-InstallerNativeMethods
+    # BY_HANDLE_FILE_INFORMATION: the volume serial is at offset 28.
+    $information = [byte[]]::new(52)
+    if (-not $native::GetFileInformationByHandle($Handle, $information)) {
+        throw "Could not read which volume holds the folder (Windows error $([Runtime.InteropServices.Marshal]::GetLastWin32Error())): $Path"
+    }
+    return [BitConverter]::ToUInt32($information, 28)
+}
+
+# Holds a folder where it is: until the returned handle is closed, neither the folder nor one above it can be renamed, deleted
+# or swapped for a link. A data drive usually lets every account rename the folders above the backup folder, and icacls goes
+# by path for as long as it runs. The folder opened must really be at -Path, not somewhere a link above it leads.
+function Open-FolderPin {
+    param([string]$Path)
+    $native = Get-InstallerNativeMethods
+    $full = Get-FeedLongPath $Path
+    # List access (data access, without which the hold would not count), read and write shared but never delete, OPEN_EXISTING,
+    # and FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT: a link in the folder's place is opened, not followed.
+    $handle = $native::CreateFileW($full, [uint32]0x00100081, [uint32]3, [IntPtr]::Zero, [uint32]3, [uint32]0x02200000, [IntPtr]::Zero)
+    if ($handle.ToInt64() -eq -1) {
+        throw "Could not hold the folder in place to protect it (Windows error $([Runtime.InteropServices.Marshal]::GetLastWin32Error())): $Path"
+    }
+    try {
+        # Where it is with every link resolved: the path within its volume (VOLUME_NAME_NONE, which also works where Windows
+        # gives a volume no drive-letter path), and which volume that is.
+        $buffer = [byte[]]::new(65536)
+        $length = $native::GetFinalPathNameByHandleW($handle, $buffer, [uint32]32767, [uint32]4)
+        if ($length -eq 0) { $length = $native::GetFinalPathNameByHandleW($handle, $buffer, [uint32]32767, [uint32]12) }
+        $within = if ($length -gt 0 -and $length -lt 32767) { [Text.Encoding]::Unicode.GetString($buffer, 0, [int]$length * 2) } else { '' }
+        # FILE_READ_ATTRIBUTES and everything shared: only to ask which volume the drive letter stands for.
+        $root = $native::CreateFileW([IO.Path]::GetPathRoot($full), [uint32]0x00100080, [uint32]7, [IntPtr]::Zero, [uint32]3, [uint32]0x02200000, [IntPtr]::Zero)
+        if ($root.ToInt64() -eq -1) {
+            throw "Could not open the drive of the folder (Windows error $([Runtime.InteropServices.Marshal]::GetLastWin32Error())): $Path"
+        }
+        try { $rootVolume = Get-FolderHandleVolume -Handle $root -Path $Path }
+        finally { $null = $native::CloseHandle($root) }
+        if (-not [string]::Equals($within, $full.Substring(2), [StringComparison]::OrdinalIgnoreCase) -or
+            (Get-FolderHandleVolume -Handle $handle -Path $Path) -ne $rootVolume) {
+            Stop-InstallValidation -Code 'protected_path_reparse_point' -Field 'environment' `
+                -Message 'A link or junction appeared above one of Rewindle''s folders, so setup stopped. Remove the link, then start Setup again.' `
+                -Console "The folder is not at its own path, so a link above it leads elsewhere: $Path" -Path $Path
+        }
+    }
+    catch {
+        $null = $native::CloseHandle($handle)
+        throw
+    }
+    return $handle
+}
+
 function Set-ProtectedDirectory {
     param(
         [string]$Path,
         [string]$UserSid
     )
-    Assert-NormalDirectory -Path $Path
-    $acl = New-ProtectedDirectorySecurity -UserSid $UserSid
-    Set-Acl -LiteralPath $Path -AclObject $acl
-    # icacls /T follows junctions, /L or not, so a link below this folder would send the permission changes that follow into
-    # whatever it points to. This looks again now that the folder's own permissions keep the user from adding one.
-    Assert-NoReparsePath -Path $Path -Recurse -Code 'protected_path_reparse_point' -Field 'environment' `
-        -Message ('A link or junction appeared inside one of Rewindle''s folders, so setup stopped. Remove the link, then ' +
-            'start Setup again.')
-    if (@(Get-ChildItem -LiteralPath $Path -Force).Count -gt 0) {
-        & $icacls (Join-Path $Path '*') /reset /T /C /L | Out-Null
+    # Held from before the first check until the last permission change, so nothing can be swapped for a link in between.
+    $pin = Open-FolderPin -Path $Path
+    try {
+        Assert-NormalDirectory -Path $Path
+        $acl = New-ProtectedDirectorySecurity -UserSid $UserSid
+        Set-Acl -LiteralPath $Path -AclObject $acl
+        # icacls /T follows junctions, /L or not, so a link below this folder would send the permission changes that follow into
+        # whatever it points to. This looks again now that the folder's own permissions keep the user from adding one.
+        Assert-NoReparsePath -Path $Path -Recurse -Code 'protected_path_reparse_point' -Field 'environment' `
+            -Message ('A link or junction appeared inside one of Rewindle''s folders, so setup stopped. Remove the link, then ' +
+                'start Setup again.')
+        if (@(Get-ChildItem -LiteralPath $Path -Force).Count -gt 0) {
+            & $icacls (Join-Path $Path '*') /reset /T /C /L | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "Resetting child ACLs failed for $Path"
+            }
+        }
+        & $icacls $Path /setowner '*S-1-5-32-544' /T /C /L | Out-Null
         if ($LASTEXITCODE -ne 0) {
-            throw "Resetting child ACLs failed for $Path"
+            throw "Assigning protected ownership failed for $Path"
         }
     }
-    & $icacls $Path /setowner '*S-1-5-32-544' /T /C /L | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "Assigning protected ownership failed for $Path"
+    finally {
+        $null = (Get-InstallerNativeMethods)::CloseHandle($pin)
     }
 }
 
@@ -1583,11 +1642,12 @@ function Assert-SourceDrive {
 
 $script:installerNative = $null
 
-# GetVolumeInformationW (the file-system flags and the longest name a volume allows, which tell a Google Drive mount apart) and
-# the three calls that ask Windows which physical disks hold a volume. The P/Invoke stubs are emitted in memory (Reflection.Emit,
-# run only), never compiled: csc.exe would work through files in %TEMP%, a folder the account's own unelevated programs can
-# change while the installer runs elevated and loads what was compiled there. SetLastError is set, as DllImport would set it,
-# so Marshal.GetLastWin32Error reports each call's own error.
+# GetVolumeInformationW (the file-system flags and the longest name a volume allows, which tell a Google Drive mount apart),
+# the three calls that ask Windows which physical disks hold a volume, and the two that say which folder a handle holds and
+# where it really is (see Open-FolderPin). The P/Invoke stubs are emitted in memory (Reflection.Emit, run only), never
+# compiled: csc.exe would work through files in %TEMP%, a folder the account's own unelevated programs can change while the
+# installer runs elevated and loads what was compiled there. SetLastError is set, as DllImport would set it, so
+# Marshal.GetLastWin32Error reports each call's own error.
 function Get-InstallerNativeMethods {
     if ($null -ne $script:installerNative) { return $script:installerNative }
     $assemblyName = [Reflection.AssemblyName]::new('ResticBackuperInstaller.Native.' + [Guid]::NewGuid().ToString('N'))
@@ -1604,7 +1664,9 @@ function Get-InstallerNativeMethods {
         @{ Name = 'GetVolumeInformationW'; Return = [bool]; Parameters = @([string], [Text.StringBuilder], [int], $outUInt32, $outUInt32, $outUInt32, [Text.StringBuilder], [int]) },
         @{ Name = 'CreateFileW'; Return = [IntPtr]; Parameters = @([string], [uint32], [uint32], [IntPtr], [uint32], [uint32], [IntPtr]) },
         @{ Name = 'DeviceIoControl'; Return = [bool]; Parameters = @([IntPtr], [uint32], [IntPtr], [uint32], [byte[]], [uint32], $outUInt32, [IntPtr]) },
-        @{ Name = 'CloseHandle'; Return = [bool]; Parameters = @([IntPtr]) }
+        @{ Name = 'CloseHandle'; Return = [bool]; Parameters = @([IntPtr]) },
+        @{ Name = 'GetFileInformationByHandle'; Return = [bool]; Parameters = @([IntPtr], [byte[]]) },
+        @{ Name = 'GetFinalPathNameByHandleW'; Return = [uint32]; Parameters = @([IntPtr], [byte[]], [uint32], [uint32]) }
     )) {
         $method = $type.DefineMethod($definition.Name, [Reflection.MethodAttributes]'Public, Static, PinvokeImpl, HideBySig',
             $definition.Return, [Type[]]$definition.Parameters)
