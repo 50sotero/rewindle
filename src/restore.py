@@ -90,6 +90,9 @@ LOCKED_MESSAGE = (
     "readiness in Rewindle and choose Repair stale locks, or see RECOVERY.md in the recovery tools folder next to your "
     "backups."
 )
+# SetThreadExecutionState: the request stays until it is changed (ES_CONTINUOUS), and the PC is not to sleep on its own.
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x00000001
 NOW_ASKS_FOR_A_PASSWORD_MESSAGE = (
     "These backups now ask for a password that Rewindle doesn't have, usually because they were changed outside "
     "Rewindle, so Rewindle can't open them. If you know that password, Restic can still restore your files with it, as "
@@ -668,6 +671,18 @@ def restic_executable_prefix(restic: Path) -> list[str]:
     if restic.suffix.casefold() == ".py":
         return [sys.executable, str(restic)]
     return [str(restic)]
+
+
+def keep_system_awake(awake: bool) -> None:
+    """Ask Windows not to sleep on its own while a restore runs, or let go of that.
+
+    A sleep the person asks for still happens, and the screen may still turn off. The request belongs to this thread, so it
+    ends with this process whatever happens.
+    """
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.SetThreadExecutionState.argtypes = [wintypes.DWORD]
+    kernel32.SetThreadExecutionState.restype = wintypes.DWORD
+    kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if awake else 0))
 
 
 def remove_leftover_locks(repository: Path, command: list[str], environment: dict[str, str]) -> None:
@@ -3354,6 +3369,9 @@ def main(argv: list[str] | None = None) -> int:
     restore_started = False
     restore_succeeded = False
     environment = restic_child_environment()
+    # A restore can run for hours, and the person may walk away meanwhile.
+    if args.target is not None:
+        keep_system_awake(True)
     try:
         config_path = args.config.resolve(strict=True)
         config = load_restore_config(config_path)
@@ -3821,6 +3839,8 @@ def main(argv: list[str] | None = None) -> int:
         raise
     finally:
         environment.pop("RESTIC_PASSWORD", None)
+        if args.target is not None:
+            keep_system_awake(False)
 
 
 if __name__ == "__main__":

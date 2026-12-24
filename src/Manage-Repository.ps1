@@ -644,7 +644,8 @@ function Get-RepositoryNativeMethods {
         @('CreateFileW', $handleType, [Type[]]@([string], [uint32], [uint32], [IntPtr], [uint32], [uint32], [IntPtr])),
         @('GetFileInformationByHandle', [bool], [Type[]]@($handleType, [byte[]])),
         @('GetFinalPathNameByHandleW', [uint32], [Type[]]@($handleType, [byte[]], [uint32], [uint32])),
-        @('SetFileInformationByHandle', [bool], [Type[]]@($handleType, [int], [byte[]], [uint32]))
+        @('SetFileInformationByHandle', [bool], [Type[]]@($handleType, [int], [byte[]], [uint32])),
+        @('SetThreadExecutionState', [uint32], [Type[]]@([uint32]))
     )) {
         $method = $type.DefineMethod($signature[0], [Reflection.MethodAttributes]'Public, Static, PinvokeImpl, HideBySig',
             $signature[1], $signature[2])
@@ -2849,6 +2850,9 @@ try {
     } else { 'Validating the protected repository and destination.' }) -Percent 1 -Cancellable $false
 
     $lockStream = Enter-RunLock -File $lockPath
+    # Copying and checking the backups can take hours, and the person may walk away: Windows is asked not to sleep on its
+    # own (ES_CONTINUOUS with ES_SYSTEM_REQUIRED). The request belongs to this thread, so it ends with the manager.
+    [void](Get-RepositoryNativeMethods)::SetThreadExecutionState([uint32]2147483649)
     $credentialRotationJournal = Join-Path $stateRoot 'credential-rotation.journal.json'
     if ([IO.File]::Exists($credentialRotationJournal) -or [IO.Directory]::Exists($credentialRotationJournal)) {
         throw 'A pending credential rotation must be recovered before repository relocation.'

@@ -27,6 +27,8 @@ namespace ResticBackuper.TaskLauncher
         private const uint SddlRevision1 = 1;
         private const uint WsExToolWindow = 0x00000080;
         private const uint WsExNoActivate = 0x08000000;
+        private const uint EsContinuous = 0x80000000;
+        private const uint EsSystemRequired = 0x00000001;
         private const string CancelEventPrefix = "Local\\ResticBackuper.Cancel.";
         private const string CancelEventSddl =
             "O:BAG:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)";
@@ -263,6 +265,13 @@ namespace ResticBackuper.TaskLauncher
             ProcessInformation process = new ProcessInformation();
             try
             {
+                // While the program runs, Windows is asked not to sleep on its
+                // own: a backup or a Google Drive check can take hours with
+                // nobody at the PC. It wakes nothing, leaves the screen alone,
+                // and a sleep the person asks for still happens. The request
+                // belongs to this thread and is let go below.
+                SetThreadExecutionState(EsContinuous | EsSystemRequired);
+
                 job = CreateJobObject(IntPtr.Zero, null);
                 if (job == IntPtr.Zero)
                 {
@@ -354,6 +363,7 @@ namespace ResticBackuper.TaskLauncher
                     // survived its direct supervisor.
                     CloseHandle(job);
                 }
+                SetThreadExecutionState(EsContinuous);
             }
         }
 
@@ -816,6 +826,9 @@ namespace ResticBackuper.TaskLauncher
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint ResumeThread(IntPtr thread);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint SetThreadExecutionState(uint flags);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
