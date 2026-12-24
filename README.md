@@ -124,7 +124,8 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
   Older snapshots still hold it. If you turn on **Old backups**, it offers
   them for removal as they age.
 - An unusually large set of deletions or changes is held for **Review
-  changes**. Reviewing never deletes or rewrites a snapshot.
+  changes**, and stays held until you confirm it, however many backups run
+  meanwhile. Reviewing never deletes or rewrites a snapshot.
 
 ### Activity
 

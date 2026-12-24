@@ -220,6 +220,17 @@ exclusion list doesn't prevent it, and neither does a change to what the person
 left out: Restic reads every file the parent doesn't hold, and a parent never
 decides what is backed up.
 
+With an earlier backup to build on, Restic is told not to count the files first
+(`--no-scan`), and the dashboard estimates progress from earlier runs. A first
+backup has nothing to estimate from, so there Restic counts them and reports a
+percentage.
+
+A run that fails before it can write its own record (a missing program file, a
+damaged configuration, an unfinished protected change) still leaves a failed
+`status.json` and a log, because the task launcher starts it without a window.
+It keeps the plan identity the replaced status named. After a later step fails,
+the drives are looked at again, so a pulled or full drive is recorded as that.
+
 After a run is verified, and before its finish time is taken,
 it adds up the size of the repository folder and records it as
 `repository_bytes_after` in `status.json` and `last-success.json`, for the
@@ -382,11 +393,11 @@ also requires:
    seventh calendar day since the last passed check, and on the first one when
    none is recorded, whatever the weekday. Each passed check is recorded in the protected
    `data-check.json` (time, part, number of parts and repository ID). A
-   cancelled check, or one that found the backups locked, is not recorded, so
-   the next run tries again. A failed one writes its part to
-   `data-check-pending.json`; each scheduled run (which the dashboard's Back up
-   now is) reads that part again until it passes, and recovery readiness reports
-   the check as failed until then.
+   cancelled check, or one that found the backups locked or a drive gone or
+   full, is not recorded, so the next run tries again. A failed one writes its
+   part to `data-check-pending.json`; each scheduled run (which the dashboard's
+   Back up now is) reads that part again until it passes, and recovery readiness
+   reports the check as failed until then.
    The older `read_data_subset_weekday` setting is still accepted but unused.
 
 Only after these checks does the wrapper atomically update the last-successful
@@ -994,8 +1005,9 @@ clean-up cut off by a shutdown still shows. Only this approved step takes
 Restic's exclusive lock, so a backup that is due while it runs is skipped.
 "Verified last backup" has one exception, for a full drive: when the latest run
 stopped for lack of space, and no run since the last verified backup saved one
-(each found the drive full or not there, had Restic fail or find the backups
-locked, or was cancelled or cut off), clean-up stays available, since it is how the drive gets room again.
+(each never started, found the drive full or not there, had Restic fail or find
+the backups locked, or was cancelled or cut off), clean-up stays available,
+since it is how the drive gets room again.
 Google Drive locations and the legacy
 engine profile have no clean-up. The requests, records and checks are in
 [`docs/engine-contract.md`](engine-contract.md), section 10.
@@ -1076,8 +1088,11 @@ engine profile have no clean-up. The requests, records and checks are in
   cancelled leaves it running: it answers Windows' question itself and closes
   only once the session really ends.
 - A large destructive change anomaly can complete as a verified local snapshot
-  while remaining held for explicit review. Acknowledgement is bound to the
-  exact plan, generation, snapshot, and evidence and never alters snapshots.
+  while remaining held for explicit review. The question is kept in
+  `anomaly-pending.json` until the person confirms it, so a later backup, which
+  compares itself with the changed files and finds nothing unusual, does not
+  clear it. Acknowledgement is bound to the plan, repository, snapshot and
+  evidence and never alters snapshots.
   The hold gates future destructive maintenance only; it cannot pause upload
   from a repository that is already live below the DriveFS mount.
 - A cooperative cancellation leaves every prior snapshot intact, never updates

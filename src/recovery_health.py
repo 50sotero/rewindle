@@ -15,7 +15,6 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import glob
-import hashlib
 import json
 import ntpath
 from pathlib import Path
@@ -34,15 +33,17 @@ from restic_common import (
     DRIVE_FIXED,
     NO_PASSWORD_FLAG,
     RESTIC_LOCK_NAME,
+    anomaly_review_confirmed,
     canonical_windows_path,
     probe_repository_access,
+    read_pending_anomaly_review,
+    read_recorded_repository_id,
     repository_access,
     restic_child_environment,
     validate_repository_volume,
     windows_volume_metadata,
 )
 from secret_store import (
-    verify_admin_only_record,
     verify_protected_readonly_acl,
     verify_record_acl,
     verify_restricted_acl,
@@ -176,41 +177,6 @@ def previous_recovery_keys(recovery_key: Path) -> list[Path]:
     """The keys kept by earlier key changes, beside the current one (key_rotation.py names them)."""
     pattern = f"{glob.escape(recovery_key.stem)}.previous-*{glob.escape(recovery_key.suffix)}"
     return sorted(recovery_key.parent.glob(pattern))
-
-
-def anomaly_acknowledged(state_directory: Path) -> bool:
-    """Whether the protected confirmation is for the latest verified backup exactly as it is now.
-
-    The same trust and binding as the dashboard's (TrustedAcknowledgement and ApplyAnomalyAcknowledgement in
-    Telemetry.cs): a record only Administrators and SYSTEM can change, for the plan, settings generation, backup, run
-    and snapshot, and the SHA-256 of last-success.json.
-    """
-    path = state_directory / "anomaly-acknowledgement.json"
-    if not path.exists():
-        return False
-    try:
-        verify_admin_only_record(path)
-        acknowledgement = load_object(path)
-        evidence_bytes = (state_directory / "last-success.json").read_bytes()
-        evidence = json.loads(evidence_bytes.decode("utf-8-sig"))
-        scope = acknowledgement.get("scope")
-        return (
-            acknowledgement.get("schema") == "ResticBackuper.AnomalyReview.v1"
-            and acknowledgement.get("schema_version") == 1
-            and acknowledgement.get("decision") == "approved"
-            and acknowledgement.get("maintenance_hold_remains") is True
-            and isinstance(scope, list)
-            and "anomaly_review_acknowledgement" in scope
-            and evidence.get("state") in {"success", "success_unchanged"}
-            and evidence.get("verification_complete") is True
-            and all(
-                acknowledgement.get(name) is not None and acknowledgement.get(name) == evidence.get(name)
-                for name in ("plan_id", "config_generation", "repository_id", "run_id", "snapshot_id")
-            )
-            and acknowledgement.get("backup_evidence_sha256") == hashlib.sha256(evidence_bytes).hexdigest()
-        )
-    except Exception:
-        return False
 
 
 def command_result(
@@ -749,24 +715,36 @@ def inspect(
                 str(error),
             )
 
-    held = isinstance(status, dict) and status.get("maintenance_hold") is True
-    if held and anomaly_acknowledged(state_directory):
-        add_check(
-            checks,
-            "change_anomaly",
-            "pass",
-            "Your latest backup changed far more than usual, and you confirmed those changes.",
-        )
-    elif held:
-        anomaly = status.get("change_anomaly")
+    latest = status if isinstance(status, dict) else {}
+    pending = read_pending_anomaly_review(
+        state_directory,
+        config.get("plan_id"),
+        report["repository_id"] or read_recorded_repository_id(config) or latest.get("repository_id"),
+    )
+    held = None
+    if pending is not None and not anomaly_review_confirmed(state_directory, *pending):
+        held = pending[0]
+    elif latest.get("maintenance_hold") is True and not anomaly_review_confirmed(state_directory, latest, ""):
+        held = latest
+    if held is not None:
+        anomaly = held.get("change_anomaly")
         reasons = anomaly.get("reasons") if isinstance(anomaly, dict) else None
         detail = ", ".join(str(item) for item in reasons[:10]) if isinstance(reasons, list) else ""
         add_check(
             checks,
             "change_anomaly",
             "warn",
-            "Your latest backup changed far more than usual and is waiting for you to confirm these changes.",
+            "Your latest backup changed far more than usual and is waiting for you to confirm these changes."
+            if held.get("run_id") == latest.get("run_id")
+            else "An earlier backup changed far more than usual and is still waiting for you to confirm these changes.",
             detail,
+        )
+    elif latest.get("maintenance_hold") is True:
+        add_check(
+            checks,
+            "change_anomaly",
+            "pass",
+            "Your latest backup changed far more than usual, and you confirmed those changes.",
         )
     else:
         add_check(

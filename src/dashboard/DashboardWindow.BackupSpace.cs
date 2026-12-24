@@ -27,16 +27,19 @@ namespace ResticBackuper.Dashboard
 
         private sealed class RepositoryVolumeProbe
         {
-            public RepositoryVolumeProbe(string text, bool ready, long freeBytes, long totalBytes)
+            public RepositoryVolumeProbe(string text, bool ready, bool folderPresent, long freeBytes, long totalBytes)
             {
                 Text = text;
                 Ready = ready;
+                FolderPresent = folderPresent;
                 FreeBytes = freeBytes;
                 TotalBytes = totalBytes;
             }
 
             public string Text { get; private set; }
             public bool Ready { get; private set; }
+            // The backup folder is there on that drive (the drive-is-back notification, DashboardWindow.Alerts.cs).
+            public bool FolderPresent { get; private set; }
             public long FreeBytes { get; private set; }
             public long TotalBytes { get; private set; }
         }

@@ -177,6 +177,8 @@ export interface RunState {
    * version, and from an older host: never a zero that stands for "not known".
    */
   changesDisplay?: string;
+  /** This backup changed far more than usual and was held for the person to look at. */
+  unusualChanges?: boolean;
 }
 export interface RunDetailsState {
   id: string;
@@ -198,6 +200,8 @@ export interface RunDetailsState {
   snapshotId: string;
   failure: string;
   remediation: string;
+  /** Something worth knowing about a run that did not fail, or empty. */
+  note?: string;
   affectedPaths: string[];
   events: string[];
   /** True when the log was longer than the part that is read, so the oldest events are not listed. */
@@ -299,6 +303,8 @@ export interface DashboardState {
     unavailable?: boolean;
     phaseIndex: number;
     phaseLabel: string; progress: number; estimated: boolean; runId: string;
+    /** The unusual changes waiting to be confirmed are of an earlier backup, not the latest one. */
+    reviewEarlier?: boolean;
     files: string; bytes: string; speed: string; elapsed: string; errors: string;
     etaTitle: string; eta: string; etaHint: string;
     /** Why a backup that was asked for has not started (Windows accepted the request and the task did not run), or empty. Gone once a run appears. */

@@ -212,7 +212,9 @@ class AuthenticationRefusalTests(unittest.TestCase):
         for exit_code in (1, 2, 10, 130):
             with self.subTest(exit=exit_code):
                 _run, status = self.run_refused(access="no_password", opens_as="no_password", answer=(exit_code, "Fatal: something"))
-                self.assertEqual("repository_open_failed", status["failure_code"])
+                # Exit 10 is Restic's "there is no repository here", which has its own code.
+                expected = "repository_missing" if exit_code == 10 else "repository_open_failed"
+                self.assertEqual(expected, status["failure_code"])
                 self.assertEqual("could not authenticate repository identity: Fatal: something", status["failure"])
 
     def test_backups_with_a_password_that_answer_exit_12_are_what_they_always_were(self) -> None:

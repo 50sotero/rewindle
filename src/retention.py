@@ -102,14 +102,17 @@ SUCCESS_STATES = frozenset({"success", "success_unchanged"})
 # The failure_code a backup records when the backup drive had too little free space (restic_common.RepositoryLowSpace).
 LOW_SPACE_CODE = "repository_low_space"
 # The failures a run may have ended with, between the latest verified backup and a full drive, without closing the gate:
-# the drive was full, or not there (unplugged, or another drive at its letter), or Restic failed, found the backups locked,
-# or the run was ended before it saved a backup (an earlier engine recorded a drive that filled part-way as
-# restic_backup_failed). A run with no failure recorded, because it was cancelled or cut off, counts the same way. Its log
-# must name no saved backup.
+# the drive was full, or not there (unplugged, another drive at its letter, or the backup folder gone), or the drive with
+# Rewindle's working files filled up, or Restic failed, found the backups locked, or the run was ended before it saved a
+# backup (an earlier engine recorded a drive that filled part-way as restic_backup_failed). A run with no failure
+# recorded, because it was cancelled or cut off, counts the same way, and so does one that never started
+# (stopped_before_start). Its log must name no saved backup.
 NO_BACKUP_CODES = frozenset({
     LOW_SPACE_CODE,
     "repository_storage_unavailable",
     "volume_identity_mismatch",
+    "repository_missing",
+    "state_low_space",
     "restic_backup_failed",
     "repository_locked",
     "wrapper_interrupted",
@@ -467,8 +470,8 @@ def evaluate_gates(ctx: Context, evidence: Evidence | None) -> str | None:
 
 
 def _saved_no_backup(path: Path) -> bool:
-    """Whether a backup run's log shows that it saved no backup and stopped in one of the ways in NO_BACKUP_CODES, or was
-    cancelled or cut off.
+    """Whether a backup run's log shows that it saved no backup and stopped in one of the ways in NO_BACKUP_CODES, or
+    never started, or was cancelled or cut off.
 
     The whole log is read: Restic's summary, which names the backup it saved, may be far from the end. A log with a
     summary that names one, or with the verdict backup_verified, is of a run that did save a backup. A log that is not a
@@ -495,7 +498,9 @@ def _saved_no_backup(path: Path) -> bool:
                 return False
             if event.get("wrapper_event") == "failure":
                 code = event.get("failure_code")
-                stopped_otherwise = not isinstance(code, str) or code not in NO_BACKUP_CODES
+                stopped_otherwise = event.get("stopped_before_start") is not True and (
+                    not isinstance(code, str) or code not in NO_BACKUP_CODES
+                )
     return not stopped_otherwise
 
 

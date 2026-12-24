@@ -362,13 +362,15 @@ PRINT_COUNTS_OPTION = "--print-password-source-counts"
 # the mode: no password source next to --insecure-no-password) and the count here is updated. Print the current counts
 # with:  python tests\test_repository_access.py --print-password-source-counts
 PASSWORD_SOURCE_COUNTS = {
+    # Both in backup.py are the name RESTIC_PASSWORD_UNREADABLE (Restic's message), not a password source.
+    "src/backup.py": 2,
     "src/credential_repair.py": 4,
     "src/dashboard/RunDetailsWindow.cs": 1,
     "src/key_rotation.py": 7,
     "src/Manage-Repository.ps1": 1,
     "src/Manage-Restore.ps1": 1,
     "src/recovery_health.py": 6,
-    "src/restic_common.py": 10,
+    "src/restic_common.py": 11,
     "src/restore.py": 12,
     "src/secret_store.py": 1,
     "src/verify_my_drive_cloud_repository.ps1": 3,

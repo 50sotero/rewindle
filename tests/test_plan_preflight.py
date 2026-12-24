@@ -647,6 +647,7 @@ class PlanAndPreflightTests(unittest.TestCase):
             state = root / "state"
             source = root / "source"
             source.mkdir()
+            (root / "repository").mkdir()
             excludes = root / "excludes.txt"
             excludes.write_text("**/__pycache__\n", encoding="utf-8")
             restic = root / "restic.exe"

@@ -53,7 +53,8 @@ export function heroConcern(state: DashboardState): HeroConcern | null {
   // While the schedule has the hero's words (an overdue or paused backup), the change review would be a button with nothing
   // above it to say why. With the backups on time the host's own title and detail are about the review.
   if (state.actions.reviewChanges?.visible && freshness.state !== 'Healthy') {
-    return { tone: 'warning', text: 'Your last backup also found far more changes than usual. Look them over, then choose Confirm these changes.' };
+    const which = state.status.reviewEarlier ? 'An earlier backup' : 'Your last backup';
+    return { tone: 'warning', text: `${which} also found far more changes than usual. Look them over, then choose Confirm these changes.` };
   }
   return alertConcern(state) ?? space;
 }

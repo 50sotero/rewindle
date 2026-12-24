@@ -1043,7 +1043,8 @@ namespace ResticBackuper.Dashboard
             // The dashboard knows some reasons before the engine is asked again: a list made before the latest backup is
             // not offered when that backup already shows why clean-up has to wait. A backup that stopped because the drive
             // was too full is not one of them: it made no backup, and clean-up is how the drive gets room again. The
-            // engine checks the runs before it too.
+            // engine checks the runs before it too. Nor are unconfirmed changes of an earlier backup: the engine holds
+            // clean-up for the latest backup only, and its list asks about the earlier ones.
             TelemetrySnapshot snapshot = lastSnapshot;
             string live = string.Empty;
             if (snapshot != null && !snapshot.IsActive)
@@ -1052,7 +1053,7 @@ namespace ResticBackuper.Dashboard
                     !string.Equals(snapshot.FailureCode, "repository_low_space", StringComparison.Ordinal);
                 live = snapshot.LastVerifiedFinishedUtc == null ? "no_verified_backup"
                     : failed || snapshot.IsCancelled ? "last_backup_not_verified"
-                    : snapshot.HasMaintenanceHold ? "change_review_open"
+                    : snapshot.HasMaintenanceHold && !snapshot.ReviewIsEarlierRun ? "change_review_open"
                     : string.Empty;
             }
             if (live.Length > 0 && status != "error" && status != "blocked")

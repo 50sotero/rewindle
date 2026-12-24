@@ -825,8 +825,8 @@ namespace ResticBackuper.Dashboard
                 return AnomalyReviewResult.Failure(
                     "The protected configuration or held backup is unavailable.");
             if (!snapshot.NeedsAnomalyReview ||
-                string.IsNullOrWhiteSpace(snapshot.RunId) ||
-                !IsSha256(snapshot.SnapshotId))
+                string.IsNullOrWhiteSpace(snapshot.ReviewRunId) ||
+                !IsSha256(snapshot.ReviewSnapshotId))
                 return AnomalyReviewResult.Failure(
                     "The selected backup is not an exact, reviewable anomaly hold.");
 
@@ -840,6 +840,18 @@ namespace ResticBackuper.Dashboard
                 string config = SourceConfiguration.NormalizePath(configuration.ConfigurationPath);
                 string evidencePath = SourceConfiguration.NormalizePath(
                     Path.Combine(configuration.StateDirectory, "last-success.json"));
+                // Changes that are still waiting have their own record, which outlives the backup that found them.
+                string pendingPath = SourceConfiguration.NormalizePath(
+                    Path.Combine(configuration.StateDirectory, TelemetryReader.PendingAnomalyReviewName));
+                bool pending = false;
+                if (IsRegularFile(pendingPath))
+                {
+                    IDictionary<string, object> record = ReadJsonObject(pendingPath);
+                    pending = ReadString(record, "schema") == TelemetryReader.PendingAnomalyReviewSchema
+                        && ReadString(record, "run_id") == snapshot.ReviewRunId
+                        && ReadString(record, "snapshot_id") == snapshot.ReviewSnapshotId;
+                    if (pending) evidencePath = pendingPath;
+                }
                 string acknowledgementPath = SourceConfiguration.NormalizePath(
                     Path.Combine(configuration.StateDirectory, "anomaly-acknowledgement.json"));
                 if (!IsRegularFile(python) || !IsRegularFile(script) ||
@@ -849,7 +861,9 @@ namespace ResticBackuper.Dashboard
 
                 IDictionary<string, object> evidence = ReadJsonObject(evidencePath);
                 string repositoryId = ReadString(evidence, "repository_id");
-                if (!EvidenceMatches(configuration, snapshot, evidence, repositoryId))
+                if (pending
+                    ? !(ReadString(evidence, "plan_id") == configuration.PlanId && IsSha256(repositoryId))
+                    : !EvidenceMatches(configuration, snapshot, evidence, repositoryId))
                     return AnomalyReviewResult.Failure(
                         "The latest verified backup no longer matches the change set shown in the dashboard.");
 
@@ -866,8 +880,8 @@ namespace ResticBackuper.Dashboard
                     "--expected-plan-id", configuration.PlanId,
                     "--expected-generation", configuration.ConfigGeneration.ToString(CultureInfo.InvariantCulture),
                     "--expected-user-sid", sid,
-                    "--expected-run-id", snapshot.RunId,
-                    "--expected-snapshot-id", snapshot.SnapshotId,
+                    "--expected-run-id", snapshot.ReviewRunId,
+                    "--expected-snapshot-id", snapshot.ReviewSnapshotId,
                     "--expected-evidence-sha256", evidenceHash
                 });
                 start.WorkingDirectory = installRoot;
@@ -932,8 +946,8 @@ namespace ResticBackuper.Dashboard
                 && ReadString(evidence, "plan_id") == configuration.PlanId
                 && ReadLong(evidence, "config_generation") == configuration.ConfigGeneration
                 && IsSha256(repositoryId)
-                && ReadString(evidence, "run_id") == snapshot.RunId
-                && ReadString(evidence, "snapshot_id") == snapshot.SnapshotId;
+                && ReadString(evidence, "run_id") == snapshot.ReviewRunId
+                && ReadString(evidence, "snapshot_id") == snapshot.ReviewSnapshotId;
         }
 
         private static bool AcknowledgementMatches(
@@ -972,8 +986,8 @@ namespace ResticBackuper.Dashboard
                 && ReadLong(acknowledgement, "config_generation")
                     == configuration.ConfigGeneration
                 && ReadString(acknowledgement, "repository_id") == repositoryId
-                && ReadString(acknowledgement, "run_id") == snapshot.RunId
-                && ReadString(acknowledgement, "snapshot_id") == snapshot.SnapshotId
+                && ReadString(acknowledgement, "run_id") == snapshot.ReviewRunId
+                && ReadString(acknowledgement, "snapshot_id") == snapshot.ReviewSnapshotId
                 && ReadString(acknowledgement, "backup_evidence_sha256") == evidenceHash
                 && string.Equals(
                     ReadString(acknowledgement, "reviewer_sid"),

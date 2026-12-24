@@ -27,6 +27,8 @@ import time
 from typing import Any, Callable
 import uuid
 
+from secret_store import verify_admin_only_record
+
 
 PROJECT_DIRECTORY = Path(__file__).resolve().parent
 DEFAULT_CONFIG = PROJECT_DIRECTORY / "backup-config.json"
@@ -192,6 +194,30 @@ class DriveCacheLowSpace(EngineFailure):
     """
 
     failure_code = "drive_cache_low_space"
+
+
+class RepositoryMissing(EngineFailure):
+    """The backup location's drive answers, but the folder that holds the backups is gone (renamed, moved or emptied)."""
+
+    failure_code = "repository_missing"
+
+
+class RepositoryUnreachable(EngineFailure):
+    """The backup location's drive stopped answering while a backup was running."""
+
+    failure_code = "repository_storage_unavailable"
+
+
+class StateDriveFull(EngineFailure):
+    """The drive Rewindle keeps its working files on filled up while a backup was running."""
+
+    failure_code = "state_low_space"
+
+
+class ProtectedFileMissing(FileNotFoundError):
+    """A file the backup needs from its own installation is gone (antivirus software sometimes removes one)."""
+
+    failure_code = "program_file_missing"
 
 
 class SourcePreflightFailed(EngineFailure):
@@ -688,13 +714,13 @@ def load_config(path: Path = DEFAULT_CONFIG, *, require_repository: bool = True)
     excludes = Path(config["exclude_file"])
     canary = Path(config["canary_file"])
     if not restic.is_file():
-        raise FileNotFoundError(f"Restic executable is missing: {restic}")
+        raise ProtectedFileMissing(f"Restic executable is missing: {restic}")
     if not python.is_file():
-        raise FileNotFoundError(f"Python executable is missing: {python}")
+        raise ProtectedFileMissing(f"Python executable is missing: {python}")
     if not excludes.is_file():
-        raise FileNotFoundError(f"exclude file is missing: {excludes}")
+        raise ProtectedFileMissing(f"exclude file is missing: {excludes}")
     if not canary.is_file():
-        raise FileNotFoundError(f"restore canary is missing: {canary}")
+        raise ProtectedFileMissing(f"restore canary is missing: {canary}")
 
     patterns = [
         line.strip()
@@ -2305,7 +2331,7 @@ def validate_repository_storage_readiness(
     )
     config_file = repository / "config"
     if not repository.is_dir() or not config_file.is_file():
-        raise RuntimeError(
+        raise RepositoryMissing(
             f"initialized Google DriveFS Restic repository is unavailable: {repository}"
         )
     try:
@@ -2353,6 +2379,86 @@ def read_recorded_repository_id(config: dict[str, Any]) -> str | None:
     ):
         return None
     return repository_id.lower()
+
+
+# Unusual changes that are waiting for the person to confirm them. A backup that holds for review writes this record
+# (backup.update_pending_anomaly_review), so a later backup, which compares itself with the changed files and finds nothing
+# unusual, cannot clear the question. Only a confirmation answers it (anomaly_review.py writes the acknowledgement), and the
+# next verified backup then removes it.
+PENDING_ANOMALY_REVIEW_NAME = "anomaly-pending.json"
+PENDING_ANOMALY_REVIEW_SCHEMA = "ResticBackuper.PendingAnomalyReview.v1"
+ANOMALY_ACKNOWLEDGEMENT_NAME = "anomaly-acknowledgement.json"
+MAX_ANOMALY_RECORD_BYTES = 256 * 1024
+
+
+def _read_state_record(path: Path) -> tuple[dict[str, Any], str] | None:
+    """One small JSON object from the protected state folder with the SHA-256 of its bytes, or None."""
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_ANOMALY_RECORD_BYTES:
+            return None
+        data = path.read_bytes()
+        value = json.loads(data.decode("utf-8-sig"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(value, dict):
+        return None
+    return value, hashlib.sha256(data).hexdigest()
+
+
+def read_pending_anomaly_review(
+    state_directory: Path, plan_id: Any, repository_id: Any
+) -> tuple[dict[str, Any], str] | None:
+    """The record of unconfirmed unusual changes for this plan and these backups, with its SHA-256, or None.
+
+    A record left by another plan or another set of backups says nothing about this one. The configuration
+    generation is deliberately not compared: a folder added since does not answer the question.
+    """
+    loaded = _read_state_record(state_directory / PENDING_ANOMALY_REVIEW_NAME)
+    if loaded is None:
+        return None
+    record = loaded[0]
+    if (
+        record.get("schema") != PENDING_ANOMALY_REVIEW_SCHEMA
+        or record.get("schema_version") != 1
+        or record.get("plan_id") != plan_id
+        or record.get("repository_id") != repository_id
+        or not isinstance(record.get("run_id"), str)
+        or not isinstance(record.get("snapshot_id"), str)
+        or not isinstance(record.get("change_anomaly"), dict)
+    ):
+        return None
+    return loaded
+
+
+def anomaly_review_confirmed(state_directory: Path, record: dict[str, Any], record_sha256: str) -> bool:
+    """Whether the person has confirmed this record: an approval of its exact bytes, or of its newest backup.
+
+    Counted only as the dashboard counts it (TrustedAcknowledgement and ApplyPendingAnomalyReview in Telemetry.cs): an
+    approval that nobody but Administrators or SYSTEM can change, for this plan and these backups.
+    """
+    path = state_directory / ANOMALY_ACKNOWLEDGEMENT_NAME
+    loaded = _read_state_record(path)
+    if loaded is None:
+        return False
+    try:
+        verify_admin_only_record(path)
+    except (OSError, RuntimeError):
+        return False
+    approval = loaded[0]
+    scope = approval.get("scope")
+    if (
+        approval.get("schema") != "ResticBackuper.AnomalyReview.v1"
+        or approval.get("decision") != "approved"
+        or not isinstance(scope, list)
+        or "anomaly_review_acknowledgement" not in scope
+        or approval.get("plan_id") != record.get("plan_id")
+        or approval.get("repository_id") != record.get("repository_id")
+    ):
+        return False
+    return approval.get("backup_evidence_sha256") == record_sha256 or (
+        approval.get("run_id") == record.get("run_id")
+        and approval.get("snapshot_id") == record.get("snapshot_id")
+    )
 
 
 def read_pinned_restic_version(config: dict[str, Any]) -> str | None:
@@ -3499,11 +3605,17 @@ class RunLockUnavailable(RuntimeError):
 
 
 class PendingJournalPresent(RuntimeError):
-    """Raised while an unfinished protected change blocks everything that takes the run lock."""
+    """Raised while an unfinished protected change (a move of the backup location, say) blocks everything that takes the
+    run lock."""
+
+    # What a backup that could not start records (backup.record_start_failure).
+    failure_code = "unfinished_change"
 
 
 class SourceUpdateJournalPresent(PendingJournalPresent):
     """Raised until the protected source manager reconciles an interrupted update."""
+
+    failure_code = "unfinished_folder_change"
 
 
 # Whoever holds byte zero of run.lock keeps every backup and protected change from
@@ -3879,6 +3991,15 @@ def _preliminary_state_directory(config_path: Path) -> Path:
     if not isinstance(state_value, str) or not state_value:
         raise ValueError("configuration has no valid state_directory for its run lock")
     return Path(state_value).resolve(strict=False)
+
+
+def state_directory_for(config_path: Path) -> Path:
+    """The state folder a configuration names, also when the configuration itself can't be loaded.
+
+    Only for recording why a run could not start: the protected configuration's state folder is fixed, so it is found
+    even when the file is gone or damaged.
+    """
+    return _preliminary_state_directory(Path(os.path.abspath(str(config_path))))
 
 
 def load_config_under_lock(

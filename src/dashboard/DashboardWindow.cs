@@ -266,6 +266,7 @@ namespace ResticBackuper.Dashboard
         // disconnected network or removable drive.
         private static readonly TimeSpan RepositoryVolumeRefreshInterval = TimeSpan.FromSeconds(60);
         private string repositoryVolumePath = string.Empty;
+        private bool repositoryFolderPresent = true;
         private string repositoryVolumeText = "Storage volume unavailable";
         // False only when the drive answered that it is not ready (unplugged, disconnected). Assumed true until a probe says
         // otherwise, and when the drive could not be asked at all (a network share has no drive to ask), so the page does
@@ -4310,6 +4311,7 @@ namespace ResticBackuper.Dashboard
                 repositoryVolumePath = path;
                 repositoryVolumeText = "Checking storage volume\u2026";
                 repositoryVolumeReady = true;
+                repositoryFolderPresent = true;
                 repositoryVolumeFreeBytes = -1;
                 repositoryVolumeTotalBytes = -1;
                 repositoryVolumeRead = false;
@@ -4328,6 +4330,7 @@ namespace ResticBackuper.Dashboard
             repositoryVolumeProbeInFlight = true;
             string text;
             bool ready = true;
+            bool folderPresent = true;
             long freeBytes = -1;
             long totalBytes = -1;
             try
@@ -4344,10 +4347,12 @@ namespace ResticBackuper.Dashboard
                         driveFree = -1;
                         driveTotal = -1;
                     }
-                    return new RepositoryVolumeProbe(described, driveReady, driveFree, driveTotal);
+                    return new RepositoryVolumeProbe(
+                        described, driveReady, driveReady && Directory.Exists(repositoryPath), driveFree, driveTotal);
                 });
                 text = probed.Text;
                 ready = probed.Ready;
+                folderPresent = probed.FolderPresent;
                 freeBytes = probed.FreeBytes;
                 totalBytes = probed.TotalBytes;
             }
@@ -4367,6 +4372,7 @@ namespace ResticBackuper.Dashboard
             repositoryVolumeNextProbeAt = MonotonicAfter(RepositoryVolumeRefreshInterval);
             if (string.Equals(text, repositoryVolumeText, StringComparison.Ordinal) &&
                 ready == repositoryVolumeReady &&
+                folderPresent == repositoryFolderPresent &&
                 repositoryVolumeRead &&
                 freeBytes == repositoryVolumeFreeBytes &&
                 totalBytes == repositoryVolumeTotalBytes)
@@ -4375,6 +4381,7 @@ namespace ResticBackuper.Dashboard
             }
             repositoryVolumeText = text;
             repositoryVolumeReady = ready;
+            repositoryFolderPresent = folderPresent;
             repositoryVolumeFreeBytes = freeBytes;
             repositoryVolumeTotalBytes = totalBytes;
             repositoryVolumeRead = true;
@@ -5149,7 +5156,9 @@ namespace ResticBackuper.Dashboard
                     detail + "\n\n" +
                     wording.ConfirmEffects + "\n\n" +
                     "Windows will ask for your permission.",
-                "Unusual changes in your latest backup",
+                snapshot.ReviewIsEarlierRun
+                    ? "Unusual changes in an earlier backup"
+                    : "Unusual changes in your latest backup",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Warning,
                 MessageBoxResult.No);
@@ -5159,10 +5168,10 @@ namespace ResticBackuper.Dashboard
             }
 
             if (lastSnapshot == null || !lastSnapshot.NeedsAnomalyReview ||
-                !string.Equals(lastSnapshot.RunId, snapshot.RunId, StringComparison.Ordinal) ||
+                !string.Equals(lastSnapshot.ReviewRunId, snapshot.ReviewRunId, StringComparison.Ordinal) ||
                 !string.Equals(
-                    lastSnapshot.SnapshotId,
-                    snapshot.SnapshotId,
+                    lastSnapshot.ReviewSnapshotId,
+                    snapshot.ReviewSnapshotId,
                     StringComparison.Ordinal) ||
                 currentSourceConfiguration == null)
             {
@@ -6874,7 +6883,8 @@ namespace ResticBackuper.Dashboard
                     // Run details take the run from this list, so counts that arrived later bind it again too.
                     .Append(run.FilesNew.ToString(CultureInfo.InvariantCulture)).Append(',')
                     .Append(run.FilesChanged.ToString(CultureInfo.InvariantCulture)).Append(',')
-                    .Append(run.FilesUnmodified.ToString(CultureInfo.InvariantCulture)).Append('\n');
+                    .Append(run.FilesUnmodified.ToString(CultureInfo.InvariantCulture)).Append(',')
+                    .Append(run.UnusualChanges ? '1' : '0').Append('\n');
             }
             return builder.ToString();
         }
@@ -6961,7 +6971,9 @@ namespace ResticBackuper.Dashboard
                     else
                     {
                     heroTitle.Text = snapshot.NeedsAnomalyReview
-                        ? "Backup verified — confirm these changes"
+                        ? snapshot.ReviewIsEarlierRun
+                            ? "Backup verified — confirm earlier changes"
+                            : "Backup verified — confirm these changes"
                         : "Backup verified";
                     etaTitle.Text = snapshot.NeedsAnomalyReview
                         ? "Next step"
@@ -6972,7 +6984,9 @@ namespace ResticBackuper.Dashboard
                             ? "Unavailable"
                             : currentTaskSchedule.NextRunDisplay;
                     etaHint.Text = snapshot.NeedsAnomalyReview
-                        ? EngineProfile.Current.AnomalyReview.HoldHeroDetail
+                        ? snapshot.ReviewIsEarlierRun
+                            ? "An earlier backup changed far more than usual. Look it over, then choose Confirm these changes."
+                            : EngineProfile.Current.AnomalyReview.HoldHeroDetail
                         : currentTaskSchedule == null
                             ? "Installed schedule could not be verified"
                             : "Latest backup and restore test verified  •  " + currentTaskSchedule.Summary;
@@ -7519,11 +7533,13 @@ namespace ResticBackuper.Dashboard
                     ShowTrayMessage("Backup started", "Rewindle is backing up your files.", Forms.ToolTipIcon.Info);
                 }
             }
-            else if (snapshot.NeedsAnomalyReview)
+            else if (snapshot.NeedsAnomalyReview &&
+                snapshot.StateKey.StartsWith("success", StringComparison.Ordinal))
             {
                 ShowTrayMessage(
                     "Backup finished: please look it over",
-                    "Far more files changed than usual. Open Rewindle and choose Confirm these changes. Nothing was deleted.",
+                    (snapshot.ReviewIsEarlierRun ? "An earlier backup changed far more files than usual." : "Far more files changed than usual.")
+                        + " Open Rewindle and choose Confirm these changes. Nothing was deleted.",
                     Forms.ToolTipIcon.Warning);
             }
             else if (snapshot.AnomalyReviewAcknowledged)

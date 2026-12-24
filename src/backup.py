@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 from datetime import datetime, timezone
 import json
 import ntpath
@@ -23,15 +24,23 @@ from restic_common import (
     DEFAULT_CONFIG,
     EngineFailure,
     HeldSources,
+    PENDING_ANOMALY_REVIEW_NAME,
+    PENDING_ANOMALY_REVIEW_SCHEMA,
     RESTIC_EXIT_LOCKED,
     RESTIC_PASSWORD_UNREADABLE,
     RepositoryAccessMismatch,
     RepositoryLocked,
     RepositoryLowSpace,
+    RepositoryMissing,
+    RepositoryUnreachable,
+    RepositoryVolumeMismatch,
+    RunLock,
     SavedPasswordFailed,
     RunLockUnavailable,
     SourceUpdateJournalPresent,
+    StateDriveFull,
     UNARCHIVABLE_REPARSE_TAGS,
+    anomaly_review_confirmed,
     atomic_write_json,
     atomic_write_text,
     backup_plan_tags,
@@ -41,6 +50,7 @@ from restic_common import (
     measure_repository_bytes,
     preflight_sources,
     process_start_filetime,
+    read_pending_anomaly_review,
     read_pinned_restic_version,
     read_recorded_repository_id,
     remove_stale_locks,
@@ -51,6 +61,7 @@ from restic_common import (
     sha256_file,
     snapshot_plan_identity,
     source_preflight_error,
+    state_directory_for,
     stream_command,
     unarchivable_links_replaced,
     utc_now,
@@ -65,6 +76,26 @@ PROGRESS_PERSIST_INTERVAL_SECONDS = 0.5
 # Restic's exit code for "wrong password or no key found", which is also what backups with a password answer when they are
 # opened with --insecure-no-password.
 RESTIC_EXIT_WRONG_PASSWORD = 12
+# Restic's exit code for "the repository does not exist": there is no config file where the backups should be.
+RESTIC_EXIT_NO_REPOSITORY = 10
+# The steps a drive that is unplugged or full breaks. After one fails, the drives are looked at again (see
+# diagnose_storage_failure), so the run records that cause and not a failed check or restore test.
+STORAGE_RECHECK_PHASES = frozenset(
+    {
+        "authenticating_repository",
+        "backing_up",
+        "verifying_snapshot",
+        "checking_repository",
+        "restoring_canary",
+        "checking_data_subset",
+    }
+)
+# Less free space than this and Restic can't write its next pack file, cache entry or restored test file.
+MINIMUM_WORKING_FREE_BYTES = 512 * 1024**2
+# The states a run ends in. status.json left in any other one belongs to a run that was cut short.
+FINAL_RUN_STATES = frozenset(
+    {"success", "success_unchanged", "failed", "partial", "cancelled", "cancel_failed"}
+)
 BACKUP_APP_NAME = "ResticBackuper"
 BACKUP_APP_VERSION = "0.1.0-alpha.8"
 MAX_PRIOR_SUCCESS_BYTES = 4 * 1024 * 1024
@@ -937,15 +968,158 @@ def restic_failure(exit_code: int, message: str) -> RuntimeError:
     return RuntimeError(message)
 
 
-def backup_drive_is_full(config: dict[str, Any]) -> bool:
-    """Whether the backup drive now has less free space than the reserve, so the next backup would be refused."""
+def diagnose_storage_failure(
+    config: dict[str, Any], phase_state: str
+) -> EngineFailure | None:
+    """Look at the drives again after a step failed, so a pulled or full drive is named instead of the step it broke.
+
+    The checks before a backup can't see a cable pulled or a drive that fills while it runs, and Restic then only says
+    that its step failed. Returns the cause, or None when the drives look as a backup needs them.
+    """
+    if phase_state not in STORAGE_RECHECK_PHASES:
+        return None
     try:
-        ensure_free_space(config)
-    except RepositoryLowSpace:
-        return True
-    except OSError:
-        pass
-    return False
+        validate_repository_volume(config)
+    except RepositoryVolumeMismatch as error:
+        return error
+    except Exception as error:
+        return RepositoryUnreachable(f"the backup location stopped answering: {error}")
+    try:
+        repository = Path(config["repository"])
+        if not repository.is_dir():
+            return RepositoryMissing(
+                f"the folder that holds the backups is missing: {repository}"
+            )
+        # Only the backup step writes much to the backup drive: a check that fails on a nearly full drive failed for
+        # its own reason, which must not be hidden. Restic says it ran out of room in its own words only, but the drive
+        # shows it; without a backup made, this is the same problem as a drive too full to start, and clean-up treats it
+        # the same way.
+        if phase_state == "backing_up":
+            reserve = int(float(config.get("minimum_free_gib", 0)) * 1024**3)
+            free = shutil.disk_usage(repository.anchor).free
+            if free < max(reserve, MINIMUM_WORKING_FREE_BYTES):
+                return RepositoryLowSpace(
+                    f"the backup drive has {free / 1024**3:.1f} GiB free after the backup stopped"
+                )
+        free = shutil.disk_usage(config["state_directory"]).free
+        if free < MINIMUM_WORKING_FREE_BYTES:
+            return StateDriveFull(
+                f"the drive with Rewindle's working files has {free / 1024**2:.0f} MiB free"
+            )
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _earlier_backup(record: dict[str, Any] | None) -> dict[str, Any]:
+    """The run, backup and finish time a record names, as the pending review keeps "the backup before the change"."""
+    record = record or {}
+    return {
+        key: record[key]
+        for key in ("run_id", "snapshot_id", "finished_utc")
+        if isinstance(record.get(key), str)
+    }
+
+
+def _pending_review_record(
+    run: dict[str, Any], before: dict[str, Any]
+) -> dict[str, Any]:
+    return {
+        "schema": PENDING_ANOMALY_REVIEW_SCHEMA,
+        "schema_version": 1,
+        "plan_id": run["plan_id"],
+        "config_generation": run.get("config_generation"),
+        "repository_id": run["repository_id"],
+        "run_id": run["run_id"],
+        "snapshot_id": run["snapshot_id"],
+        "started_utc": run.get("started_utc"),
+        "finished_utc": run.get("finished_utc"),
+        "change_anomaly": run["change_anomaly"],
+        "before": before,
+    }
+
+
+def update_pending_anomaly_review(
+    state_directory: Path,
+    status: dict[str, Any],
+    prior_success: dict[str, Any] | None,
+) -> None:
+    """Keep the question about unusual changes open until the person answers it.
+
+    Called for a verified run before last-success.json is replaced with it. A held run writes the record; a later run,
+    which compares itself with the changed files and finds nothing unusual, leaves it alone. Once confirmed it is
+    removed. While it waits, "before" keeps naming the last backup made before the first of the changes.
+    """
+    plan_id = status["plan_id"]
+    repository_id = status["repository_id"]
+    path = state_directory / PENDING_ANOMALY_REVIEW_NAME
+    loaded = read_pending_anomaly_review(state_directory, plan_id, repository_id)
+    if loaded is not None and anomaly_review_confirmed(state_directory, *loaded):
+        path.unlink(missing_ok=True)
+        loaded = None
+    pending = loaded[0] if loaded is not None else None
+    carried = None
+    # A hold that was never confirmed and has no record yet (made before this record existed) is taken over from
+    # last-success.json, which this run is about to replace.
+    if (
+        pending is None
+        and isinstance(prior_success, dict)
+        and prior_success.get("maintenance_hold") is True
+        and prior_success.get("verification_complete") is True
+        and prior_success.get("plan_id") == plan_id
+        and prior_success.get("repository_id") == repository_id
+        and isinstance(prior_success.get("run_id"), str)
+        and isinstance(prior_success.get("snapshot_id"), str)
+        and isinstance(prior_success.get("change_anomaly"), dict)
+    ):
+        candidate = _pending_review_record(prior_success, {})
+        if not anomaly_review_confirmed(state_directory, candidate, ""):
+            pending = carried = candidate
+    if status["maintenance_hold"]:
+        if pending is None:
+            before = _earlier_backup(prior_success)
+        else:
+            before = pending.get("before") if isinstance(pending.get("before"), dict) else {}
+        atomic_write_json(path, _pending_review_record(status, before))
+    elif carried is not None:
+        atomic_write_json(path, carried)
+
+
+def restic_reason(stderr: str) -> str:
+    """Restic's error text without its JSON wrapping: under --json it reports {"message_type":"exit_error",...}."""
+    lines = []
+    for line in stderr.strip().splitlines():
+        try:
+            document = json.loads(line)
+        except json.JSONDecodeError:
+            document = None
+        if (
+            isinstance(document, dict)
+            and document.get("message_type") == "exit_error"
+            and isinstance(document.get("message"), str)
+        ):
+            line = document["message"]
+        lines.append(line)
+    return "\n".join(lines).strip()
+
+
+def interrupted_run(status_path: Path) -> dict[str, str] | None:
+    """The backup before this one, when it never wrote a result (a shutdown or a power cut).
+
+    The caller holds the run lock, so no backup is still running: a status that says so was left behind. This run
+    replaces that status, so it names the run for a dashboard that wasn't open to see it.
+    """
+    try:
+        previous = json.loads(status_path.read_text(encoding="utf-8"))
+        written = datetime.fromtimestamp(status_path.stat().st_mtime, timezone.utc)
+    except (OSError, OverflowError, UnicodeError, ValueError):
+        return None
+    if not isinstance(previous, dict):
+        return None
+    state, run_id, started = (previous.get(key) for key in ("state", "run_id", "started_utc"))
+    if not all(isinstance(value, str) for value in (state, run_id, started)) or state in FINAL_RUN_STATES:
+        return None
+    return {"run_id": run_id, "started_utc": started, "last_update_utc": _utc_text(written)}
 
 
 def authenticate_repository_id(
@@ -970,8 +1144,10 @@ def authenticate_repository_id(
                 "these backups now ask for a key that Rewindle doesn't have"
             )
         message = "could not authenticate repository identity: " + (
-            result.stderr.strip() or f"Restic exited {result.returncode}"
+            restic_reason(result.stderr) or f"Restic exited {result.returncode}"
         )
+        if result.returncode == RESTIC_EXIT_NO_REPOSITORY:
+            raise RepositoryMissing(message)
         # Only these two say the saved password did not open the backups; anything else (a drive that stopped
         # answering, a damaged file) is not blamed on it.
         if repository_access(config) == "password" and (
@@ -1162,6 +1338,8 @@ def _run_locked(
         # compares its files with (earlier_generation_parent): its snapshot ID
         # and generation. None for every other run.
         "earlier_generation_parent": None,
+        # The run before this one, when it was cut short (see interrupted_run).
+        "interrupted_run": interrupted_run(status_path),
         # The WSL links and special files this run leaves out because Restic
         # cannot store them, and those it could not (unarchivable_exclusions).
         "unarchivable_links": None,
@@ -1231,6 +1409,12 @@ def _run_locked(
                 )
             )
             atomic_write_json(status_path, status)
+            # The drive answers; a folder that was renamed or moved is said as that. A folder that is there but no longer
+            # holds the backups is recognised when Restic opens it.
+            if not Path(config["repository"]).is_dir():
+                raise RepositoryMissing(
+                    f"the folder that holds the backups is missing: {config['repository']}"
+                )
             status["free_bytes_before"] = ensure_free_space(config)
             cancellation_checkpoint(cancellation, on_cancellation)
 
@@ -1370,7 +1554,7 @@ def _run_locked(
                 raise restic_failure(
                     prior_snapshots_result.returncode,
                     "could not query snapshots before backup: "
-                    + prior_snapshots_result.stderr.strip(),
+                    + restic_reason(prior_snapshots_result.stderr),
                 )
             prior_snapshots = json.loads(prior_snapshots_result.stdout)
             prior_matching_snapshot_ids = {
@@ -1456,7 +1640,13 @@ def _run_locked(
                 # with nothing changed: the generation needs a backup of its own.
                 *(["--parent", parent["id"]] if parent is not None else []),
                 *([] if earlier_parent is not None else ["--skip-if-unchanged"]),
-                "--no-scan",
+                # Restic only reports totals, and so a percentage and a time left, when it scans the folders. With an
+                # earlier backup the dashboard estimates from that one instead; the first backup has nothing to go on.
+                *(
+                    []
+                    if earlier_parent is None and not prior_matching_snapshot_ids
+                    else ["--no-scan"]
+                ),
                 "--read-concurrency",
                 str(int(config.get("read_concurrency", 2))),
                 "--group-by",
@@ -1585,7 +1775,7 @@ def _run_locked(
             if snapshots_result.returncode != 0:
                 raise restic_failure(
                     snapshots_result.returncode,
-                    f"could not query snapshots: {snapshots_result.stderr.strip()}",
+                    f"could not query snapshots: {restic_reason(snapshots_result.stderr)}",
                 )
             snapshots = json.loads(snapshots_result.stdout)
             summary = status.get("summary")
@@ -1733,8 +1923,12 @@ def _run_locked(
                     on_cancellation=on_cancellation,
                 )
                 if subset_exit != 0:
-                    # A lock says nothing about the saved data: there is no damaged part to read again.
-                    if subset_exit != RESTIC_EXIT_LOCKED:
+                    # A lock, or a drive that was pulled or filled, says nothing about the saved data: there is no damaged
+                    # part to read again.
+                    if (
+                        subset_exit != RESTIC_EXIT_LOCKED
+                        and diagnose_storage_failure(config, "checking_data_subset") is None
+                    ):
                         try:
                             atomic_write_json(
                                 pending_path,
@@ -1830,6 +2024,21 @@ def _run_locked(
                 Path(config["repository"]).anchor
             ).free
             status["repository_bytes_after"] = repository_bytes_after
+            try:
+                update_pending_anomaly_review(state_directory, status, prior_success)
+            except OSError as error:
+                # The backup is verified either way, and this run's own record still carries its hold.
+                log_handle.write(
+                    json.dumps(
+                        {
+                            "wrapper_event": "anomaly_review_record_not_written",
+                            "run_id": run_id,
+                            "utc": utc_now(),
+                            "error": str(error),
+                        }
+                    )
+                    + "\n"
+                )
             atomic_write_json(status_path, status)
             atomic_write_json(last_success_path, status)
             log_handle.write(
@@ -1930,21 +2139,21 @@ def _run_locked(
             status["exit_code"] = 130 if isinstance(error, KeyboardInterrupt) else 1
         status["finished_utc"] = utc_now()
         status["failure"] = str(error)
+        cause = None
+        if failed_phase_state != "partial" and not isinstance(
+            error, (EngineFailure, KeyboardInterrupt)
+        ):
+            try:
+                cause = diagnose_storage_failure(config, failed_phase_state)
+            except Exception:
+                cause = None
         status["failure_phase"], status["failure_code"] = classify_failure(
             failed_phase_state,
-            error,
+            cause or error,
             int(status["exit_code"]) if status.get("exit_code") is not None else None,
         )
         if isinstance(error, EngineFailure):
             status["failure_details"] = error.details
-        # Restic ran out of room part-way through: it says so in its own words only, but the drive shows it. Without a
-        # backup made, this is the same problem as a drive too full to start, and clean-up treats it the same way.
-        if (
-            status["failure_code"] == "restic_backup_failed"
-            and not isinstance(error, KeyboardInterrupt)
-            and backup_drive_is_full(config)
-        ):
-            status["failure_code"] = "repository_low_space"
         status["affected_paths"] = collect_affected_paths(status)
         status_write_error = None
         try:
@@ -1963,6 +2172,8 @@ def _run_locked(
                     "affected_paths": status["affected_paths"],
                     "traceback": traceback.format_exc(),
                 }
+                if cause is not None:
+                    failure_event["found_after_failure"] = str(cause)
                 if status_write_error is not None:
                     failure_event["status_write_error"] = status_write_error
                 log_handle.write(json.dumps(failure_event) + "\n")
@@ -1979,18 +2190,150 @@ def _run_locked(
         held_sources.close()
 
 
+def _backup_drive_is_gone(config_path: Path) -> bool:
+    """Whether the drive the configuration names for the backups refuses to answer (unplugged, or still locked)."""
+    try:
+        anchor = Path(json.loads(config_path.read_text(encoding="utf-8"))["repository"]).anchor
+    except Exception:
+        return False
+    try:
+        shutil.disk_usage(anchor)
+    except OSError:
+        return True
+    return False
+
+
+def record_start_failure(
+    args: argparse.Namespace,
+    error: BaseException,
+    *,
+    default_code: str,
+    config: dict[str, Any] | None = None,
+    exit_code: int = 1,
+) -> None:
+    """Leave a failed run on record for an error raised before the run could record anything itself.
+
+    The task launcher starts the engine without a window, so what Python prints is lost: without this a missing program
+    file or a broken setting stops every backup with nothing in Activity, the logs or a problem report. `config` is
+    given when the caller holds the run lock; otherwise status.json is written only if the lock can be taken, so a
+    running job's status is never replaced. Never raises: the original error is what matters.
+    """
+    try:
+        state_directory = (
+            Path(config["state_directory"])
+            if config is not None
+            else state_directory_for(args.config)
+        )
+        if not state_directory.is_dir():
+            return
+        status_path = state_directory / "status.json"
+        try:
+            previous = json.loads(status_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            previous = {}
+        if not isinstance(previous, dict):
+            previous = {}
+        process_start = process_start_filetime()
+        # A run that got the lock and the configuration may already have written its own status: that one stands.
+        if (
+            config is not None
+            and previous.get("wrapper_pid") == os.getpid()
+            and previous.get("wrapper_start_filetime") == process_start
+        ):
+            return
+        run_id = datetime.now().strftime("%Y%m%dT%H%M%S") + "-" + secrets.token_hex(4)
+        log_path = state_directory / "logs" / f"backup-{run_id}.jsonl.log"
+        now = utc_now()
+        code = getattr(error, "failure_code", None)
+        # Loading the configuration looks at the paths it names, so a locked or half-gone drive fails there too.
+        if code is None and config is None and isinstance(error, OSError) and _backup_drive_is_gone(args.config):
+            code = "repository_storage_unavailable"
+        code = code or default_code
+        record: dict[str, Any] = {
+            "schema_version": 1,
+            "run_id": run_id,
+            "state": "failed",
+            # No backup was attempted: this is not evidence about any backup.
+            "stopped_before_start": True,
+            "started_utc": now,
+            "finished_utc": now,
+            "wrapper_pid": os.getpid(),
+            "wrapper_start_filetime": process_start,
+            "scheduled": bool(args.scheduled),
+            "app_name": BACKUP_APP_NAME,
+            "app_version": BACKUP_APP_VERSION,
+            "exit_code": exit_code,
+            "failure": str(error),
+            "failure_phase": "initialization",
+            "failure_code": code,
+            "log_file": str(log_path),
+            "snapshot_id": None,
+            "errors": [],
+            "affected_paths": [],
+            "verification": {},
+        }
+        # The plan identity the previous status named is kept as it was: the engine refuses a different or older plan
+        # by comparing with it, and a run that never started must neither add to that evidence nor remove from it.
+        for key in ("plan_id", "config_generation"):
+            if key in previous:
+                record[key] = previous[key]
+        try:
+            log_path.parent.mkdir(exist_ok=True)
+            with log_path.open("a", encoding="utf-8", newline="\n") as log_handle:
+                log_handle.write(
+                    json.dumps(
+                        {
+                            "wrapper_event": "failure",
+                            "utc": now,
+                            "error": str(error),
+                            "failure_phase": record["failure_phase"],
+                            "failure_code": code,
+                            "stopped_before_start": True,
+                            "traceback": "".join(traceback.format_exception(error)),
+                        }
+                    )
+                    + "\n"
+                )
+        except OSError:
+            pass
+        lock = (
+            contextlib.nullcontext()
+            if config is not None
+            else RunLock(state_directory / "run.lock")
+        )
+        with lock:
+            record["interrupted_run"] = interrupted_run(status_path)
+            atomic_write_json(status_path, record)
+    except Exception:
+        pass
+
+
 def run(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     with CancellationToken.from_environment() as cancellation:
         try:
+            # The repository is checked by the run itself, after the drive: a missing folder or another drive at its
+            # letter then leaves a record that says so.
             config, run_lock = load_config_under_lock(
-                args.config, require_repository=True
+                args.config, require_repository=False
             )
-        except (RunLockUnavailable, SourceUpdateJournalPresent) as error:
+        except RunLockUnavailable as error:
             print(f"BACKUP NOT STARTED: {error}", file=sys.stderr)
             return 75
+        except SourceUpdateJournalPresent as error:
+            # The folder manager holds the run lock for as long as it changes anything, and this was found under that
+            # lock: the change was cut short. Recorded, or every backup stops with nothing in Activity or the logs.
+            record_start_failure(args, error, default_code="unfinished_folder_change", exit_code=75)
+            print(f"BACKUP NOT STARTED: {error}", file=sys.stderr)
+            return 75
+        except Exception as error:
+            record_start_failure(args, error, default_code="configuration_unavailable")
+            raise
         try:
             return _run_locked(args, config, cancellation)
+        except Exception as error:
+            record_start_failure(args, error, default_code="wrapper_failed", config=config)
+            raise
         finally:
             run_lock.__exit__(None, None, None)
 

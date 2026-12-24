@@ -100,6 +100,11 @@ history and the task's `LastRunTime` and `LastTaskResult`, the failing count,
 the store and the tray mark); `DashboardWindow.Alerts.cs` feeds it on each
 refresh.
 
+When the backup drive or folder was missing and is back while a backup is
+overdue, or while the latest one failed because of it, one more notification
+says so and asks for Back up now (once for each verified backup, only with
+someone at the PC, and not while a stopped change waits to be repaired).
+
 Settings > Backup plan > Backup alerts turns the notifications on or off; the
 mark stays either way. The choice, the problems already told and a pause made
 in Edit schedule are kept in `alerts.json` beside `settings.json`. The classic
@@ -352,7 +357,9 @@ these user-facing rules when you change the dashboard:
   is in progress is believed only while the very process that wrote it (its ID
   and exact creation time) is still running, so a run cut short by a sign-out
   or shutdown shows as interrupted rather than holding the protected actions
-  back.
+  back, and is listed in Activity as Interrupted.
+- **A question about unusual changes stays until it is answered.** It comes from
+  the engine's `anomaly-pending.json`, not only from the latest run.
 - **An unreadable status is not a failed backup.** The last good reading stands
   in briefly; a longer gap is a warning that names the reason, never a failure.
   A missing state folder means **Engine not installed**, not "no backups yet".

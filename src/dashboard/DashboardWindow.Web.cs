@@ -1690,6 +1690,7 @@ namespace ResticBackuper.Dashboard
                 { "snapshotId", details.SnapshotId },
                 { "failure", details.Failure },
                 { "remediation", details.Remediation },
+                { "note", details.Note ?? string.Empty },
                 { "affectedPaths", details.AffectedPaths },
                 { "events", details.Events },
                 { "eventsTruncated", details.EventsTruncated },
@@ -2010,6 +2011,9 @@ namespace ResticBackuper.Dashboard
             status["progress"] = displayedProgress;
             status["estimated"] = presentationPreview || snapshot != null && snapshot.ProgressIsEstimated;
             status["runId"] = snapshot == null ? string.Empty : snapshot.RunId ?? string.Empty;
+            // The unusual changes waiting to be confirmed are of an earlier backup, not the latest one.
+            status["reviewEarlier"] = !presentationPreview && snapshot != null && snapshot.NeedsAnomalyReview
+                && snapshot.ReviewIsEarlierRun;
             status["files"] = filesValue == null ? string.Empty : filesValue.Text ?? string.Empty;
             status["bytes"] = bytesValue == null ? string.Empty : bytesValue.Text ?? string.Empty;
             status["speed"] = speedValue == null ? string.Empty : speedValue.Text ?? string.Empty;
@@ -2242,6 +2246,10 @@ namespace ResticBackuper.Dashboard
                 if (run.HasChangeCounts)
                 {
                     item["changesDisplay"] = run.ChangesDisplay;
+                }
+                if (run.UnusualChanges)
+                {
+                    item["unusualChanges"] = true;
                 }
                 result.Add(item);
             }
