@@ -204,6 +204,8 @@ namespace ResticBackuper.Dashboard
         public bool Partial { get; private set; }
         public int ExitCode { get; private set; }
         public string ErrorMessage { get; private set; }
+        // A folder listing that failed because the backup does not hold the folder.
+        public bool NotInBackup { get; private set; }
         public IList<RestoreSnapshot> Snapshots { get; private set; }
         // How many backups a list of backups leaves out, because their records cannot be read.
         public long UnreadableBackups { get; private set; }
@@ -302,6 +304,14 @@ namespace ResticBackuper.Dashboard
                     : message,
                 ExitCode = exitCode
             };
+        }
+
+        internal static RestoreManagerResult FolderNotInBackup()
+        {
+            // The page puts "That folder could not be opened." before this.
+            RestoreManagerResult result = Failure("It is not in this backup. Try another backup.", -1);
+            result.NotInBackup = true;
+            return result;
         }
     }
 
@@ -979,9 +989,8 @@ namespace ResticBackuper.Dashboard
             if (action == "list_tree" && ok && exitCode == 0 && backendExitCode == 0)
             {
                 IList<RestoreTreeEntry> entries = ParseTree(payload, snapshotId, planId, allowLegacyUnbound, treePath);
-                // The page puts "That folder could not be opened." before this.
                 return entries == null
-                    ? RestoreManagerResult.Failure("It is not in this backup. Try another backup.", -1)
+                    ? RestoreManagerResult.FolderNotInBackup()
                     : RestoreManagerResult.SuccessTree(entries);
             }
             if (action == "find_files" && ok && exitCode == 0 && backendExitCode == 0)

@@ -557,7 +557,7 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
     const query = fileQuery.trim().toLowerCase();
     // What the host picked from the whole folder for this text is shown as it is.
     if (!query || (listingCut && !filterWaiting)) return entries;
-    return entries.filter(entry => `${entry.name || ''} ${entry.path}`.toLowerCase().includes(query));
+    return entries.filter(entry => (entry.name || '').toLowerCase().includes(query));
   }, [entries, fileQuery, listingCut, filterWaiting]);
   const shownEntries = useMemo(() => visibleEntries.slice(0, rowLimit), [visibleEntries, rowLimit]);
   useEffect(() => {
@@ -918,13 +918,13 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
                     ? <span className="restore-crumb is-current" aria-current="page" title={displayPath(crumb.path)}><span>{crumb.name}</span></span>
                     : <button type="button" className="restore-crumb" title={displayPath(crumb.path)} disabled={browseLocked} onClick={() => browseFiles(crumb.path)}><span>{crumb.name}</span></button>}</li>)}
               </ol></nav><label className="restore-flow-search"><Search size={13} /><span className="sr-only">Search files</span><input value={fileQuery} maxLength={FILTER_MAX_LENGTH} onChange={event => setFileQuery(event.target.value)} onKeyDown={clearOnEscape(fileQuery, () => setFileQuery(''))} placeholder="Filter this folder…" /></label></div>}
-            {treeError && !current.tree?.loading && <div className="restore-tree-error" role="alert"><CircleAlert size={15} /><span><strong>That folder could not be opened.</strong> {treeError}</span><Button size="xs" disabled={busy || !connected} onClick={() => browseFiles(current.tree?.errorPath || currentPath)}><RotateCcw size={12} />Try again</Button></div>}
+            {treeError && !current.tree?.loading && <div className="restore-tree-error" role="alert"><CircleAlert size={15} /><span><strong>That folder could not be opened.</strong> {treeError}</span>{current.tree?.errorPath && <Button size="xs" disabled={busy || !connected} onClick={() => browseFiles(current.tree?.errorPath || currentPath)}><RotateCcw size={12} />Try again</Button>}</div>}
             {atCap && <div className="restore-flow-note is-above" role="status"><Info size={15} />{capText}</div>}
             {listingCut && treeLoaded && !current.tree?.loading && <div className="restore-flow-note is-above" role="status"><Info size={15} />{cutNote}</div>}
             <div className="restore-tree" role="list" aria-label="Files in the backup" ref={treeRef} tabIndex={-1}>
               {current.tree?.loading && <div className="restore-flow-empty"><LoadingState label={approvalWaiting ? 'Waiting for Windows permission…' : 'Opening the folder…'} variant="Orbit" live={false} />{approvalWaiting && <ApprovalHint notice={approvalNotice} />}</div>}
               {/* Nothing of this backup has been read: restoring all of it needs no folder, and the root is read only on request. */}
-              {!current.tree?.loading && !treeLoaded && !treeError && <div className="restore-flow-empty restore-tree-browse"><FolderOpen size={20} /><strong>Look inside this backup</strong><Button size="sm" disabled={browseLocked} onClick={() => browseFiles('')}><FolderOpen size={14} />Browse files</Button></div>}
+              {!current.tree?.loading && !treeLoaded && <div className="restore-flow-empty restore-tree-browse"><FolderOpen size={20} /><strong>Look inside this backup</strong><Button size="sm" disabled={browseLocked} onClick={() => browseFiles('')}><FolderOpen size={14} />Browse files</Button></div>}
               {!current.tree?.loading && treeLoaded && shownEntries.map((entry, index) => { const selected = !wholeSnapshot && paths.includes(entry.path), directory = isDirectory(entry), capped = atCap && !selected, locked = wholeSnapshot || busy || !connected, inert = locked || capped, checkId = `${treeId}-${index}`, label = entryLabel(entry); return <div key={entry.path} className={`restore-tree-row ${selected ? 'is-selected' : ''}`} role="listitem">
                 <label className="restore-entry-check" title={capped ? capText : undefined}><input id={checkId} type="checkbox" aria-label={`Select ${label}`} checked={selected} disabled={inert} onChange={() => sendSelection(selected ? paths.filter(path => path !== entry.path) : [...paths, entry.path], false)} /></label>
                 {directory
@@ -936,7 +936,7 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
               {!current.tree?.loading && treeLoaded && hiddenRows > 0 && <div role="listitem" className="restore-tree-more"><Button size="sm" onClick={() => setRowLimit(limit => limit + ROW_CHUNK)}>Show more<span> · {hiddenRows.toLocaleString()} not shown</span></Button></div>}
               {/* A folder with items and no rows has a filter that matches none of them; while the whole folder is still being searched, the note above says so. */}
               {!current.tree?.loading && treeLoaded && visibleEntries.length === 0 && !searchingFolder && !treeError && <div className="restore-flow-empty"><FolderOpen size={20} /><strong>{listedTotal ? 'No matching files' : 'Nothing in this folder'}</strong><p>{listedTotal ? 'Try another filename or clear the filter.' : 'This folder is empty in this backup. Go up a level, or try a backup from an earlier date.'}</p></div>}
-              {!current.tree?.loading && visibleEntries.length === 0 && !searchingFolder && !!treeError && <div className="restore-flow-empty"><FolderOpen size={20} /><strong>{listedTotal ? 'No matching files' : 'Nothing to show yet'}</strong><p>{listedTotal ? 'Try another filename or clear the filter.' : 'Try opening the folder again, or go back and choose another backup.'}</p></div>}
+              {!current.tree?.loading && treeLoaded && visibleEntries.length === 0 && !searchingFolder && !!treeError && <div className="restore-flow-empty"><FolderOpen size={20} /><strong>{listedTotal ? 'No matching files' : 'Nothing to show yet'}</strong><p>{listedTotal ? 'Try another filename or clear the filter.' : 'Try opening the folder again, or go back and choose another backup.'}</p></div>}
             </div>
           </section>}
 
