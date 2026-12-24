@@ -1304,6 +1304,11 @@ function Set-ProtectedDirectory {
     Assert-NormalDirectory -Path $Path
     $acl = New-ProtectedDirectorySecurity -UserSid $UserSid
     Set-Acl -LiteralPath $Path -AclObject $acl
+    # icacls /T follows junctions, /L or not, so a link below this folder would send the permission changes that follow into
+    # whatever it points to. This looks again now that the folder's own permissions keep the user from adding one.
+    Assert-NoReparsePath -Path $Path -Recurse -Code 'protected_path_reparse_point' -Field 'environment' `
+        -Message ('A link or junction appeared inside one of Rewindle''s folders, so setup stopped. Remove the link, then ' +
+            'start Setup again.')
     if (@(Get-ChildItem -LiteralPath $Path -Force).Count -gt 0) {
         & $icacls (Join-Path $Path '*') /reset /T /C /L | Out-Null
         if ($LASTEXITCODE -ne 0) {
