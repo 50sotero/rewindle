@@ -143,7 +143,9 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
   animations (Follow Windows, Always on or Reduced) and text size (Smaller, Normal size, Larger; kept for the next launch).
 - **Change location** moves the repository: it copies to an empty folder,
   verifies the copy and then switches, keeping the old repository. A move never
-  changes whether the backups have a password. The same
+  changes whether the backups have a password. If Windows gives the backup
+  drive another letter, choose your backup folder on it: Rewindle checks that
+  it is the same drive and uses it there, copying nothing. The same
   card has the **Low space warning**: warn when the backup drive will be full
   within 4, 8 (the default) or 12 weeks.
   **Edit schedule** sets daily or selected-day backups and their run conditions.
