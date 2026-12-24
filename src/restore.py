@@ -3003,6 +3003,8 @@ def run_restic_restore(
             process.kill()
         process.stdout.close()
     drainer.join(timeout=30)
+    if not drainer.is_alive():
+        process.stderr.close()
     return returncode
 
 
