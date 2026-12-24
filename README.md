@@ -613,9 +613,11 @@ separate system you have tested.
 
 A backup that holds a link and another item with the same name apart from
 capital letters (possible in a folder Windows treats as case sensitive, such as
-one made by WSL) is not restored as a whole, because the two would collide and
-write outside the folder you chose; Rewindle says which item, and you can choose
-files or folders without it.
+one made by WSL), or apart from periods or spaces at the end, is not restored as
+a whole, because the two would collide and write outside the folder you chose;
+Rewindle says which item, and you can choose files or folders without it. If
+part of a backup is damaged, the rest is still restored and the result says what
+was left out.
 
 Your original files are never touched. While a restore runs, the page shows how
 much has been copied and then that the copies are being checked. The result

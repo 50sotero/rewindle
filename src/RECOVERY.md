@@ -17,9 +17,10 @@ CurrentUser DPAPI alone will not survive loss of the Windows profile.
 
 ## A new or replaced PC
 
-Rewindle Setup can carry on with these backups on another PC: choose this backup
-folder as the backup location and give Setup the recovery key. The steps, and
-how to restore without installing anything, are at
+Rewindle Setup can carry on with these backups on another PC: choose the backup
+folder itself as the backup location (on a drive usually `Rewindle\Backups`,
+beside this `RecoveryTools` folder, not this one) and give Setup the recovery
+key. The steps, and how to restore without installing anything, are at
 <https://github.com/50sotero/rewindle#if-this-pc-is-lost-or-replaced>.
 
 To use the commands below on another PC, open PowerShell as administrator (see
@@ -131,7 +132,14 @@ and at `latest`, but the other backups are still there. `list snapshots` prints
 the ID of every backup, and `snapshots`, `find --snapshot` and `restore` work
 with the ID of any other one, for example
 `restore '<ID>:/C/Users/you/Documents'`. The message names the damaged one.
-`restore.py --list` leaves it out by itself.
+`restore.py --list` leaves it out by itself when it does not have to ask for the
+password: with this PC's saved password, or with `--recovery-key-file` followed
+by the path of your recovery-key file.
+
+If the damage is in the record of a folder, Restic's `restore` names that folder
+and still restores the rest. `restore.py` does too; to check the rest it may
+need `--recovery-key-file` as above, so as not to ask for the password at every
+folder.
 
 ## Finding a file
 
