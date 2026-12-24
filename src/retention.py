@@ -22,9 +22,9 @@ checked backup is never removed when it is the only checked backup of a day, wee
 backup before each unreviewed unusual change is kept, and the latest verified backup is always kept. Removing fewer
 backups than Restic proposes is always safe, because removal names each backup.
 
-A backup that stopped because the backup drive was too full made no backup, and nor did one that could not reach the
-backup location. When the latest run stopped for lack of space and every run since the latest verified backup was one of
-those, the gate stays open, because clean-up is how a full drive gets room again.
+A backup that stopped because the backup drive was too full made no backup. When the latest run stopped that way and no
+run since the latest verified backup saved one (it found the drive full or not there, Restic failed, or it was cancelled or
+cut off), the gate stays open, because clean-up is how a full drive gets room again.
 """
 
 from __future__ import annotations
@@ -97,9 +97,17 @@ CLOCK_SLACK = timedelta(days=1)
 SUCCESS_STATES = frozenset({"success", "success_unchanged"})
 # The failure_code a backup records when the backup drive had too little free space (restic_common.RepositoryLowSpace).
 LOW_SPACE_CODE = "repository_low_space"
-# The codes of runs that may lie between the latest verified backup and a full drive without closing the gate: the drive
-# was full, or it was not there (unplugged, or another drive at its letter). None of them made a backup.
-NO_BACKUP_CODES = frozenset({LOW_SPACE_CODE, "repository_storage_unavailable", "volume_identity_mismatch"})
+# The failures a run may have ended with, between the latest verified backup and a full drive, without closing the gate:
+# the drive was full, or not there (unplugged, or another drive at its letter), or Restic failed or the run was ended
+# before it saved a backup (an earlier engine recorded a drive that filled part-way as restic_backup_failed). A run with no
+# failure recorded, because it was cancelled or cut off, counts the same way. Its log must name no saved backup.
+NO_BACKUP_CODES = frozenset({
+    LOW_SPACE_CODE,
+    "repository_storage_unavailable",
+    "volume_identity_mismatch",
+    "restic_backup_failed",
+    "wrapper_interrupted",
+})
 LOCAL_NTFS = "local_ntfs"
 BACKUP_LOG_NAME = re.compile(r"^backup-([0-9]{8}T[0-9]{6}-[0-9a-f]{8})\.jsonl\.log$")
 RUN_KEY = re.compile(r"^[0-9]{8}T[0-9]{6}-[0-9a-f]{8}$")
@@ -450,20 +458,45 @@ def evaluate_gates(ctx: Context, evidence: Evidence | None) -> str | None:
     return None
 
 
-def _log_failure_code(path: Path) -> str | None:
-    """The failure_code a backup's log ends with, or None when it records no failure."""
-    failures = [event for event in _tail_events(path) if event.get("wrapper_event") == "failure"]
-    code = failures[-1].get("failure_code") if failures else None
-    return code if isinstance(code, str) else None
+def _saved_no_backup(path: Path) -> bool:
+    """Whether a backup run's log shows that it saved no backup and stopped in one of the ways in NO_BACKUP_CODES, or was
+    cancelled or cut off.
+
+    The whole log is read: Restic's summary, which names the backup it saved, may be far from the end. A log with a
+    summary that names one, or with the verdict backup_verified, is of a run that did save a backup. A log that is not a
+    normal file says nothing, and one that cannot be read raises OSError.
+    """
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT:
+        return False
+    stopped_otherwise = False
+    with open(path, "rb") as handle:
+        for line in handle:
+            # Not parsed: a summary that something else wrote into the middle of still counts.
+            if b'"summary"' in line and b'"snapshot_id"' in line:
+                return False
+            if b"wrapper_event" not in line:
+                continue
+            try:
+                event = json.loads(line.decode("utf-8"))
+            except (UnicodeError, json.JSONDecodeError):
+                continue
+            if not isinstance(event, dict):
+                continue
+            if event.get("wrapper_event") == "backup_verified":
+                return False
+            if event.get("wrapper_event") == "failure":
+                code = event.get("failure_code")
+                stopped_otherwise = not isinstance(code, str) or code not in NO_BACKUP_CODES
+    return not stopped_otherwise
 
 
 def _stopped_only_for_space(ctx: Context, status: dict[str, Any], verified: dict[str, Any]) -> bool:
     """Whether the latest run stopped because the backup drive was too full, with no backup since the verified one.
 
     Such a run made no backup, and clean-up of old backups is how a full drive gets room again. The latest run's status
-    must say so, and the log of every run since the verified one must say the drive was full or not there
-    (NO_BACKUP_CODES): a run that failed for any other reason, was cancelled or never finished its log still closes the
-    gate.
+    must say so, and the log of every run since the verified one must show that it saved no backup (_saved_no_backup): a
+    run that did, or that failed for a reason outside NO_BACKUP_CODES, still closes the gate.
     """
     if (
         status.get("state") != "failed"
@@ -492,9 +525,9 @@ def _stopped_only_for_space(ctx: Context, status: dict[str, Any], verified: dict
             if name != verified_log
             and (name[:second] > verified_log[:second] or os.lstat(logs / name).st_mtime_ns > written)
         ]
+        return latest_log in since and all(_saved_no_backup(logs / name) for name in since)
     except (OSError, RetentionError):
         return False
-    return latest_log in since and all(_log_failure_code(logs / name) in NO_BACKUP_CODES for name in since)
 
 
 def authenticate_location(ctx: Context, repository_id: str) -> None:

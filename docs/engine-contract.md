@@ -416,12 +416,14 @@ with one of these reasons, when
 
 `last_backup_not_verified` means the latest run in `status.json` is not the latest verified backup, or did not succeed.
 One case is let through, because clean-up is how a full drive gets room again: the latest run failed with
-`repository_low_space`, made no snapshot, has the verified backup's `plan_id` and `config_generation`, and every run log
-after the verified backup's ends in a failure with `repository_low_space`, `repository_storage_unavailable` or
-`volume_identity_mismatch` (runs that wrote nothing to the backups). A run that was cancelled, interrupted or failed for
-another reason among them keeps the gate closed, as does a change of folders, and every other gate still applies. A backup
-that Restic stops part-way, on a drive that the engine's free-space check then refuses, is recorded as
-`repository_low_space` too. The dashboard's own live check lets the same latest failure code through.
+`repository_low_space`, made no snapshot, has the verified backup's `plan_id` and `config_generation`, and no run log
+after the verified backup's shows a saved backup (a Restic summary with a `snapshot_id`, or `backup_verified`). Each of
+those logs records no failure (the run was cancelled or cut off) or a failure with `repository_low_space`,
+`repository_storage_unavailable`, `volume_identity_mismatch`, `restic_backup_failed` or `wrapper_interrupted`. A run that
+saved a backup without verifying it, or failed for another reason, keeps the gate closed, as does a change of folders, and
+every other gate still applies. A backup that Restic stops part-way, on a drive that the engine's free-space check then
+refuses, is recorded as `repository_low_space` too. The dashboard's own live check lets the same latest failure code
+through.
 
 A list is stale for the dashboard once `last-success.json` changes; the card then offers Check now. The
 manager refuses `preview`, `apply` and turning clean-up on with `backup_location_unavailable` before anything runs when the
@@ -486,11 +488,12 @@ the space was freed. A list that a backup made stale while it was open ends befo
 were removed but freeing their space or checking the rest did not finish, with the next step, and claims no count for a
 removal nobody could confirm.
 
-**Other cards.** The Backup location card's forecast is net growth: from the history entries that removed backups or freed
-their space, and finished after the oldest backup of its 8-week window, it takes `free_bytes_after` minus
-`free_bytes_before` and takes away what recurs. Entries within 7 days of each other are one occasion; a single occasion is
-taken away not at all, and of two or more the biggest counts as much as the others do on average. An entry in that window
-without both numbers leaves the forecast learning ("Old backups were removed
+**Other cards.** The Backup location card's forecast is net growth. From the history entries that removed backups or freed
+their space it takes `free_bytes_after` minus `free_bytes_before`, and takes away what those that finished after the oldest
+backup of its 8-week window freed, where clean-ups recur. Entries within 7 days of each other are one occasion, and the
+entries of the last 16 weeks say whether clean-ups recur: a single occasion there is not taken away, and of two or more the
+biggest counts as much as the others do on average. An entry in the 8-week window without both numbers leaves the forecast
+learning ("Old backups were removed
 lately, so Rewindle needs up to 8 more weeks of backups to tell when the drive will be full.") until it is older than the
 window; a history file that exists but cannot be trusted, or records not read yet, leave it unknown. Neither ever gives a
 "full in N weeks" from what the backups added alone. How far back the backups go (section 6) is not shown once a clean-up

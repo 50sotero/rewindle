@@ -20,7 +20,7 @@ export default function RetentionCard({ state, send, openDialog, quiet = false }
   const titleId = useId();
   if (!retention) return null;
   const locale = usableLocale(state.locale);
-  const model = cardModel(retention, locale);
+  const model = cardModel(retention, locale, state.repository.space?.level === 'full');
   const toneClass = `old-backups-tone-${model.tone}`;
   const Icon = retention.notice ? noticeIcons[retention.notice.tone] ?? Info : Info;
   const blockedForPage = state.demo || state.preview;

@@ -95,13 +95,16 @@ export function countError(kind: CountKind, limits: RetentionState['limits']): s
   return `Choose a number from ${low} to ${high}.`;
 }
 
-/** Why clean-up has to wait, with what to do about it. */
-export function blockedSentence(code: RetentionBlocked | string, futureDatedAt = '', locale?: string): string {
+// Said instead of "Back up now" while the drive is too full for a backup, which is then the first thing to put right.
+const ROOM_FIRST = 'The backup drive is too full for that backup, so first free up space on it by removing other files (never anything inside the backup folder), or choose Change location to move your backups to a bigger drive.';
+
+/** Why clean-up has to wait, with what to do about it. `driveFull`: the backup drive has too little room for a backup now. */
+export function blockedSentence(code: RetentionBlocked | string, futureDatedAt = '', locale?: string, driveFull = false): string {
   switch (code) {
     case 'no_verified_backup': return 'Clean-up starts after your first backup has been made and checked.';
-    case 'last_backup_not_verified': return 'The last backup didn’t finish, so nothing is removed until a backup finishes and is checked. Choose Back up now on Protection.';
-    case 'folders_changed': return 'Your backed-up folders changed since the last backup, so clean-up waits for the next one. Choose Back up now on Protection, or wait for the next scheduled backup.';
-    case 'change_review_open': return 'Your latest backup changed far more files than usual, so clean-up waits. Look at it on Protection. Clean-up can continue after the next backup that looks normal.';
+    case 'last_backup_not_verified': return `The last backup didn’t finish, so nothing is removed until a backup finishes and is checked. ${driveFull ? ROOM_FIRST : 'Choose Back up now on Protection.'}`;
+    case 'folders_changed': return `Your backed-up folders changed since the last backup, so clean-up waits for the next one. ${driveFull ? ROOM_FIRST : 'Choose Back up now on Protection, or wait for the next scheduled backup.'}`;
+    case 'change_review_open': return `Your latest backup changed far more files than usual, so clean-up waits. Look at it on Protection. Clean-up can continue after the next backup that looks normal.${driveFull ? ` ${ROOM_FIRST}` : ''}`;
     case 'pending_change': return 'Clean-up waits until an unfinished change to your backups is completed. Protection shows what to do.';
     case 'clock_problem': return 'Your PC’s date or time looks wrong, so clean-up waits. Correct it in Windows Settings under Time & language, then run a backup.';
     case 'future_dated_backup': {
@@ -245,7 +248,7 @@ export function filesCheckSentence(changes: RetentionEarlierChange[] | null | un
 }
 
 /** The card: one main line, the lines under it, its buttons, and how loud it is. */
-export function cardModel(state: RetentionState, locale?: string): CardModel {
+export function cardModel(state: RetentionState, locale?: string, driveFull = false): CardModel {
   const model: CardModel = { main: '', lines: [], tone: 'neutral', buttons: [], busy: false };
   if (state.mode === 'unsupported') {
     model.main = 'Rewindle keeps every backup.';
@@ -301,7 +304,7 @@ export function cardModel(state: RetentionState, locale?: string): CardModel {
     model.tone = 'warning';
     checkButton = true;
   } else if (preview.status === 'blocked') {
-    model.lines.push(blockedSentence(preview.blocked, preview.futureDatedAt, locale));
+    model.lines.push(blockedSentence(preview.blocked, preview.futureDatedAt, locale, driveFull));
     model.tone = preview.blocked === 'no_verified_backup' ? 'neutral' : 'warning';
   } else if (preview.removeCount > 0) {
     const oldest = formatDay(preview.oldestRemoveAt, locale), newest = formatDay(preview.newestRemoveAt, locale);
