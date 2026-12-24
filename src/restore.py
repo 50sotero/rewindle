@@ -3860,6 +3860,7 @@ def main(argv: list[str] | None = None) -> int:
                 if binding_state == SNAPSHOT_BINDING_PLAN
                 else None
             )
+            listed_folder = (args.tree_path or "").rstrip("/")
             emit_json(
                 {
                     "schema": TREE_SCHEMA,
@@ -3871,8 +3872,13 @@ def main(argv: list[str] | None = None) -> int:
                     "snapshot_generation": metadata[1] if metadata is not None else None,
                     "snapshot_binding": binding_state,
                     "tree_path": args.tree_path,
-                    # The backup's own record is not an item in its folder.
-                    "entries": [entry for entry in entries if not is_snapshot_record(entry)],
+                    # `ls` also prints the backup's own record and, for a folder, the folder itself: neither is in it.
+                    "entries": [
+                        entry
+                        for entry in entries
+                        if not is_snapshot_record(entry)
+                        and not (listed_folder and entry.get("type") == "dir" and entry.get("path") == listed_folder)
+                    ],
                 }
             )
             return 0
