@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import glob
+import hashlib
 import json
 import ntpath
 from pathlib import Path
@@ -55,6 +57,25 @@ DATA_CHECK_FRESH_DAYS = 14
 RESTIC_NO_MATCHING_KEY_EXIT = 12
 # The whole readiness inspection has one minute, so the follow-up look at how the backups open gets a short limit.
 ACCESS_FOLLOW_UP_TIMEOUT_SECONDS = 20
+
+CHECKS_NEEDING_THE_BACKUPS = frozenset(
+    {"active_credential", "recovery_key", "capacity", "locks", "rotation_rollback_key", "restore_drill"}
+)
+
+# The journals that pause backups, and what each one needs. The first one found gives the summary; the detail names
+# them all, which the dashboard's window reads.
+PENDING_TRANSACTIONS = {
+    "source-update.journal.json": (
+        "A change to your backup folders didn't finish, so backups are paused. "
+        "Choose Repair interrupted folder change on the Protection page."
+    ),
+    "repository-relocation.journal.json": (
+        "A move of your backup location didn't finish, so backups are paused. "
+        "Choose Repair interrupted move on the Protection page."
+    ),
+    "plan-migration.journal.json": "An unfinished change must be completed before backups can resume.",
+    "credential-rotation.journal.json": "A key change didn't finish, so backups are paused. Choose Resume key rotation.",
+}
 
 # What the checks say when backups are opened without a password, or no longer open the way they were made. A check's
 # summary and detail reach the dashboard's window as written: the filter that hides a whole message holding the word
@@ -118,7 +139,12 @@ def load_object(path: Path, maximum_bytes: int = MAX_JSON_BYTES) -> dict[str, An
     return value
 
 
-def parse_recovery_key(path: Path, repository: Path) -> str:
+def same_location(first: str | Path, second: str | Path) -> bool:
+    return ntpath.normcase(canonical_windows_path(first)) == ntpath.normcase(canonical_windows_path(second))
+
+
+def read_recovery_key(path: Path) -> tuple[str, str]:
+    """The folder a recovery key names and its password, wherever that folder is."""
     if not path.is_file() or path.is_symlink():
         raise RuntimeError("The configured recovery key is missing or not a normal file.")
     if path.stat().st_size <= 0 or path.stat().st_size > 64 * 1024:
@@ -128,11 +154,54 @@ def parse_recovery_key(path: Path, repository: Path) -> str:
     passwords = re.findall(r"^Password:\s*(\S+)\s*$", text, flags=re.MULTILINE)
     if len(repositories) != 1 or len(passwords) != 1 or len(passwords[0]) < 40:
         raise RuntimeError("The recovery key does not contain one valid repository/password pair.")
-    expected = ntpath.normcase(canonical_windows_path(repository))
-    recorded = ntpath.normcase(canonical_windows_path(repositories[0]))
-    if recorded != expected:
+    return repositories[0], passwords[0]
+
+
+def parse_recovery_key(path: Path, repository: Path) -> str:
+    recorded, password = read_recovery_key(path)
+    if not same_location(recorded, repository):
         raise RuntimeError("The recovery key names a different repository.")
-    return passwords[0]
+    return password
+
+
+def previous_recovery_keys(recovery_key: Path) -> list[Path]:
+    """The keys kept by earlier key changes, beside the current one (key_rotation.py names them)."""
+    pattern = f"{glob.escape(recovery_key.stem)}.previous-*{glob.escape(recovery_key.suffix)}"
+    return sorted(recovery_key.parent.glob(pattern))
+
+
+def anomaly_acknowledged(state_directory: Path, acl_verifier: Callable[[Path], None]) -> bool:
+    """Whether the protected confirmation is for the latest verified backup exactly as it is now.
+
+    The same binding as the dashboard's (ApplyAnomalyAcknowledgement in Telemetry.cs): the plan, settings generation,
+    backup, run and snapshot, and the SHA-256 of last-success.json.
+    """
+    path = state_directory / "anomaly-acknowledgement.json"
+    if not path.exists():
+        return False
+    try:
+        acl_verifier(path)
+        acknowledgement = load_object(path)
+        evidence_bytes = (state_directory / "last-success.json").read_bytes()
+        evidence = json.loads(evidence_bytes.decode("utf-8-sig"))
+        scope = acknowledgement.get("scope")
+        return (
+            acknowledgement.get("schema") == "ResticBackuper.AnomalyReview.v1"
+            and acknowledgement.get("schema_version") == 1
+            and acknowledgement.get("decision") == "approved"
+            and acknowledgement.get("maintenance_hold_remains") is True
+            and isinstance(scope, list)
+            and "anomaly_review_acknowledgement" in scope
+            and evidence.get("state") in {"success", "success_unchanged"}
+            and evidence.get("verification_complete") is True
+            and all(
+                acknowledgement.get(name) is not None and acknowledgement.get(name) == evidence.get(name)
+                for name in ("plan_id", "config_generation", "repository_id", "run_id", "snapshot_id")
+            )
+            and acknowledgement.get("backup_evidence_sha256") == hashlib.sha256(evidence_bytes).hexdigest()
+        )
+    except Exception:
+        return False
 
 
 def command_result(
@@ -345,16 +414,19 @@ def inspect(
     no_password = access == "no_password"
     storage = validate_storage_config(config, "protected")
     script_directory = config_path.parent
-    repository = Path(str(config.get("repository", ""))).resolve(strict=True)
+    # The backup location and the recovery folder may be on a drive that isn't connected: that is a finding of its own,
+    # not a reason to report nothing.
+    repository = Path(str(config.get("repository", ""))).resolve(strict=False)
     restic = Path(str(config.get("restic_executable", ""))).resolve(strict=True)
-    recovery_directory = Path(str(config.get("recovery_tools_directory", ""))).resolve(strict=True)
+    recovery_directory = Path(str(config.get("recovery_tools_directory", ""))).resolve(strict=False)
     state_directory = Path(str(config.get("state_directory", ""))).resolve(strict=True)
     recovery_key = Path(str(config.get("recovery_key_file", "")))
     minimum_free = config.get("minimum_free_gib", 0)
     if isinstance(minimum_free, bool) or not isinstance(minimum_free, (int, float)) or minimum_free < 0:
         raise RuntimeError("The configured free-space reserve is invalid.")
-    if not (repository / "config").is_file() or restic.is_symlink():
-        raise RuntimeError("The configured repository or Restic executable is unavailable.")
+    if restic.is_symlink():
+        raise RuntimeError("The configured Restic executable is unavailable.")
+    location_available = (repository / "config").is_file()
 
     checks: list[dict[str, Any]] = []
     report: dict[str, Any] = {
@@ -374,7 +446,17 @@ def inspect(
         "checks": checks,
     }
 
-    if storage["mode"] == GOOGLE_DRIVEFS_MODE:
+    if not location_available:
+        add_check(
+            checks,
+            "repository_storage",
+            "fail",
+            "Rewindle can't find your backups on Google Drive. Start Google Drive for desktop and sign in, then run the checks again."
+            if storage["mode"] == GOOGLE_DRIVEFS_MODE
+            else "Rewindle can't find your backups. Connect the backup drive, then run the checks again.",
+            f"It looked in {repository}.",
+        )
+    elif storage["mode"] == GOOGLE_DRIVEFS_MODE:
         try:
             validate_repository_volume(config)
             for path, label in (
@@ -412,14 +494,9 @@ def inspect(
             "Your backup location is on a local Windows (NTFS) drive, as set up.",
         )
 
-    pending_transaction_names = (
-        "repository-relocation.journal.json",
-        "plan-migration.journal.json",
-        "credential-rotation.journal.json",
-    )
     pending_transactions = [
         name
-        for name in pending_transaction_names
+        for name in PENDING_TRANSACTIONS
         if (state_directory / name).exists() or (state_directory / name).is_symlink()
     ]
     if pending_transactions:
@@ -427,7 +504,7 @@ def inspect(
             checks,
             "pending_transaction",
             "fail",
-            "An unfinished change must be completed before backups can resume.",
+            PENDING_TRANSACTIONS[pending_transactions[0]],
             ", ".join(pending_transactions),
         )
     else:
@@ -464,7 +541,15 @@ def inspect(
                 raise RuntimeError("Recovery configuration drift: " + ", ".join(drift))
         add_check(checks, "recovery_bundle", "pass", "Your recovery information is complete and matches your backup settings.")
     except Exception as error:
-        add_check(checks, "recovery_bundle", "fail", "Your recovery information needs repair.", str(error))
+        add_check(
+            checks,
+            "recovery_bundle",
+            "fail",
+            "Your recovery information needs repair."
+            if location_available or recovery_directory.is_dir()
+            else "Your recovery information is on the backup drive, so it can't be checked until the drive is connected.",
+            str(error),
+        )
 
     active_auth: list[str] | None = None
     try:
@@ -503,7 +588,7 @@ def inspect(
         # Backups without a password have no recovery key to check.
         try:
             acl_verifier(recovery_key)
-            password = parse_recovery_key(recovery_key, repository)
+            recorded, password = read_recovery_key(recovery_key)
             environment = restic_child_environment()
             environment["RESTIC_PASSWORD"] = password
             try:
@@ -521,7 +606,16 @@ def inspect(
                 raise RuntimeError("The recovery key authenticated to an unexpected repository ID.")
             report["repository_id"] = recovery_id
             report["repository_format"] = recovery_format
-            add_check(checks, "recovery_key", "pass", "Your recovery key opens your backups on its own.")
+            if same_location(recorded, repository):
+                add_check(checks, "recovery_key", "pass", "Your recovery key opens your backups on its own.")
+            else:
+                add_check(
+                    checks,
+                    "recovery_key",
+                    "warn",
+                    "Your recovery key opens your backups, but it still names an earlier folder. Choose Update recovery key.",
+                    f"It names {recorded}.",
+                )
         except Exception as error:
             add_check(checks, "recovery_key", "fail", "Your recovery key is missing, unsafe to use, or doesn't open your backups.", str(error))
 
@@ -633,7 +727,15 @@ def inspect(
                 str(error),
             )
 
-    if isinstance(status, dict) and status.get("maintenance_hold") is True:
+    held = isinstance(status, dict) and status.get("maintenance_hold") is True
+    if held and anomaly_acknowledged(state_directory, acl_verifier):
+        add_check(
+            checks,
+            "change_anomaly",
+            "pass",
+            "Your latest backup changed far more than usual, and you confirmed those changes.",
+        )
+    elif held:
         anomaly = status.get("change_anomaly")
         reasons = anomaly.get("reasons") if isinstance(anomaly, dict) else None
         detail = ", ".join(str(item) for item in reasons[:10]) if isinstance(reasons, list) else ""
@@ -662,35 +764,46 @@ def inspect(
                 if (
                     rotation.get("schema") != "ResticBackuper.KeyRotation.v1"
                     or rotation.get("state") != "rotated"
-                    or rotation.get("plan_id") != config.get("plan_id")
-                    or rotation.get("config_generation") != config.get("config_generation")
-                    or rotation.get("repository_id") != report.get("repository_id")
                     or rotation.get("previous_repository_key_retained") is not True
                 ):
-                    raise RuntimeError("The latest key-rotation evidence does not bind this plan.")
-                previous = Path(str(rotation.get("previous_recovery_file", ""))).resolve(strict=True)
-                configured_recovery = recovery_key.resolve(strict=True)
-                if previous.parent != configured_recovery.parent or ".previous-" not in previous.name:
-                    raise RuntimeError("The previous recovery-key path is outside the configured key directory.")
-                acl_verifier(previous)
-                previous_password = parse_recovery_key(previous, repository)
-                environment = restic_child_environment()
-                environment["RESTIC_PASSWORD"] = previous_password
-                try:
-                    previous_id, previous_format = authenticate(
-                        restic, repository, [], environment=environment, runner=runner
+                    raise RuntimeError("The latest key-rotation evidence is invalid.")
+                # A key change stays good across folder changes and moves, so the settings generation says nothing here.
+                if rotation.get("plan_id") != config.get("plan_id") or (
+                    report["repository_id"] is not None and rotation.get("repository_id") != report["repository_id"]
+                ):
+                    add_check(
+                        checks,
+                        "rotation_rollback_key",
+                        "pass",
+                        "You haven't changed the keys of these backups, so your recovery key is the one in use.",
                     )
-                finally:
-                    environment.pop("RESTIC_PASSWORD", None)
-                    previous_password = ""
-                if previous_id != report.get("repository_id") or previous_format != report.get("repository_format"):
-                    raise RuntimeError("The retained previous key authenticates another repository.")
-                add_check(
-                    checks,
-                    "rotation_rollback_key",
-                    "pass",
-                    "The recovery key kept from before your last key change still opens your backups.",
-                )
+                else:
+                    previous = Path(str(rotation.get("previous_recovery_file", ""))).resolve(strict=True)
+                    configured_recovery = recovery_key.resolve(strict=True)
+                    if previous.parent != configured_recovery.parent or ".previous-" not in previous.name:
+                        raise RuntimeError("The previous recovery-key path is outside the configured key directory.")
+                    acl_verifier(previous)
+                    # Its password is what counts: after a move it can still name the earlier folder.
+                    _, previous_password = read_recovery_key(previous)
+                    environment = restic_child_environment()
+                    environment["RESTIC_PASSWORD"] = previous_password
+                    try:
+                        previous_id, previous_format = authenticate(
+                            restic, repository, [], environment=environment, runner=runner
+                        )
+                    finally:
+                        environment.pop("RESTIC_PASSWORD", None)
+                        previous_password = ""
+                    if previous_id != rotation.get("repository_id") or (
+                        report["repository_format"] is not None and previous_format != report["repository_format"]
+                    ):
+                        raise RuntimeError("The retained previous key authenticates another repository.")
+                    add_check(
+                        checks,
+                        "rotation_rollback_key",
+                        "pass",
+                        "The recovery key kept from before your last key change still opens your backups.",
+                    )
             except Exception as error:
                 add_check(
                     checks,
@@ -776,6 +889,10 @@ def inspect(
                 )
     except Exception as error:
         add_check(checks, "restore_drill", "warn", "Rewindle couldn't read the record of past restore drills.", str(error))
+
+    if not location_available:
+        # Each of these needs the backups, and would only say the same thing again in other words.
+        checks[:] = [item for item in checks if item["id"] not in CHECKS_NEEDING_THE_BACKUPS]
 
     statuses = {item["status"] for item in checks}
     report["overall_status"] = "blocked" if "fail" in statuses else "warning" if "warn" in statuses else "healthy"

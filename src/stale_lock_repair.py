@@ -14,7 +14,13 @@ import subprocess
 from typing import Any, Callable
 
 from credential_repair import (
+    EXIT_BUSY,
+    EXIT_OTHER_ACCOUNT,
+    EXIT_SETTINGS_CHANGED,
+    HelperFailure,
+    exit_code_for,
     is_administrator,
+    require_configured_location,
     sanitize,
     sha256_file,
     validate_runtime_manifest,
@@ -90,22 +96,27 @@ def repair(
     if not re.fullmatch(r"[0-9a-f]{64}", expected_config_sha256):
         raise RuntimeError("The expected configuration hash is invalid.")
     if sha256_file(config_path) != expected_config_sha256:
-        raise RuntimeError("The protected configuration changed before stale-lock repair.")
+        raise HelperFailure(EXIT_SETTINGS_CHANGED, "The protected configuration changed before stale-lock repair.")
     if sid_reader().casefold() != expected_user_sid.casefold():
-        raise RuntimeError("Stale-lock repair must be approved by the requesting Windows account.")
+        raise HelperFailure(EXIT_OTHER_ACCOUNT, "Stale-lock repair must be approved by the requesting Windows account.")
     if require_manifest:
         validate_runtime_manifest(config_path.parent)
+    require_configured_location(config_path)
 
-    config, run_lock = load_config_under_lock(config_path)
+    # An unfinished key change pauses backups, and the leftover lock of the step that was stopped can be what is in the
+    # way: removing stale locks changes no key, so it may run beside that journal.
+    config, run_lock = load_config_under_lock(
+        config_path, allowed_pending_journals=frozenset({"credential-rotation.journal.json"})
+    )
     try:
         if sha256_file(config_path) != expected_config_sha256:
-            raise RuntimeError("The protected configuration changed while waiting for stale-lock repair.")
+            raise HelperFailure(EXIT_SETTINGS_CHANGED, "The protected configuration changed while waiting for stale-lock repair.")
         if config["plan_id"] != expected_plan_id or config["config_generation"] != expected_generation:
-            raise RuntimeError("The stale-lock request names another backup plan generation.")
+            raise HelperFailure(EXIT_SETTINGS_CHANGED, "The stale-lock request names another backup plan generation.")
         active_processes = (process_reader or (lambda: running_restic_processes(runner)))()
         if active_processes:
-            raise RuntimeError(
-                "One or more Restic processes are still running; no repository lock was removed."
+            raise HelperFailure(
+                EXIT_BUSY, "One or more Restic processes are still running; no repository lock was removed."
             )
         restic = Path(config["restic_executable"])
         repository = Path(config["repository"])
@@ -190,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
                 sort_keys=True,
             )
         )
-        return 2
+        return exit_code_for(error)
 
 
 if __name__ == "__main__":
