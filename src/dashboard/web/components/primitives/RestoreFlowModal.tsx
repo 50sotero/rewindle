@@ -71,6 +71,10 @@ const capHint = (max: number) => `You can pick up to ${max} items. Select a pare
 const capNear = (max: number) => Math.max(1, max - 8);
 // A folder lists this many rows, and each "Show more" adds as many, so a folder of thousands of files does not draw them all at once.
 const ROW_CHUNK = 200;
+// How long typing in a cut-short folder's filter pauses before the host is asked to search the whole folder, and the longest
+// text it takes (FilterRestoreFlowFolder in DashboardWindow.RestoreFlow.cs).
+const FILTER_PAUSE_MS = 200;
+const FILTER_MAX_LENGTH = 260;
 // How many backed-up folders get a shortcut chip above the list.
 const MAX_JUMP_FOLDERS = 6;
 // What the footer says about the step. The main button points at it, so a button that waits says why.
@@ -535,12 +539,25 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
   // How many entries the folder holds. The host sends the listing only on Choose files, and cuts a very large one short, so this is
   // also how the page knows the host still has a listing (going back to it must not read the backup again) and when it is not all here.
   const listedTotal = current?.tree?.total ?? entries.length;
+  // The host cuts a very large folder short; the page says so, so a shorter list is never taken for the whole folder. Such a
+  // folder cannot be filtered here, so the host filters all of it before it cuts it, once the typing pauses. Until it has, the
+  // rows are only narrowed from what was sent, and finding none says nothing about the folder yet.
+  const listingCut = !!current?.tree?.truncated;
+  const hostFilter = current?.tree?.filter ?? '';
+  const wantedFilter = listingCut ? fileQuery.trim() : '';
+  const filterWaiting = wantedFilter !== hostFilter;
   const visibleEntries = useMemo(() => {
     const query = fileQuery.trim().toLowerCase();
-    if (!query) return entries;
+    // What the host picked from the whole folder for this text is shown as it is.
+    if (!query || (listingCut && !filterWaiting)) return entries;
     return entries.filter(entry => `${entry.name || ''} ${entry.path}`.toLowerCase().includes(query));
-  }, [entries, fileQuery]);
+  }, [entries, fileQuery, listingCut, filterWaiting]);
   const shownEntries = useMemo(() => visibleEntries.slice(0, rowLimit), [visibleEntries, rowLimit]);
+  useEffect(() => {
+    if (!filterWaiting || !connected) return;
+    const timer = window.setTimeout(() => send('restoreFlowFilterFolder', { path: treePath, text: wantedFilter }), FILTER_PAUSE_MS);
+    return () => window.clearTimeout(timer);
+  }, [filterWaiting, wantedFilter, treePath, connected, send]);
 
   const sendSelection = useCallback((nextPaths: string[], nextWhole: boolean) => {
     if (!selectedId || !connected || busy) return;
@@ -685,9 +702,18 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
   const canStart = canContinueFiles && destinationValid && !legacyPending && !busy && !startBlocked;
   const atCap = !wholeSnapshot && paths.length >= maxPaths;
   const capText = capHint(maxPaths);
-  // The host cuts a very large folder short; the page says so, so a shorter list is never taken for the whole folder.
-  const listingCut = !!current.tree?.truncated;
   const hiddenRows = visibleEntries.length - shownEntries.length;
+  // What a cut-short folder says above its list: that it is one, or what its filter found in all of it.
+  const searchingFolder = listingCut && filterWaiting;
+  const folderItems = `${listedTotal.toLocaleString()} items`;
+  const folderMatched = current.tree?.matched ?? listedTotal;
+  const cutNote = searchingFolder && fileQuery.trim()
+    ? `Searching all ${folderItems} in this folder…`
+    : !hostFilter || !fileQuery.trim()
+      ? `This folder holds ${folderItems} and the first ${entries.length.toLocaleString()} are listed, folders first. Filter this folder to search all of them, open a subfolder to narrow it down, or select this folder from the level above to restore everything in it.`
+      : folderMatched > entries.length
+        ? `${folderMatched.toLocaleString()} of the ${folderItems} in this folder match the filter, and the first ${entries.length.toLocaleString()} are listed, folders first. Type more of the name to narrow it down.`
+        : `${folderMatched.toLocaleString()} of the ${folderItems} in this folder ${folderMatched === 1 ? 'matches' : 'match'} the filter.`;
   // "Loading" with nothing under way (see `stalled`) is not shown as a spinner that never ends.
   const loadingBackups = current.status === 'loading' && !stalled;
   const filtersActive = !!(snapshotQuery || dateFrom || dateTo);
@@ -878,10 +904,10 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
                   : <li key={crumb.path}><ChevronRight size={12} aria-hidden="true" />{index === trail.length - 1
                     ? <span className="restore-crumb is-current" aria-current="page" title={displayPath(crumb.path)}><span>{crumb.name}</span></span>
                     : <button type="button" className="restore-crumb" title={displayPath(crumb.path)} disabled={browseLocked} onClick={() => browseFiles(crumb.path)}><span>{crumb.name}</span></button>}</li>)}
-              </ol></nav><label className="restore-flow-search"><Search size={13} /><span className="sr-only">Search files</span><input value={fileQuery} onChange={event => setFileQuery(event.target.value)} onKeyDown={clearOnEscape(fileQuery, () => setFileQuery(''))} placeholder="Filter this folder…" /></label></div>}
+              </ol></nav><label className="restore-flow-search"><Search size={13} /><span className="sr-only">Search files</span><input value={fileQuery} maxLength={FILTER_MAX_LENGTH} onChange={event => setFileQuery(event.target.value)} onKeyDown={clearOnEscape(fileQuery, () => setFileQuery(''))} placeholder="Filter this folder…" /></label></div>}
             {treeError && !current.tree?.loading && <div className="restore-tree-error" role="alert"><CircleAlert size={15} /><span><strong>That folder could not be opened.</strong> {treeError}</span><Button size="xs" disabled={busy || !connected} onClick={() => browseFiles(current.tree?.errorPath || currentPath)}><RotateCcw size={12} />Try again</Button></div>}
             {atCap && <div className="restore-flow-note is-above" role="status"><Info size={15} />{capText}</div>}
-            {listingCut && treeLoaded && !current.tree?.loading && <div className="restore-flow-note is-above" role="status"><Info size={15} />This folder holds {listedTotal.toLocaleString()} items and the first {entries.length.toLocaleString()} are listed, folders first. Open a subfolder to narrow it down, or select this folder from the level above to restore everything in it.</div>}
+            {listingCut && treeLoaded && !current.tree?.loading && <div className="restore-flow-note is-above" role="status"><Info size={15} />{cutNote}</div>}
             <div className="restore-tree" role="list" aria-label="Files in the backup" ref={treeRef} tabIndex={-1}>
               {current.tree?.loading && <div className="restore-flow-empty"><LoadingState label={approvalWaiting ? 'Waiting for Windows permission…' : 'Opening the folder…'} variant="Orbit" live={false} />{approvalWaiting && <ApprovalHint notice={approvalNotice} />}</div>}
               {/* Nothing of this backup has been read: restoring all of it needs no folder, and the root is read only on request. */}
@@ -894,8 +920,9 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
                 <span className="restore-entry-size">{entry.sizeDisplay || (directory ? 'Folder' : formatBytes(entry.size))}</span>
               </div>; })}
               {!current.tree?.loading && treeLoaded && hiddenRows > 0 && <div role="listitem" className="restore-tree-more"><Button size="sm" onClick={() => setRowLimit(limit => limit + ROW_CHUNK)}>Show more<span> · {hiddenRows.toLocaleString()} not shown</span></Button></div>}
-              {!current.tree?.loading && treeLoaded && visibleEntries.length === 0 && !treeError && <div className="restore-flow-empty"><FolderOpen size={20} /><strong>{entries.length ? 'No matching files' : 'Nothing in this folder'}</strong><p>{entries.length ? 'Try another filename or clear the filter.' : 'This folder is empty in this backup. Go up a level, or try a backup from an earlier date.'}</p></div>}
-              {!current.tree?.loading && visibleEntries.length === 0 && !!treeError && <div className="restore-flow-empty"><FolderOpen size={20} /><strong>{entries.length ? 'No matching files' : 'Nothing to show yet'}</strong><p>{entries.length ? 'Try another filename or clear the filter.' : 'Try opening the folder again, or go back and choose another backup.'}</p></div>}
+              {/* A folder with items and no rows has a filter that matches none of them; while the whole folder is still being searched, the note above says so. */}
+              {!current.tree?.loading && treeLoaded && visibleEntries.length === 0 && !searchingFolder && !treeError && <div className="restore-flow-empty"><FolderOpen size={20} /><strong>{listedTotal ? 'No matching files' : 'Nothing in this folder'}</strong><p>{listedTotal ? 'Try another filename or clear the filter.' : 'This folder is empty in this backup. Go up a level, or try a backup from an earlier date.'}</p></div>}
+              {!current.tree?.loading && visibleEntries.length === 0 && !searchingFolder && !!treeError && <div className="restore-flow-empty"><FolderOpen size={20} /><strong>{listedTotal ? 'No matching files' : 'Nothing to show yet'}</strong><p>{listedTotal ? 'Try another filename or clear the filter.' : 'Try opening the folder again, or go back and choose another backup.'}</p></div>}
             </div>
           </section>}
 

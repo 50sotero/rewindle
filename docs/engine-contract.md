@@ -359,7 +359,10 @@ starts a new one, with a new prompt. A session that had already ended before it 
 that was gone) is replaced once, transparently; a session that ends while serving a request is never asked again for it.
 Choosing a backup (`restoreFlowNavigate` with `step` `files` and a `snapshotId`) reads none of its folders; the root is read
 only on **Browse files**, and "Everything in this snapshot" needs no read. Every folder read is cached by snapshot ID and path
-(at most 256 folders) and the cache is cleared when the snapshot, the plan or the flow changes. While Windows shows a prompt the
+(at most 256 folders) and the cache is cleared when the snapshot, the plan or the flow changes. A folder of more than
+1,000 items is published cut short (folders first); what is typed in its filter goes to the host
+(`restoreFlowFilterFolder`, with the folder's `path` and a `text` of at most 260 characters), which searches the whole
+listing it holds before cutting it, without reading the backup again. While Windows shows a prompt the
 page is told (`restoreFlow.approval.waiting`) and says "Windows will ask once to allow Rewindle to read and restore from your
 backup." for a session; a declined prompt is a cancelled step with the existing retry routing.
 

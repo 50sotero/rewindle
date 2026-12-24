@@ -546,7 +546,9 @@ separate system you have tested.
    the flow goes on at step 3. **Look further back** searches older backups
    when the first pass did not reach them.
 2. **Choose the files.** Browse the snapshot and select files or folders (up to
-   64 items; select a parent folder to cover more), or the whole snapshot.
+   64 items; select a parent folder to cover more), or the whole snapshot. A
+   folder with more than 1,000 items lists the first 1,000; **Filter this
+   folder** searches all of them.
 3. **Choose a destination.** It must be a new or empty local folder that does
    not overlap a protected folder, the repository or Rewindle's own folders.
    Network paths, junctions, symbolic links and OneDrive-synced folders are

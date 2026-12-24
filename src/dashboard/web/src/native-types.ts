@@ -9,7 +9,7 @@ export type CommandName = 'ready' | 'refresh' | 'navigate' | 'setTheme' | 'toggl
   | 'retrySourceChange' | 'dismissSourceChange' | 'closeRunDetails'
   | 'copyRunSummary' | 'copyRunEvents' | 'copyRunSnapshot' | 'openRunLogLocation'
   | 'browseSourcePicker' | 'validateSourcePath' | 'confirmSourcePicker' | 'closeSourcePicker'
-  | 'restoreFlowBrowseSnapshots' | 'restoreFlowBrowseFiles' | 'restoreFlowBrowseDestination'
+  | 'restoreFlowBrowseSnapshots' | 'restoreFlowBrowseFiles' | 'restoreFlowFilterFolder' | 'restoreFlowBrowseDestination'
   | 'restoreFlowValidateDestination' | 'restoreFlowSelectPaths' | 'restoreFlowReview' | 'restoreFlowStart'
   | 'restoreFlowCancel' | 'restoreFlowRetry' | 'restoreFlowClose' | 'restoreFlowNavigate'
   | 'restoreFlowOpenDestination' | 'restoreFlowCopyDestination'
@@ -127,9 +127,11 @@ export interface RestoreFlowState {
   /**
    * `entries` is the folder's listing, and only while the step is "files". A large folder is cut short: `total` is how many
    * entries it holds and `truncated` says `entries` is not all of them (folders come first, so every subfolder can still be opened).
+   * The page cannot filter what it was not sent, so for a cut-short folder it sends the text with `restoreFlowFilterFolder`:
+   * `filter` is the text `entries` were then picked with, and `matched` how many of the folder's entries match it.
    * `error` is set when a folder could not be read; the previous listing stays and `errorPath` is the folder to retry.
    */
-  tree: { path: string; entries: RestoreEntry[]; total?: number; truncated?: boolean; loading: boolean; error?: string; errorPath?: string; loaded?: boolean };
+  tree: { path: string; entries: RestoreEntry[]; total?: number; truncated?: boolean; filter?: string; matched?: number; loading: boolean; error?: string; errorPath?: string; loaded?: boolean };
   selectedPaths: string[];
   wholeSnapshotSelected: boolean;
   /**

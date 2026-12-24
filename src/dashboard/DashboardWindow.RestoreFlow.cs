@@ -23,6 +23,8 @@ namespace ResticBackuper.Dashboard
         private IList<RestoreTreeEntry> restoreFlowTreeEntries = new List<RestoreTreeEntry>();
         private HashSet<string> restoreFlowObservedPaths = new HashSet<string>(StringComparer.Ordinal);
         private string restoreFlowTreePath = "/";
+        // What the page's folder filter holds while the folder is too large to send whole; see FilterRestoreFlowFolder.
+        private string restoreFlowTreeFilter = string.Empty;
         private string restoreFlowSelectedSnapshotId = string.Empty;
         private IList<string> restoreFlowSelectedPaths = new List<string>();
         private bool restoreFlowWholeSnapshotSelected;
@@ -84,7 +86,8 @@ namespace ResticBackuper.Dashboard
         private const int RestoreFlowMaximumPaths = 64;
         // A folder listing is published to the page on every state push, so only this many entries of it are sent. The
         // rest stay in restoreFlowTreeEntries (and in restoreFlowObservedPaths, which is what a selection is checked
-        // against), and the page is told how many there are so it can say the list is not complete.
+        // against), and the page is told how many there are so it can say the list is not complete. What is typed in its
+        // filter is then searched for in all of them (FilterRestoreFlowFolder), and the first matches are the ones sent.
         private const int RestoreFlowMaximumPublishedEntries = 1000;
 
         private static readonly string[] RestoreFlowCommands =
@@ -93,6 +96,7 @@ namespace ResticBackuper.Dashboard
             "restoreFlowOpen",
             "restoreFlowBrowseSnapshots",
             "restoreFlowBrowseFiles",
+            "restoreFlowFilterFolder",
             "restoreFlowSelectPaths",
             "restoreFlowNavigate",
             "restoreFlowBrowseDestination",
@@ -145,6 +149,10 @@ namespace ResticBackuper.Dashboard
             if (command == "restoreFlowBrowseFiles")
             {
                 return BeginRestoreFlowBrowseFiles(payload, out error);
+            }
+            if (command == "restoreFlowFilterFolder")
+            {
+                return FilterRestoreFlowFolder(payload, out error);
             }
             if (command == "restoreFlowSelectPaths")
             {
@@ -589,6 +597,8 @@ namespace ResticBackuper.Dashboard
             restoreFlowConfiguration = fresh;
             ClearRestoreFlowTreeError();
             restoreFlowFailedOperation = string.Empty;
+            // The page empties its filter box for another folder.
+            restoreFlowTreeFilter = string.Empty;
             IList<RestoreTreeEntry> cached;
             if (TryGetCachedRestoreFlowTree(snapshot.Id, path, out cached))
             {
@@ -2202,6 +2212,36 @@ namespace ResticBackuper.Dashboard
                 path.StartsWith(root + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
         }
 
+        // The page filters a folder it was sent in full by itself. One that was cut short it cannot search, so it sends what
+        // was typed, and the whole folder is searched when the state is built. It only changes what the page is shown.
+        private bool FilterRestoreFlowFolder(IDictionary<string, object> payload, out string error)
+        {
+            if (!RequireRestoreFlowOpen(out error))
+            {
+                return false;
+            }
+            string path;
+            if (!TryNormalizeRestoreFlowTreePath(WebReadString(payload, "path", 2048), out path, out error))
+            {
+                return false;
+            }
+            // Typed in a folder that has been left since: there is nothing to do.
+            if (string.Equals(path, restoreFlowTreePath, StringComparison.Ordinal))
+            {
+                // Kept as it was sent: the page compares it with what is in its filter box, trimmed there already.
+                restoreFlowTreeFilter = WebReadString(payload, "text", 260);
+                PublishWebPresentationState();
+            }
+            return true;
+        }
+
+        // As the page matches a row: the text anywhere in the name and path, whatever its case.
+        private static bool MatchesRestoreFlowFolderFilter(RestoreTreeEntry entry, string filter)
+        {
+            return string.Concat(entry.Name, " ", entry.EntryPath)
+                .IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         private static bool TryNormalizeRestoreFlowTreePath(
             string value,
             out string normalized,
@@ -2572,16 +2612,30 @@ namespace ResticBackuper.Dashboard
             List<Dictionary<string, object>> entries = new List<Dictionary<string, object>>();
             int treeTotal = restoreFlowTreeEntries == null ? 0 : restoreFlowTreeEntries.Count;
             bool treeTruncated = false;
+            // The filter the entries below were picked with, and how many of the folder's entries match it.
+            string treeFilter = string.Empty;
+            int treeMatched = treeTotal;
             if (restoreFlowStep == "files" && treeTotal > 0)
             {
                 IEnumerable<RestoreTreeEntry> listed = restoreFlowTreeEntries;
                 treeTruncated = treeTotal > RestoreFlowMaximumPublishedEntries;
                 if (treeTruncated)
                 {
+                    // A listing that is cut short is filtered here, all of it, before its first entries are taken: the page
+                    // only ever has those, so a filter of its own would miss every entry past them.
+                    treeFilter = restoreFlowTreeFilter;
+                    if (treeFilter.Length > 0)
+                    {
+                        List<RestoreTreeEntry> matching = restoreFlowTreeEntries
+                            .Where(candidate => candidate != null && MatchesRestoreFlowFolderFilter(candidate, treeFilter))
+                            .ToList();
+                        treeMatched = matching.Count;
+                        listed = matching;
+                    }
                     // Folders first, so a listing that is cut short still lets the person open every subfolder.
-                    listed = restoreFlowTreeEntries
+                    listed = listed
                         .Where(candidate => candidate != null && candidate.EntryType == "dir")
-                        .Concat(restoreFlowTreeEntries.Where(
+                        .Concat(listed.Where(
                             candidate => candidate != null && candidate.EntryType != "dir"));
                 }
                 foreach (RestoreTreeEntry entry in listed
@@ -2656,6 +2710,9 @@ namespace ResticBackuper.Dashboard
                         // How many entries the folder holds, whether or not they are all in `entries`.
                         { "total", treeTotal },
                         { "truncated", treeTruncated },
+                        // For a cut-short listing: the filter `entries` were picked with, and how many of the folder's match it.
+                        { "filter", treeFilter },
+                        { "matched", treeMatched },
                         { "loading", restoreFlowBusy && restoreFlowStep == "files" },
                         // False until a folder of this snapshot was read: the page then offers Browse files instead of a list.
                         { "loaded", restoreFlowTreeLoaded },
