@@ -15,6 +15,19 @@ the repository password. Keep a separate copy of `ResticBackuper-RecoveryKey.txt
 in a password manager, on removable media, or printed in a secure place.
 CurrentUser DPAPI alone will not survive loss of the Windows profile.
 
+## Run PowerShell as administrator
+
+For backups on a drive in this PC or on a USB drive, open PowerShell with **Run
+as administrator** (right-click Windows PowerShell in the Start menu), then go
+to this folder with `cd`. Rewindle leaves your own account able to read the
+backup folder but not to write in it, and Restic writes a small lock file there,
+so without administrator rights it stops with "Access is denied".
+
+The commands below that only read add `--no-lock`, which stops Restic writing
+that file, so `snapshots`, `find` and Restic's own `restore` also work without
+administrator rights as long as your account can read the backup folder.
+`restore.py`, and any command that changes a key, need administrator rights.
+
 ## Same-machine restore
 
 `restore.py` reads `backup-config.json` and opens the backups the right way by
@@ -79,8 +92,8 @@ For backups with a password. When only this bundle, the repository, and the
 offline recovery key remain:
 
 ```powershell
-.\restic.exe --repo 'X:\Path\To\Repository' snapshots
-.\restic.exe --repo 'X:\Path\To\Repository' restore `
+.\restic.exe --repo 'X:\Path\To\Repository' snapshots --no-lock
+.\restic.exe --repo 'X:\Path\To\Repository' restore --no-lock `
   'latest:/C/Users/you/Documents' `
   --target 'X:\Restored-Documents' --overwrite never --verify
 ```
@@ -110,7 +123,7 @@ If you know a file's name but not which backup or folder holds it, Restic can
 look through every backup without changing anything:
 
 ```powershell
-.\restic.exe --repo 'X:\Path\To\Repository' find --long --ignore-case '*budget*'
+.\restic.exe --repo 'X:\Path\To\Repository' find --no-lock --long --ignore-case '*budget*'
 ```
 
 Restic asks for the password, as above (for backups without a password, see
@@ -154,11 +167,11 @@ Then run the commands from the sections above with the option added right after
 `--repo`. Restic asks for nothing:
 
 ```powershell
-.\restic.exe --insecure-no-password --repo 'X:\Path\To\Repository' snapshots
-.\restic.exe --insecure-no-password --repo 'X:\Path\To\Repository' restore `
+.\restic.exe --insecure-no-password --repo 'X:\Path\To\Repository' snapshots --no-lock
+.\restic.exe --insecure-no-password --repo 'X:\Path\To\Repository' restore --no-lock `
   'latest:/C/Users/you/Documents' `
   --target 'X:\Restored-Documents' --overwrite never --verify
-.\restic.exe --insecure-no-password --repo 'X:\Path\To\Repository' find --long --ignore-case '*budget*'
+.\restic.exe --insecure-no-password --repo 'X:\Path\To\Repository' find --no-lock --long --ignore-case '*budget*'
 ```
 
 What is said above about `--include`, about `[` in names, and about reading the
@@ -190,8 +203,8 @@ A backup, check or clean-up that was cut off (a power cut, a forced shutdown,
 an unplugged drive) can leave its lock behind. Restic then stops with
 "repository is already locked", and `restore.py` with "These backups are
 locked". Rewindle removes such a lock itself before its next backup. While you
-are recovering files without Rewindle, use `restic.exe` as above and add
-`--no-lock` to `snapshots`, `find` and `restore`: all three only read, and the
-option lets them run without touching the lock (for backups without a password,
-together with `--insecure-no-password`). Do not run `forget`, `prune` or
-`unlock` while you are recovering files.
+are recovering files without Rewindle, use `restic.exe` as above: the
+`snapshots`, `find` and `restore` commands there already add `--no-lock`. All
+three only read, and the option lets them run without touching the lock (for
+backups without a password, together with `--insecure-no-password`). Do not
+run `forget`, `prune` or `unlock` while you are recovering files.

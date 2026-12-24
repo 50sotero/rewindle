@@ -152,8 +152,11 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
   the recovery key, the recovery-tools folder, locks, free space and when a
   sample of the backup data was last read back, without a prompt. From there
   you can **Run restore drill** (restore a sample with the recovery key into a
-  new folder and check it), repair a credential or stale locks, and **Rotate
-  keys**. Backups made without a password have no credential or recovery key,
+  new folder and check it), repair a credential or stale locks, **Rotate
+  keys**, finish an interrupted key change, and update a recovery key that still
+  names the folder your backups were moved from. If a folder change or key
+  change stopped part-way, backups pause and Protection says what to do.
+  Backups made without a password have no credential or recovery key,
   so for them there is no key row and no credential repair or key rotation,
   and the drill restores its sample with no key (see
   [Backups without a password](#backups-without-a-password)).
@@ -598,11 +601,16 @@ to tell whether your backups have a password. For example, with only the
 repository and the recovery key of backups with a password:
 
 ```powershell
-.\restic.exe --repo 'X:\Path\To\Repository' snapshots
-.\restic.exe --repo 'X:\Path\To\Repository' restore `
+.\restic.exe --repo 'X:\Path\To\Repository' snapshots --no-lock
+.\restic.exe --repo 'X:\Path\To\Repository' restore --no-lock `
   'latest:/C/Users/you/Documents' `
   --target 'X:\Restored-Documents' --overwrite never --verify
 ```
+
+For backups on a drive in the PC or a USB drive, run these in PowerShell opened
+with **Run as administrator**: Rewindle leaves your own account able to read the
+backup folder but not to write in it, and Restic writes a lock file there unless
+`--no-lock` is given. `restore.py` needs administrator rights there too.
 
 Restic asks for the password: paste the value from the `Password:` line of the
 recovery key file. For backups without a password there is no key: clear any

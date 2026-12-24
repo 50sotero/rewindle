@@ -2125,7 +2125,7 @@ ConvertTo-Json -InputObject $result -Depth 4 -Compress
     $finding = $(try { & $mapExit 7 } catch { Get-InstallFinding -ErrorRecord $_ })
     Assert-Equal @($passwordNotHere, $false) @($finding.message, $finding.console.Contains('Restic')) 'exit 7 says the words for backups whose password is not on this PC, and the console line has none of the program''s'
     Assert-Equal $true ($null -eq (& $mapExit 0)) 'initializer exit 0 is no refusal'
-    foreach ($exit in @(1, 2, 3, 8, 20, 21, 22, 255)) {
+    foreach ($exit in @(1, 2, 3, 20, 21, 22, 255)) {
         $failure = $(try { & $mapExit $exit } catch { $_ })
         Assert-True ($null -eq (Get-InstallFinding -ErrorRecord $failure) -and $failure.Exception.Message -ceq "Repository initialization failed with exit code $exit.") "initializer exit $exit is an unclassified failure of the phase that was running"
     }

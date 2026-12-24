@@ -659,7 +659,7 @@ function Remove-ProgramFolder {
 # installation that started it can finish it.
 function Get-UnfinishedChange {
     foreach ($change in @(
-        @('source-update.journal.json', 'changing your backup folders', 'Open Rewindle and add or remove a folder, which finishes that change first'),
+        @('source-update.journal.json', 'changing your backup folders', 'Open Rewindle and choose Repair interrupted folder change (in an earlier version, add or remove a folder instead)'),
         @('repository-relocation.journal.json', 'moving your backups', 'Open Rewindle and choose Repair interrupted move'),
         @('credential-rotation.journal.json', 'changing your backup keys', 'Open Rewindle, run the Recovery readiness check and choose Resume key rotation'),
         @('plan-migration.journal.json', 'changing your backup settings', 'Open Rewindle and let it finish')

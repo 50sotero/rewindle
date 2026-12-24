@@ -6,7 +6,7 @@ import type { Wizard } from '../useWizard';
 
 // A change the installed Rewindle started and has not finished, and how to finish it.
 const UNFINISHED = {
-  folders: { doing: 'changing your backup folders', finish: 'Open Rewindle and add or remove a folder, which finishes that change first.' },
+  folders: { doing: 'changing your backup folders', finish: 'Open Rewindle and choose Repair interrupted folder change. In an earlier version, add or remove a folder instead.' },
   move: { doing: 'moving your backups', finish: 'Open Rewindle and choose Repair interrupted move.' },
   keys: { doing: 'changing your backup keys', finish: 'Open Rewindle, run the Recovery readiness check and choose Resume key rotation.' },
   settings: { doing: 'changing your backup settings', finish: 'Open Rewindle and let it finish.' },

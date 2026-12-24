@@ -788,9 +788,11 @@ namespace ResticBackuper.Dashboard
             pageHeader.Children.Add(actions);
             page.Children.Add(pageHeader);
 
-            UIElement recoveryCard = BuildRepositoryRecoveryCard(true);
-            Grid.SetRow(recoveryCard, 2);
-            page.Children.Add(recoveryCard);
+            StackPanel attentionCards = new StackPanel();
+            attentionCards.Children.Add(BuildRepositoryRecoveryCard(true));
+            attentionCards.Children.Add(BuildPendingChangeCard());
+            Grid.SetRow(attentionCards, 2);
+            page.Children.Add(attentionCards);
 
             protectionHero = (FrameworkElement)BuildHero();
             protectionHero.MinHeight = 168;
@@ -3801,6 +3803,7 @@ namespace ResticBackuper.Dashboard
                 repositoryRecoveryOperationPercent = null;
             }
             UpdateRepositoryRecoverySurface();
+            RefreshPendingChange();
         }
 
         private void UpdateRepositoryRecoverySurface()
@@ -4662,7 +4665,15 @@ namespace ResticBackuper.Dashboard
                     configuration,
                     themeResolution.Palette);
                 window.Owner = this;
-                window.ShowDialog();
+                recoveryReadinessOpen = true;
+                try
+                {
+                    window.ShowDialog();
+                }
+                finally
+                {
+                    recoveryReadinessOpen = false;
+                }
                 RefreshDashboard();
             }
             catch (Exception error)
@@ -4747,9 +4758,11 @@ namespace ResticBackuper.Dashboard
                 backupStartInProgress ||
                 BackupRequestPending() ||
                 (lastSnapshot != null && lastSnapshot.IsActive);
+            string pendingReason = PendingChangeBlockedReason();
             if (addSourceButton != null)
             {
-                addSourceButton.IsEnabled = !sourceOperationInProgress && !backupConflict && managerAvailable;
+                addSourceButton.IsEnabled = !sourceOperationInProgress && !backupConflict && managerAvailable &&
+                    pendingReason.Length == 0;
                 // Say why the button is off; the dashboard shows this text where the button is.
                 string addSourceHelp = currentSourceConfiguration == null && !string.IsNullOrEmpty(sourceConfigurationNote)
                     ? sourceConfigurationNote
@@ -4757,9 +4770,11 @@ namespace ResticBackuper.Dashboard
                         ? "Folder management is unavailable because the protected manager is missing."
                         : sourceOperationInProgress
                             ? "Wait for the current folder change to finish."
-                            : backupConflict
-                                ? "Folder changes unlock when the current backup or protected operation finishes."
-                                : "Choose a folder to include in future backups. Windows will ask for approval.";
+                            : pendingReason.Length > 0
+                                ? pendingReason
+                                : backupConflict
+                                    ? "Folder changes unlock when the current backup or protected operation finishes."
+                                    : "Choose a folder to include in future backups. Windows will ask for approval.";
                 addSourceButton.ToolTip = addSourceHelp;
                 AutomationProperties.SetItemStatus(addSourceButton, addSourceHelp);
             }
@@ -4768,6 +4783,7 @@ namespace ResticBackuper.Dashboard
                 BackupSourceView source = removeButton.Tag as BackupSourceView;
                 removeButton.IsEnabled = !sourceOperationInProgress &&
                     !backupConflict &&
+                    pendingReason.Length == 0 &&
                     managerAvailable &&
                     source != null &&
                     !source.IsProtectedCanary;
@@ -4778,6 +4794,7 @@ namespace ResticBackuper.Dashboard
             UpdateScheduleButton();
             UpdateRepositoryButtons();
             UpdateRepositoryRecoverySurface();
+            UpdatePendingChangeCard();
         }
 
         private void UpdateBackupButton(TelemetrySnapshot snapshot)
@@ -4873,6 +4890,11 @@ namespace ResticBackuper.Dashboard
                     : RepositoryMoveRunning()
                         ? "Wait for the move of your backup location to finish before starting a backup."
                         : "Repair the interrupted move of your backup location before starting another backup.";
+            }
+            else if (pendingChange != PendingChangeKind.None && !sourceOperationInProgress)
+            {
+                label = "Backup paused";
+                helpText = PendingChangeBlockedReason();
             }
             else if (scheduleOperationInProgress)
             {
@@ -5611,6 +5633,7 @@ namespace ResticBackuper.Dashboard
                 (lastSnapshot != null && lastSnapshot.IsActive);
             bool enabled = !repositoryOperationInProgress &&
                 !RepositoryRecoveryBlocksMutations() &&
+                pendingChange == PendingChangeKind.None &&
                 !previewEnabled &&
                 !sourceOperationInProgress &&
                 !scheduleOperationInProgress &&
@@ -5644,6 +5667,10 @@ namespace ResticBackuper.Dashboard
             else if (sourceOperationInProgress)
             {
                 helpText = "Wait for the folder change to finish before changing the backup location.";
+            }
+            else if (pendingChange != PendingChangeKind.None)
+            {
+                helpText = PendingChangeBlockedReason();
             }
             else if (scheduleOperationInProgress)
             {
@@ -6126,7 +6153,7 @@ namespace ResticBackuper.Dashboard
             {
                 return "A backup is starting or already running.";
             }
-            return string.Empty;
+            return PendingChangeBlockedReason();
         }
 
         private async void OnBackupNowClick(object sender, RoutedEventArgs args)
@@ -6139,6 +6166,7 @@ namespace ResticBackuper.Dashboard
                 BackupRequestPending() ||
                 currentSourceConfiguration == null ||
                 !currentSourceConfiguration.Sources.Any(source => source.IsProtectedCanary) ||
+                pendingChange != PendingChangeKind.None ||
                 (lastSnapshot != null && lastSnapshot.IsActive))
             {
                 return;
@@ -6172,6 +6200,7 @@ namespace ResticBackuper.Dashboard
                 BackupRequestPending() ||
                 currentSourceConfiguration == null ||
                 !currentSourceConfiguration.Sources.Any(source => source.IsProtectedCanary) ||
+                pendingChange != PendingChangeKind.None ||
                 (lastSnapshot != null && lastSnapshot.IsActive))
             {
                 UpdateBackupButton(lastSnapshot);
@@ -6885,6 +6914,7 @@ namespace ResticBackuper.Dashboard
             ApplyFreshnessStatus(snapshot);
             ApplyOffsiteStatus(snapshot);
             ApplyRepositoryRecoveryPrimaryStatus(snapshot);
+            ApplyPendingChangePrimaryStatus(snapshot);
 
             IList<RunMetricView> history = snapshot.History ?? new List<RunMetricView>();
             RunMetricView selectedRun = historyGrid.SelectedItem as RunMetricView;

@@ -56,6 +56,14 @@ namespace ResticBackuper.Dashboard
         PcOff
     }
 
+    // A change that stopped part-way and pauses backups until it is dealt with, other than a move of the backup location.
+    internal enum PendingChangeKind
+    {
+        None = 0,
+        Folders,
+        Keys
+    }
+
     internal enum MissedRunTone
     {
         Warning = 0,
@@ -263,6 +271,7 @@ namespace ResticBackuper.Dashboard
         public bool RepairNeeded { get; set; }
         // The record of an unfinished move exists but can't be repaired (the repair banner then asks for a problem report).
         public bool RepairBlocked { get; set; }
+        public PendingChangeKind UnfinishedChange { get; set; }
         // Whether the latest failed run has details the hero can open ("See what happened").
         public bool FailedRunHasDetails { get; set; }
     }
@@ -300,6 +309,8 @@ namespace ResticBackuper.Dashboard
         public string BackupDrive { get; private set; }
         public bool RepairBlocked { get; private set; }
         public bool FailedRunHasDetails { get; private set; }
+        // With RepairPending: None for an unfinished move, otherwise what else is waiting.
+        public PendingChangeKind Change { get; internal set; }
 
         // Why the backup did not happen, in one sentence. The words never claim more than Windows records: it does not say whether
         // the PC was off or asleep, so neither does this.
@@ -316,7 +327,11 @@ namespace ResticBackuper.Dashboard
                     return "The backup drive" + drive + " isn’t connected, so the " +
                         (at.Length > 0 ? "backup due" + at : "scheduled backup") + " couldn’t run.";
                 case MissedRunKind.RepairPending:
-                    return "Backups can’t run until the unfinished move of your backup location is repaired.";
+                    return Change == PendingChangeKind.Folders
+                        ? "Backups can’t run until the unfinished folder change is repaired."
+                        : Change == PendingChangeKind.Keys
+                            ? "Backups can’t run until the unfinished key change is finished."
+                            : "Backups can’t run until the unfinished move of your backup location is repaired.";
                 case MissedRunKind.RanAndFailed:
                     return at.Length > 0
                         ? "The backup that started" + at + " didn’t finish."
@@ -356,6 +371,14 @@ namespace ResticBackuper.Dashboard
                 case MissedRunKind.DriveMissing:
                     return "Plug it back in, then choose Back up now.";
                 case MissedRunKind.RepairPending:
+                    if (Change == PendingChangeKind.Folders)
+                    {
+                        return "Choose Repair interrupted folder change.";
+                    }
+                    if (Change == PendingChangeKind.Keys)
+                    {
+                        return "Open Recovery readiness and choose Resume key rotation.";
+                    }
                     return RepairBlocked
                         ? "Choose Save problem report in Settings."
                         : "Choose Repair interrupted move.";
@@ -391,6 +414,14 @@ namespace ResticBackuper.Dashboard
                 case MissedRunKind.DriveMissing:
                     return "Plug it back in, then open Rewindle and choose Back up now.";
                 case MissedRunKind.RepairPending:
+                    if (Change == PendingChangeKind.Folders)
+                    {
+                        return "Open Rewindle and choose Repair interrupted folder change.";
+                    }
+                    if (Change == PendingChangeKind.Keys)
+                    {
+                        return "Open Rewindle and finish the key change from Recovery readiness.";
+                    }
                     return RepairBlocked
                         ? "Open Rewindle and choose Save problem report in Settings."
                         : "Open Rewindle and choose Repair interrupted move.";
@@ -433,6 +464,12 @@ namespace ResticBackuper.Dashboard
             if (facts.RepairNeeded || facts.RepairBlocked)
             {
                 return Make(MissedRunKind.RepairPending, MissedRunTone.Danger, null, null, drive, facts);
+            }
+            if (facts.UnfinishedChange != PendingChangeKind.None)
+            {
+                MissedRunExplanation waiting = Make(MissedRunKind.RepairPending, MissedRunTone.Danger, null, null, drive, facts);
+                waiting.Change = facts.UnfinishedChange;
+                return waiting;
             }
             RunMetricView run = NewestBackupSince(facts.History, attemptFrom);
             if (run != null)

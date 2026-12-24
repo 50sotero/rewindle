@@ -3396,7 +3396,11 @@ class RunLockUnavailable(RuntimeError):
     """Raised when another protected operation owns byte zero of run.lock."""
 
 
-class SourceUpdateJournalPresent(RuntimeError):
+class PendingJournalPresent(RuntimeError):
+    """Raised while an unfinished protected change blocks everything that takes the run lock."""
+
+
+class SourceUpdateJournalPresent(PendingJournalPresent):
     """Raised until the protected source manager reconciles an interrupted update."""
 
 
@@ -3821,7 +3825,7 @@ def load_config_under_lock(
                 raise SourceUpdateJournalPresent(
                     "source-update recovery is pending; " + message
                 )
-            raise RuntimeError(message)
+            raise PendingJournalPresent(message)
         config = load_config(config_path, require_repository=require_repository)
         authoritative_state = Path(config["state_directory"]).resolve(strict=False)
         if not _same_windows_path(authoritative_state, lock_state):

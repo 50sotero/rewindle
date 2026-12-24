@@ -20,6 +20,9 @@ namespace ResticBackuper.Dashboard
         private const string LockRepairLabel = "Repair stale locks";
         private const string RotateLabel = "Rotate keys";
         private const string ResumeLabel = "Resume key rotation";
+        private const string KeyLocationLabel = "Update recovery key";
+        private const string KeyLocationHelp =
+            "Writes the folder your backups are in now into your recovery key, after checking that the key opens them. The key itself doesn't change.";
         private const string InspectingHint = "Actions unlock after the independent inspection completes.";
         // What differs for a backup without a password (repository_access "no_password"): it has no recovery key and no saved
         // password, so no key row, no key repair and no key rotation, and the texts that name them say what is checked instead.
@@ -44,6 +47,7 @@ namespace ResticBackuper.Dashboard
         private Button repairButton;
         private Button lockRepairButton;
         private Button keyRotationButton;
+        private Button keyLocationButton;
         private Button drillButton;
         private Button closeButton;
         private ProgressBar progress;
@@ -52,6 +56,7 @@ namespace ResticBackuper.Dashboard
         private bool repairEligible;
         private bool lockRepairEligible;
         private bool keyRotationEligible;
+        private bool keyLocationEligible;
         private bool drillEligible;
         // Whether the key button currently resumes an interrupted rotation rather than starting one. It is set with the
         // button's label from the same report, so nothing has to read the label back to find out.
@@ -231,6 +236,14 @@ namespace ResticBackuper.Dashboard
                 repairButton,
                 "Available only when your recovery key works but Rewindle's saved password for this Windows account doesn't.");
             actionBar.Children.Add(repairButton);
+            keyLocationButton = Button(KeyLocationLabel, false);
+            keyLocationButton.Margin = new Thickness(0, 0, 8, 0);
+            keyLocationButton.IsEnabled = false;
+            // Shown only when there is something to update (see ApplyReport).
+            keyLocationButton.Visibility = Visibility.Collapsed;
+            keyLocationButton.Click += async delegate { await UpdateRecoveryKeyLocation(); };
+            SetActionHelp(keyLocationButton, KeyLocationHelp);
+            actionBar.Children.Add(keyLocationButton);
             lockRepairButton = Button(LockRepairLabel, false);
             lockRepairButton.Margin = new Thickness(0, 0, 8, 0);
             lockRepairButton.IsEnabled = false;
@@ -297,6 +310,9 @@ namespace ResticBackuper.Dashboard
                 keyRotationEligible = false;
                 keyRotationButton.IsEnabled = false;
                 SetKeyRotationLabel(false);
+                keyLocationEligible = false;
+                keyLocationButton.IsEnabled = false;
+                keyLocationButton.Visibility = Visibility.Collapsed;
                 drillEligible = false;
                 drillButton.IsEnabled = false;
                 const string notInspected = "Unavailable until the checks finish. Choose Run checks again.";
@@ -344,20 +360,28 @@ namespace ResticBackuper.Dashboard
                     : report.ActiveLockCount.Value.ToString(CultureInfo.CurrentCulture) + " left over")
                 : "Unavailable";
             checksGrid.ItemsSource = report.Checks;
-            repairEligible = !noPassword && CheckPassed(report, "recovery_key") &&
-                !CheckPassed(report, "active_credential");
-            repairButton.IsEnabled = repairEligible && !inspecting;
-            lockRepairEligible = report.ActiveLockCount.HasValue &&
-                report.ActiveLockCount.Value > 0 && CheckPassed(report, "active_credential");
-            lockRepairButton.IsEnabled = lockRepairEligible && !inspecting;
             bool rotationJournalPending = CheckDetailContains(
                 report,
                 "pending_transaction",
                 "credential-rotation.journal.json");
-            keyRotationEligible = !noPassword && CheckPassed(report, "active_credential") &&
+            // An unfinished key change is finished first: the repair tool refuses to run beside it.
+            repairEligible = !noPassword && !rotationJournalPending && CheckPassed(report, "recovery_key") &&
+                !CheckPassed(report, "active_credential");
+            repairButton.IsEnabled = repairEligible && !inspecting;
+            // A warning on the key means one thing: it opens the backups but still names the folder they were moved from.
+            keyLocationEligible = !noPassword && !rotationJournalPending && CheckNeedsReview(report, "recovery_key");
+            keyLocationButton.IsEnabled = keyLocationEligible && !inspecting;
+            keyLocationButton.Visibility = keyLocationEligible ? Visibility.Visible : Visibility.Collapsed;
+            lockRepairEligible = report.ActiveLockCount.HasValue &&
+                report.ActiveLockCount.Value > 0 && CheckPassed(report, "active_credential");
+            lockRepairButton.IsEnabled = lockRepairEligible && !inspecting;
+            // An interrupted change can leave the saved password, the recovery key or a lock in any state, and resuming is
+            // what puts them right, so it never waits for those checks.
+            keyRotationEligible = !noPassword && (rotationJournalPending ||
+                (CheckPassed(report, "active_credential") &&
                 CheckPassed(report, "recovery_key") &&
                 report.ActiveLockCount.HasValue && report.ActiveLockCount.Value == 0 &&
-                (CheckPassed(report, "pending_transaction") || rotationJournalPending);
+                CheckPassed(report, "pending_transaction")));
             keyRotationButton.IsEnabled = keyRotationEligible && !inspecting;
             SetKeyRotationLabel(rotationJournalPending);
             // The same sentence is the help text and the tooltip. Tooltips show on a dimmed button, so the reason a button is
@@ -368,7 +392,9 @@ namespace ResticBackuper.Dashboard
                     repairButton,
                     repairEligible
                         ? "Uses your recovery key to replace Rewindle's saved password for this Windows account. Nothing else changes."
-                        : "Available only when your recovery key works but Rewindle's saved password for this Windows account doesn't.");
+                        : rotationJournalPending
+                            ? "A key change didn't finish. Choose Resume key rotation first."
+                            : "Available only when your recovery key works but Rewindle's saved password for this Windows account doesn't.");
             }
             SetActionHelp(
                 lockRepairButton,
@@ -415,6 +441,7 @@ namespace ResticBackuper.Dashboard
             Visibility visibility = noPassword ? Visibility.Collapsed : Visibility.Visible;
             repairButton.Visibility = visibility;
             keyRotationButton.Visibility = visibility;
+            if (noPassword && keyLocationButton != null) keyLocationButton.Visibility = Visibility.Collapsed;
         }
 
         // The key button starts a rotation, or resumes one that was interrupted. The flag is what RotateKey consults.
@@ -465,6 +492,7 @@ namespace ResticBackuper.Dashboard
             List<string> available = new List<string>();
             if (drillEligible) available.Add(DrillLabel);
             if (repairEligible) available.Add(RepairLabel);
+            if (keyLocationEligible) available.Add(KeyLocationLabel);
             if (lockRepairEligible) available.Add(LockRepairLabel);
             if (keyRotationEligible) available.Add(resumingRotation ? ResumeLabel : RotateLabel);
             bool healthy = report.OverallStatus == "healthy";
@@ -711,9 +739,68 @@ namespace ResticBackuper.Dashboard
             {
                 ApplyReport(result.Health);
             }
+            // After the report, which would otherwise take this message's place.
+            headline.Text = "The repair didn't finish";
+            headline.Foreground = palette.Danger;
+            detail.Text = result.ErrorMessage;
+            SetInspecting(false);
+            Announce();
+        }
+
+        private async Task UpdateRecoveryKeyLocation()
+        {
+            if (inspecting || !keyLocationEligible) return;
+            bool confirmed = DashboardDialog.Confirm(
+                this,
+                palette,
+                "Update your recovery key?",
+                "Your recovery key still names the folder your backups were in before. Rewindle will write the folder " +
+                    "they are in now into it.",
+                new[]
+                {
+                    "Rewindle first checks that the key opens your backups where they are now.",
+                    "The key itself doesn't change. If you keep a copy somewhere else, replace it with the updated one.",
+                    "Your backups and saved password are not changed."
+                },
+                KeyLocationLabel,
+                "Cancel",
+                true);
+            if (!confirmed) return;
+            SetInspecting(true);
+            headline.Text = "Waiting for the Windows permission prompt";
+            detail.Text = "Choose Yes in the Windows permission prompt to continue. Rewindle makes sure no backup is running first.";
+            Announce();
+            CredentialRepairResult result;
+            try
+            {
+                result = await Task.Run(delegate
+                {
+                    return CredentialRepairLauncher.UpdateRecoveryKeyLocation(configuration, null);
+                });
+            }
+            catch (Exception error)
+            {
+                result = CredentialRepairResult.Failure(error.Message, null);
+            }
+            if (result.UserCancelled)
+            {
+                headline.Text = "Permission not given";
+                headline.Foreground = palette.Warning;
+                detail.Text = "You didn't allow the change in the Windows permission prompt. Nothing was changed.";
+                SetInspecting(false);
+                Announce();
+                return;
+            }
+            if (result.Health != null && result.Health.Loaded) ApplyReport(result.Health);
+            if (result.Succeeded)
+            {
+                headline.Text = "Recovery key updated";
+                headline.Foreground = palette.Success;
+                detail.Text = "It now names the folder your backups are in. If you keep a copy somewhere else, replace it with the updated one.";
+            }
             else
             {
-                headline.Text = "The repair didn't finish";
+                headline.Text = "Your recovery key wasn't updated";
                 headline.Foreground = palette.Danger;
                 detail.Text = result.ErrorMessage;
             }
@@ -901,6 +988,7 @@ namespace ResticBackuper.Dashboard
             repairButton.IsEnabled = !value && repairEligible;
             lockRepairButton.IsEnabled = !value && lockRepairEligible;
             keyRotationButton.IsEnabled = !value && keyRotationEligible;
+            keyLocationButton.IsEnabled = !value && keyLocationEligible;
             drillButton.IsEnabled = !value && drillEligible;
             closeButton.IsEnabled = !value;
             bool wasVisible = progress.Visibility == Visibility.Visible;

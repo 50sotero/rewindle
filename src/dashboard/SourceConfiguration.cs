@@ -679,6 +679,29 @@ namespace ResticBackuper.Dashboard
         public long ConfigGeneration { get; private set; }
         public string ChangedPath { get; private set; }
         public string ErrorMessage { get; private set; }
+        // "Recover" only: what an interrupted change had been doing, which was put back: the folders it was adding or
+        // removing, and the folders and files it was leaving out or including again.
+        public IList<string> NotAdded { get; private set; }
+        public IList<string> NotRemoved { get; private set; }
+        public IList<string> NotLeftOut { get; private set; }
+        public IList<string> NotIncluded { get; private set; }
+
+        public static SourceManagerResult Recovered(
+            IList<string> notAdded,
+            IList<string> notRemoved,
+            IList<string> notLeftOut,
+            IList<string> notIncluded)
+        {
+            return new SourceManagerResult
+            {
+                Succeeded = true,
+                ExitCode = 0,
+                NotAdded = notAdded,
+                NotRemoved = notRemoved,
+                NotLeftOut = notLeftOut,
+                NotIncluded = notIncluded
+            };
+        }
 
         public static SourceManagerResult Success(
             string planId,
@@ -731,14 +754,17 @@ namespace ResticBackuper.Dashboard
             {
                 return SourceManagerResult.Failure("Rewindle can't read its backup settings right now, so no folder was changed.", -1);
             }
-            if (!string.Equals(action, "Add", StringComparison.Ordinal) &&
+            // "Recover" puts back a folder change that stopped part-way; it names no folder.
+            bool recover = string.Equals(action, "Recover", StringComparison.Ordinal);
+            if (!recover &&
+                !string.Equals(action, "Add", StringComparison.Ordinal) &&
                 !string.Equals(action, "Remove", StringComparison.Ordinal) &&
                 !string.Equals(action, "Exclude", StringComparison.Ordinal) &&
                 !string.Equals(action, "Include", StringComparison.Ordinal))
             {
                 return SourceManagerResult.Failure("The requested source operation is invalid.", -1);
             }
-            if (!Path.IsPathRooted(sourcePath))
+            if (!recover && !Path.IsPathRooted(sourcePath))
             {
                 return SourceManagerResult.Failure("The selected folder path is not absolute.", -1);
             }
@@ -773,7 +799,7 @@ namespace ResticBackuper.Dashboard
                 return SourceManagerResult.Failure("Rewindle couldn't tell which Windows account you are using, so no folder was changed.", -1);
             }
 
-            string normalizedSource = SourceConfiguration.NormalizePath(sourcePath);
+            string normalizedSource = recover ? string.Empty : SourceConfiguration.NormalizePath(sourcePath);
             string requestNonce = ElevatedRequestSecurity.CreateNonce();
             string requestDigest = ComputeRequestDigest(
                 userSid,
@@ -789,7 +815,7 @@ namespace ResticBackuper.Dashboard
                     -1);
             }
 
-            string[] arguments =
+            List<string> arguments = new List<string>
             {
                 "-NoLogo",
                 "-NoProfile",
@@ -800,19 +826,25 @@ namespace ResticBackuper.Dashboard
                 "Hidden",
                 "-File",
                 configuration.ManagerPath,
-                "-" + action,
-                normalizedSource,
+                "-" + action
+            };
+            if (!recover)
+            {
+                arguments.Add(normalizedSource);
+            }
+            arguments.AddRange(new[]
+            {
                 "-ExpectedUserSid",
                 userSid,
                 "-ResultPath",
                 resultPath,
                 "-RequestNonce",
                 requestNonce
-            };
+            });
 
             ProcessStartInfo startInfo = new ProcessStartInfo();
             startInfo.FileName = powerShell;
-            startInfo.Arguments = ElevatedRequestSecurity.BuildArgumentString(arguments);
+            startInfo.Arguments = ElevatedRequestSecurity.BuildArgumentString(arguments.ToArray());
             startInfo.WorkingDirectory = configuration.InstallRoot;
             startInfo.UseShellExecute = true;
             startInfo.Verb = "runas";
@@ -1018,6 +1050,21 @@ namespace ResticBackuper.Dashboard
                 }
 
                 bool ok = ReadBoolean(document, "ok");
+                if (ok && exitCode == 0 && string.Equals(action, "Recover", StringComparison.Ordinal))
+                {
+                    // The generation is whatever the change was interrupted at, so only the plan is checked.
+                    if (!ElevatedRequestSecurity.FixedEquals(ReadString(document, "plan_id"), planId))
+                    {
+                        return SourceManagerResult.Failure(
+                            "Rewindle's backup settings changed in an unexpected way, so the result was not used." + UnknownChangeOutcome,
+                            exitCode);
+                    }
+                    return SourceManagerResult.Recovered(
+                        ReadStringList(document, "not_added"),
+                        ReadStringList(document, "not_removed"),
+                        ReadStringList(document, "not_left_out"),
+                        ReadStringList(document, "not_included"));
+                }
                 if (ok && exitCode == 0)
                 {
                     string reportedPlanId = ReadString(document, "plan_id");
@@ -1116,6 +1163,27 @@ namespace ResticBackuper.Dashboard
                 throw new InvalidDataException("Result field is invalid: " + name);
             }
             return (string)value;
+        }
+
+        private static IList<string> ReadStringList(IDictionary<string, object> document, string name)
+        {
+            object value;
+            IList items = document.TryGetValue(name, out value) ? value as IList : null;
+            List<string> list = new List<string>();
+            if (items == null)
+            {
+                throw new InvalidDataException("Result field is missing or invalid: " + name);
+            }
+            foreach (object item in items)
+            {
+                string text = item as string;
+                if (text == null)
+                {
+                    throw new InvalidDataException("Result field is invalid: " + name);
+                }
+                list.Add(text);
+            }
+            return list;
         }
 
         private static int ReadInteger(IDictionary<string, object> document, string name)

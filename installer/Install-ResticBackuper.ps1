@@ -2241,7 +2241,7 @@ function Get-PreviousChoices {
 }
 
 # Changes an earlier installation started and never finished. The engine starts no backup while one's record is in the state
-# folder, and only that installation could finish it.
+# folder, and of them only a key change is something this install can still finish (the initializer tries it).
 function Get-UnfinishedChanges {
     if (-not (Test-StateFolderTrusted)) { return }
     foreach ($change in @(
@@ -2250,12 +2250,14 @@ function Get-UnfinishedChanges {
         @('repository-relocation.journal.json', 'move',
             'Rewindle was removed before it finished moving your backups. Setup sets that unfinished move aside so backups can run. Check that the backup location is the one you want; the move may have left a partial copy at the new place.'),
         @('credential-rotation.journal.json', 'keys',
-            'Rewindle was removed before it finished changing your backup keys. Setup sets that unfinished change aside so backups can run. Run the Recovery readiness check in Rewindle and keep a new copy of your recovery key.'),
+            'Rewindle was removed before it finished changing your backup keys. Setup sets that unfinished change aside so backups can run. Run the Recovery readiness check in Rewindle and keep a new copy of your recovery key.',
+            'Rewindle was removed before it finished changing your backup keys. Setup finishes that change, undoes it or sets it aside, so backups can run. Run the Recovery readiness check in Rewindle and keep a new copy of your recovery key.'),
         @('plan-migration.journal.json', 'settings',
             'Rewindle was removed before it finished changing your backup settings. Setup sets that unfinished change aside so backups can run. Check your settings in Rewindle.')
     )) {
         if (Test-Path -LiteralPath (Join-Path $stateRoot $change[0]) -PathType Leaf) {
-            [pscustomobject]@{ file = $change[0]; kind = $change[1]; notice = $change[2] }
+            # notice says what setup did; planned, what a plan can promise before the initializer has tried the change.
+            [pscustomobject]@{ file = $change[0]; kind = $change[1]; notice = $change[2]; planned = $change[$change.Count - 1] }
         }
     }
 }
@@ -2954,6 +2956,22 @@ function Test-TrustedStateOwner {
     return ($OwnerSid -ceq 'S-1-5-32-544' -or $OwnerSid -ceq 'S-1-5-18')
 }
 
+# A folder change that stopped part-way leaves part-written copies behind. The initializer refuses a recovery folder that
+# holds anything it doesn't know, so those go before it runs. The change's journal is set aside later, with the other
+# unfinished changes (Move-UnfinishedChangeRecords), and Setup says so.
+function Remove-SourceUpdateLeftovers {
+    foreach ($leftover in @(
+        @($stateRoot, 'source-update.journal.*.tmp'),
+        @($recoveryTools, '.backup-config.json.source-update.*.tmp'),
+        @($recoveryTools, '.recovery-manifest.json.source-update.*.tmp')
+    )) {
+        if (-not (Test-Path -LiteralPath $leftover[0] -PathType Container)) { continue }
+        Get-ChildItem -LiteralPath $leftover[0] -Filter $leftover[1] -File -Force | ForEach-Object {
+            Remove-Item -LiteralPath $_.FullName -Force
+        }
+    }
+}
+
 # Any account can create a folder in ProgramData, so an existing state folder that Administrators or SYSTEM don't own may hold
 # whatever another account put there: a plan identity a reinstall would adopt, or journals the elevated managers would act
 # on, all of which the permissions phase would then make Administrators' own. Nothing in such a folder is read or used. A
@@ -3380,8 +3398,8 @@ function Get-InstallWarnings {
     # With the program files still there, the installed Rewindle can finish it; nothing is set aside until they are gone.
     if (-not (Test-ProgramFilesPresent)) {
         foreach ($change in @(Get-UnfinishedChanges)) {
-            $warnings += New-InstallFinding -Code 'unfinished_change_set_aside' -Field 'environment' -Message $change.notice `
-                -Console $change.notice -Path $stateRoot
+            $warnings += New-InstallFinding -Code 'unfinished_change_set_aside' -Field 'environment' -Message $change.planned `
+                -Console $change.planned -Path $stateRoot
         }
     }
     # A choice that contradicts the recorded way those backups open. The install checks the backups themselves before it
@@ -4453,6 +4471,7 @@ try {
     }
     Assert-NormalDirectory -Path $stateRoot
     Assert-StateFolderOwner
+    Remove-SourceUpdateLeftovers
     if (-not (Test-Path -LiteralPath $canarySource)) {
         New-Item -ItemType Directory -Path $canarySource | Out-Null
     }
@@ -4499,6 +4518,12 @@ try {
         Stop-InstallValidation -Code 'repository_password_unavailable' -Field 'repository' -Path $repositoryPath `
             -Message (Get-RepositoryAccessRefusalMessage -ExitCode $initializerExit -Source $script:repositoryAccessSource) `
             -Console "The backups in $repositoryPath have a password that is not stored on this PC (exit code $initializerExit)."
+    }
+    if ($initializerExit -eq 8) {
+        # An unfinished key change in the kept state that could neither be finished nor put back.
+        Stop-InstallValidation -Code 'repository_access_rotation_pending' -Field 'repository' -Path $stateRoot `
+            -Message "An unfinished change to the keys of earlier backups is waiting, and Setup couldn't finish it. Connect the drive those backups are on and run Setup again, or move the folder $stateRoot aside first." `
+            -Console "credential-rotation.journal.json in $stateRoot could not be finished or put back (exit code $initializerExit)."
     }
     if ($initializerExit -ne 0) {
         throw "Repository initialization failed with exit code $initializerExit."

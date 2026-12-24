@@ -1018,6 +1018,7 @@ namespace ResticBackuper.Dashboard
                  string.Equals(command, "editSchedule", StringComparison.Ordinal) ||
                  string.Equals(command, "changeRepository", StringComparison.Ordinal) ||
                  string.Equals(command, "repairRepository", StringComparison.Ordinal) ||
+                 string.Equals(command, "repairFolderChange", StringComparison.Ordinal) ||
                  string.Equals(command, "reviewChanges", StringComparison.Ordinal) ||
                  string.Equals(command, "openRestore", StringComparison.Ordinal) ||
                  string.Equals(command, "checkReadiness", StringComparison.Ordinal)))
@@ -1284,6 +1285,13 @@ namespace ResticBackuper.Dashboard
                     : settingsRepositoryRecoveryButton;
                 if (!CheckWebAction(actionButton, out error)) return false;
                 OnRepairRepositoryClick(actionButton, new RoutedEventArgs());
+                return true;
+            }
+            if (string.Equals(command, "repairFolderChange", StringComparison.Ordinal))
+            {
+                actionButton = repairFolderChangeButton;
+                if (!CheckWebAction(actionButton, out error)) return false;
+                OnRepairFolderChangeClick(actionButton, new RoutedEventArgs());
                 return true;
             }
             if (string.Equals(command, "reviewChanges", StringComparison.Ordinal))
@@ -2382,6 +2390,8 @@ namespace ResticBackuper.Dashboard
                 : readinessDetail;
             recovery["repairNeeded"] = status.Exists && !moveRunning;
             recovery["moveRunning"] = moveRunning;
+            // A folder or key change that stopped part-way (null when none is shown).
+            recovery["pendingChange"] = BuildWebPendingChangeState();
             // What the Restore page offers while restoring is unavailable ("refresh", "setup", "wait" or empty).
             recovery["next"] = restoreReadinessNext ?? string.Empty;
             recovery["repairMessage"] = protectionRepositoryRecoveryMessage == null
@@ -2412,6 +2422,7 @@ namespace ResticBackuper.Dashboard
                 protectionRepositoryRecoveryButton != null && protectionRepositoryRecoveryButton.IsEnabled
                     ? protectionRepositoryRecoveryButton
                     : settingsRepositoryRecoveryButton);
+            actions["repairFolderChange"] = BuildWebActionState(repairFolderChangeButton);
             actions["reviewChanges"] = BuildWebActionState(reviewChangesButton);
             actions["openRestore"] = BuildWebActionState(openRestoreCenterButton);
             actions["checkReadiness"] = BuildWebActionState(checkRecoveryReadinessButton);

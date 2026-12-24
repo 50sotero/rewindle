@@ -21,7 +21,7 @@ export const reinstallAdvice = (state: Pick<DashboardState, 'setup'>): string =>
 
 /** Something that stops the next backup, or leaves the page unable to judge it, that the host's title does not say. At most one: the most urgent. */
 export function heroConcern(state: DashboardState): HeroConcern | null {
-  if (state.status.active || state.recovery.repairNeeded || state.recovery.moveRunning) return null;
+  if (state.status.active || state.recovery.repairNeeded || state.recovery.moveRunning || state.recovery.pendingChange) return null;
   const { repository, sources, freshness } = state;
   if (repository.volumeReady === false) {
     // Google Drive for desktop's drive is not unplugged: it answers "not ready" when the app is not running or not signed in.
@@ -87,7 +87,7 @@ export const lastStartedAt = (state: Pick<DashboardState, 'alerts'>): string | n
 export function heroTone(state: DashboardState): HeroTone {
   const s = state.status, freshness = state.freshness.state, concern = heroConcern(state);
   if (s.active || state.recovery.repairBusy || state.recovery.moveRunning) return 'active';
-  if (s.failure || state.recovery.repairNeeded || freshness === 'Overdue' || freshness === 'ClockAnomaly' || concern?.tone === 'danger') return 'danger';
+  if (s.failure || state.recovery.repairNeeded || state.recovery.pendingChange || freshness === 'Overdue' || freshness === 'ClockAnomaly' || concern?.tone === 'danger') return 'danger';
   const catchingUp = freshness === 'CatchingUp';
   const warning = (freshness !== 'Healthy' && !catchingUp) || !!state.actions.reviewChanges?.visible || !!state.dataError || !!concern || !!s.unavailable;
   if ((s.cancelled || catchingUp) && !warning) return 'neutral';
