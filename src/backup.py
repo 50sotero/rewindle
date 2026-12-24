@@ -1926,6 +1926,19 @@ def _run_locked(
         return int(status["exit_code"] or 1)
 
 
+def _backup_drive_is_gone(config_path: Path) -> bool:
+    """Whether the drive the configuration names for the backups refuses to answer (unplugged, or still locked)."""
+    try:
+        anchor = Path(json.loads(config_path.read_text(encoding="utf-8"))["repository"]).anchor
+    except Exception:
+        return False
+    try:
+        shutil.disk_usage(anchor)
+    except OSError:
+        return True
+    return False
+
+
 def record_start_failure(
     args: argparse.Namespace,
     error: BaseException,
@@ -1966,7 +1979,11 @@ def record_start_failure(
         run_id = datetime.now().strftime("%Y%m%dT%H%M%S") + "-" + secrets.token_hex(4)
         log_path = state_directory / "logs" / f"backup-{run_id}.jsonl.log"
         now = utc_now()
-        code = getattr(error, "failure_code", None) or default_code
+        code = getattr(error, "failure_code", None)
+        # Loading the configuration looks at the paths it names, so a locked or half-gone drive fails there too.
+        if code is None and config is None and isinstance(error, OSError) and _backup_drive_is_gone(args.config):
+            code = "repository_storage_unavailable"
+        code = code or default_code
         record: dict[str, Any] = {
             "schema_version": 1,
             "run_id": run_id,

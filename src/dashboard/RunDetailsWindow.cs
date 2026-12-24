@@ -525,7 +525,7 @@ namespace ResticBackuper.Dashboard
                 case "program_file_missing":
                     return EngineProfile.Current.ReinstallAdvice() + " If antivirus software removed the file, allow Rewindle's folder in it too.";
                 case "configuration_unavailable":
-                    return EngineProfile.Current.ReinstallAdvice();
+                    return "Check that your drives are connected and unlocked, then choose Back up now. If it still fails: " + EngineProfile.Current.ReinstallAdvice();
                 case "unfinished_change":
                     return "Choose the repair Rewindle offers, then Back up now. If it offers none, use Save problem report in Settings.";
                 case "cooperative_cancellation":

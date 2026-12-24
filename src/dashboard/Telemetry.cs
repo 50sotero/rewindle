@@ -2571,8 +2571,7 @@ namespace ResticBackuper.Dashboard
                     return "A file Rewindle needs is missing, so the backup couldn\u2019t start. Antivirus software sometimes removes one. "
                         + EngineProfile.Current.ReinstallAdvice();
                 case "configuration_unavailable":
-                    return "Rewindle couldn\u2019t read its backup settings, so the backup didn\u2019t start. "
-                        + EngineProfile.Current.ReinstallAdvice();
+                    return "Rewindle couldn\u2019t get its backup settings ready, so the backup didn\u2019t start. Check that your drives are connected and unlocked, then try again.";
                 case "unfinished_change":
                     return "An earlier change to your backup setup was cut short, so backups wait until it is repaired. Choose the repair Rewindle offers, or save a problem report in Settings.";
                 default:
