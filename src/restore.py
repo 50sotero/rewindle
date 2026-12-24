@@ -1193,6 +1193,75 @@ def query_repository_id(
     return repository_id.lower()
 
 
+# Full IDs on one command line, well inside the 32,767 characters Windows allows.
+SNAPSHOT_READ_BATCH = 200
+
+
+def list_snapshot_ids(
+    base_command: list[str], environment: dict[str, str], interactive_password: bool, capture: Any
+) -> list[str]:
+    """The ID of every backup, from the names of the records: none is opened, so a damaged one is listed too."""
+    text = capture(base_command, ["list", "snapshots"], environment, interactive_password, "snapshot query")
+    return [word for word in text.split() if re.fullmatch(r"[0-9a-f]{64}", word)]
+
+
+def read_readable_snapshots(
+    base_command: list[str],
+    environment: dict[str, str],
+    interactive_password: bool,
+    capture: Any,
+    failure: ResticReadError,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """The backups Restic can read, and the IDs of those it cannot, after it failed to list them all (`failure`).
+
+    Restic 0.20.0 fails the whole of `snapshots` over one record it cannot load (0.19.1 left that one out). A record's
+    file is named by the SHA-256 of its contents: one that no longer matches is read by itself, and the rest in batches,
+    halved until what cannot be read is found. `failure` is raised again when this does not explain it.
+    """
+    # With a typed password, Restic would ask for it again at every one of these calls.
+    if failure.returncode != 1 or interactive_password:
+        raise failure
+    records = Path(base_command[base_command.index("--repo") + 1]) / "snapshots"
+    intact: list[str] = []
+    damaged: set[str] = set()
+    for snapshot_id in list_snapshot_ids(base_command, environment, interactive_password, capture):
+        try:
+            matches = sha256_file(records / snapshot_id) == snapshot_id
+        except OSError:
+            matches = False
+        if matches:
+            intact.append(snapshot_id)
+        else:
+            damaged.add(snapshot_id)
+    pending = [intact[start : start + SNAPSHOT_READ_BATCH] for start in range(0, len(intact), SNAPSHOT_READ_BATCH)]
+    pending += [[snapshot_id] for snapshot_id in damaged]
+    snapshots: list[dict[str, Any]] = []
+    unreadable: list[str] = []
+    unexplained = 0
+    while pending:
+        batch = pending.pop()
+        try:
+            text = capture(
+                base_command, ["snapshots", "--json", "--", *batch], environment, interactive_password, "snapshot query"
+            )
+        except ResticReadError as error:
+            if error.returncode != 1:
+                raise
+            if len(batch) > 1:
+                pending += [batch[: len(batch) // 2], batch[len(batch) // 2 :]]
+                continue
+            unreadable += batch
+            # Records whose files are whole and still cannot be read mean that Restic is failing for another reason.
+            unexplained += batch[0] not in damaged
+            if unexplained > 5:
+                raise failure
+            continue
+        snapshots += parse_json_array(text, "snapshot listing")
+    if unreadable and not snapshots:
+        raise failure
+    return snapshots, unreadable
+
+
 def query_snapshots(
     base_command: list[str],
     environment: dict[str, str],
@@ -1203,39 +1272,72 @@ def query_snapshots(
     selector: str | None = None,
     allow_legacy_unbound: bool = False,
     capture: Any = None,
+    unreadable: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     # `capture` runs Restic and returns its output; a file search passes one that stops at its deadline.
+    # `unreadable` is given the IDs of the backups whose records cannot be read, which a listing leaves out.
     capture = capture or run_restic_capture
     if binding not in {"current", "browse", "explicit"}:
         raise ValueError("invalid internal snapshot binding mode")
-    arguments = ["snapshots", "--json"]
+
+    def read(arguments: list[str]) -> list[dict[str, Any]]:
+        text = capture(
+            base_command, ["snapshots", "--json", *arguments], environment, interactive_password, "snapshot query"
+        )
+        return parse_json_array(text, "snapshot listing")
+
+    filters: list[str] = []
     plan = configured_plan(config)
-    # A named backup is picked from the whole list here, and checked below: Restic 0.20.0 fails when it is given an ID
-    # the repository does not hold, or an ID together with filters (0.19.1 ignored both).
     if plan is not None and binding == "current":
-        arguments.extend(["--tag", plan_tag(plan[0]), "--tag", generation_tag(plan[1])])
+        filters.extend(["--tag", plan_tag(plan[0]), "--tag", generation_tag(plan[1])])
     if binding == "current" or (binding == "browse" and plan is None):
         hostname = config.get("hostname")
         if isinstance(hostname, str) and hostname.strip():
-            arguments.extend(["--host", hostname.strip()])
+            filters.extend(["--host", hostname.strip()])
         for tag in configured_tags(config):
-            arguments.extend(["--tag", tag])
+            filters.extend(["--tag", tag])
         for source in config.get("sources") or []:
             if isinstance(source, str) and source.strip():
-                arguments.extend(["--path", source])
-    snapshots = parse_json_array(
-        capture(
-            base_command,
-            arguments,
-            environment,
-            interactive_password,
-            "snapshot query",
-        ),
-        "snapshot listing",
-    )
+                filters.extend(["--path", source])
     if selector:
+        # A named backup is read by itself: Restic then loads only its record, so a damaged one elsewhere does not stop
+        # it. It takes no filters (with an ID, 0.20.0 refuses them); what comes back is checked below.
         wanted = selector.casefold()
+        try:
+            snapshots = read(["--", wanted])
+        except ResticReadError as failure:
+            # Exit 1 covers an ID the repository does not hold, an ambiguous one and a record that cannot be read.
+            if failure.returncode != 1:
+                raise
+            held = [
+                item
+                for item in list_snapshot_ids(base_command, environment, interactive_password, capture)
+                if item.startswith(wanted)
+            ]
+            if len(held) == 1:
+                raise RuntimeError(
+                    "the record of the backup you chose cannot be read, so it may be damaged. Choose another backup"
+                ) from failure
+            if held:
+                raise RuntimeError("the requested snapshot selector is ambiguous") from failure
+            snapshots = []
         snapshots = [item for item in snapshots if str(item.get("id", "")).casefold().startswith(wanted)]
+    else:
+        try:
+            snapshots = read(filters)
+        except ResticReadError as failure:
+            # Read without filters, so the checks below are all that narrows these; they are the stricter ones.
+            snapshots, skipped = read_readable_snapshots(
+                base_command, environment, interactive_password, capture, failure
+            )
+            if skipped:
+                if unreadable is not None:
+                    unreadable.extend(skipped)
+                print(
+                    f"Warning: {len(skipped)} backup(s) left out because their records cannot be read and may be "
+                    f"damaged: {', '.join(sorted(item[:8] for item in skipped)[:20])}",
+                    file=sys.stderr,
+                )
     if binding == "current" or (binding == "browse" and plan is None):
         snapshots = [
             item for item in snapshots if snapshot_matches_configuration(item, config)
@@ -1251,6 +1353,43 @@ def query_snapshots(
     elif plan is not None:
         snapshots = [item for item in snapshots if snapshot_matches_plan(item, config)]
     return snapshots
+
+
+def print_snapshot_list(command: list[str], environment: dict[str, str], interactive_password: bool) -> int:
+    """`--list`: Restic's own table, or, when it stops at a damaged record, the table of the backups it can read."""
+
+    def show(arguments: list[str]) -> int:
+        return subprocess.call(
+            [*command, "snapshots", *arguments],
+            cwd=SCRIPT_DIRECTORY,
+            stdin=None if interactive_password else subprocess.DEVNULL,
+            env=environment,
+            shell=False,
+            creationflags=CREATE_NO_WINDOW,
+        )
+
+    returncode = show([])
+    if returncode != 1 or interactive_password:
+        return returncode
+    snapshots, unreadable = read_readable_snapshots(
+        command,
+        environment,
+        interactive_password,
+        run_restic_capture,
+        ResticReadError("snapshot query", returncode, command),
+    )
+    if not unreadable:
+        return returncode
+    ids = [item["id"] for item in sorted(snapshots, key=snapshot_sort_key)]
+    for start in range(0, len(ids), SNAPSHOT_READ_BATCH):
+        returncode = show(["--", *ids[start : start + SNAPSHOT_READ_BATCH]])
+        if returncode != 0:
+            return returncode
+    print(
+        f"Warning: {len(unreadable)} backup(s) left out because their records cannot be read and may be damaged.",
+        file=sys.stderr,
+    )
+    return 0
 
 
 def split_snapshot_selector(selector: str) -> tuple[str, str | None]:
@@ -3461,28 +3600,25 @@ def main(argv: list[str] | None = None) -> int:
             return run_file_search(args, command, environment, config, repository, started)
 
         if args.list and not args.list_snapshots_json:
-            return subprocess.call(
-                [*command, "snapshots"],
-                cwd=SCRIPT_DIRECTORY,
-                stdin=None if interactive_password else subprocess.DEVNULL,
-                env=environment,
-                shell=False,
-                creationflags=CREATE_NO_WINDOW,
-            )
+            return print_snapshot_list(command, environment, interactive_password)
 
         if args.list_snapshots_json:
             repository_id = query_repository_id(command, environment, interactive_password)
             plan = configured_plan(config)
+            unreadable: list[str] = []
             snapshots = query_snapshots(
                 command,
                 environment,
                 interactive_password,
                 config,
                 binding="browse",
+                unreadable=unreadable,
             )
             snapshots.sort(key=snapshot_sort_key, reverse=True)
             emit_json(
                 {
+                    # Only when there are some: how many backups the list leaves out as unreadable.
+                    **({"unreadable_backups": len(unreadable)} if unreadable else {}),
                     "schema": LIST_SCHEMA,
                     "schema_version": 1,
                     "repository": str(repository),
@@ -3548,14 +3684,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.target is None:
             # Preserve the historical no-target behavior as a human snapshot list.
-            return subprocess.call(
-                [*command, "snapshots"],
-                cwd=SCRIPT_DIRECTORY,
-                stdin=None if interactive_password else subprocess.DEVNULL,
-                env=environment,
-                shell=False,
-                creationflags=CREATE_NO_WINDOW,
-            )
+            return print_snapshot_list(command, environment, interactive_password)
 
         requested_snapshot = args.snapshot
         if args.source is not None:

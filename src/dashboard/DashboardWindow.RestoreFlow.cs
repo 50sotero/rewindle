@@ -38,6 +38,8 @@ namespace ResticBackuper.Dashboard
         private string restoreFlowDestinationDrive = string.Empty;
         private int restoreFlowDestinationValidationGeneration;
         private int restoreFlowOperationGeneration;
+        // Backups the list last read leaves out because their records cannot be read.
+        private long restoreFlowUnreadableBackups;
         private bool restoreFlowCancelRequested;
         private bool restoreFlowReviewReady;
         private string restoreFlowReviewFingerprint = string.Empty;
@@ -421,6 +423,7 @@ namespace ResticBackuper.Dashboard
                 PublishWebPresentationState();
                 return;
             }
+            restoreFlowUnreadableBackups = result.UnreadableBackups;
             ShowRestoreFlowSnapshotList(result.Snapshots, freshAfterRead);
         }
 
@@ -442,14 +445,20 @@ namespace ResticBackuper.Dashboard
             }
             restoreFlowStatus = restoreFlowSnapshots.Count == 0 ? "failed" : "ready";
             restoreFlowStep = "backup";
+            string leftOut = restoreFlowUnreadableBackups <= 0
+                ? string.Empty
+                : restoreFlowUnreadableBackups == 1
+                    ? " 1 backup could not be read and is not listed. It may be damaged."
+                    : " " + restoreFlowUnreadableBackups.ToString(CultureInfo.CurrentCulture) +
+                        " backups could not be read and are not listed. They may be damaged.";
             SetRestoreFlowMessage(
                 restoreFlowSnapshots.Count == 0 ? "No backups to restore from" : "Choose a backup",
-                restoreFlowSnapshots.Count == 0
+                (restoreFlowSnapshots.Count == 0
                     ? "Nothing was found to restore from yet."
                     : restoreFlowSnapshots.Count == 1
                         ? "1 backup is available."
                         : restoreFlowSnapshots.Count.ToString(CultureInfo.CurrentCulture) +
-                            " backups are available.");
+                            " backups are available.") + leftOut);
             PublishWebPresentationState();
             // Last, once the list is shown: how far back the backups go, kept for Protection and Restore. It is only ever shown,
             // so nothing about it may change what Restore does.

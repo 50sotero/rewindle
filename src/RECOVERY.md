@@ -96,6 +96,14 @@ path inside the folder: `--include '/Taxes [[]2024]/return.pdf'` restores
 every `[` in a name as `[[]`. An include that matches nothing restores nothing
 and still ends without an error, so check the target afterwards.
 
+If Restic stops with `failed to load snapshot`, the record of one backup is
+damaged. Restic then also stops at `snapshots`, at a `find` through every backup
+and at `latest`, but the other backups are still there. `list snapshots` prints
+the ID of every backup, and `snapshots`, `find --snapshot` and `restore` work
+with the ID of any other one, for example
+`restore '<ID>:/C/Users/you/Documents'`. The message names the damaged one.
+`restore.py --list` leaves it out by itself.
+
 ## Finding a file
 
 If you know a file's name but not which backup or folder holds it, Restic can

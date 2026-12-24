@@ -139,8 +139,16 @@ the chosen items came back.
 lists what is about to be restored (`restic ls --json`, with `--recursive` and the chosen items when there are any) and
 compares each path the way Windows does, ignoring capital letters. A link and any other item (or a folder above a chosen
 item) with the same path, or a name with a colon, refuse the restore before anything is written, with an error that
-starts `Nothing was restored.` and names the item. The dashboard shows it as it is. One named backup is picked from the
-whole `snapshots --json` listing; Restic is given neither its ID nor a filter with one.
+starts `Nothing was restored.` and names the item. The dashboard shows it as it is.
+
+**Damaged backup records (Rewindle `restore.py`).** Restic 0.20.0 fails `snapshots` as a whole when one record cannot be
+loaded. A named backup is therefore read by itself (`snapshots --json -- <id>`, no filters). When a listing fails with
+exit code 1, `restore.py` takes the IDs from `list snapshots` and reads the records by ID: each file whose contents no
+longer match its name on its own, the rest in batches that are halved on failure. It leaves out those it cannot read,
+warns on stderr and adds `unreadable_backups`, their count, to the list of backups. It gives up with the listing's own
+error when none can be read, when more than five whole record files cannot be, or when the password is typed at a prompt.
+Moving the repository is refused while a record cannot be read; an unfinished move is still repaired, with the IDs from
+`list snapshots`.
 
 **Moving the repository (Rewindle `Manage-Repository.ps1`).** The stages `.restic-repository-<nonce>.staging` and
 `.restic-recovery-<nonce>.staging` are held open (list access, read and write sharing, no delete access, no delete
