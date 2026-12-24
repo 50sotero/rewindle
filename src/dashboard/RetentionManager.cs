@@ -61,12 +61,13 @@ namespace ResticBackuper.Dashboard
             "backup_location_unavailable", "policy_inactive"
         };
 
-        // A refusal the manager can answer with: the gates, and the three only a request can meet.
+        // A refusal the manager can answer with: the gates, and the four only a request can meet.
         internal static readonly string[] RefusalCodes = new[]
         {
             "busy", "google_drive_not_supported", "pending_change", "no_verified_backup", "last_backup_not_verified",
             "folders_changed", "change_review_open", "clock_problem", "future_dated_backup",
-            "backup_location_unavailable", "policy_inactive", "preview_mismatch", "earlier_changes_not_confirmed"
+            "backup_location_unavailable", "policy_inactive", "preview_mismatch", "earlier_changes_not_confirmed",
+            "repository_locked"
         };
 
         internal static bool IsOneOf(string value, string[] accepted)

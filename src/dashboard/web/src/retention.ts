@@ -142,6 +142,7 @@ export function refusalReason(code: string): string {
     case 'backup_location_unavailable': return 'Rewindle can’t reach your backup location';
     case 'policy_inactive': return 'clean-up is off';
     case 'preview_mismatch': return 'the list is out of date';
+    case 'repository_locked': return 'your backups were locked';
     default: return 'something it needs wasn’t ready';
   }
 }
@@ -161,6 +162,7 @@ export function refusalNextStep(code: string): string {
     case 'backup_location_unavailable': return 'Protection shows what to do.';
     case 'policy_inactive': return 'Turn it on again to use it.';
     case 'preview_mismatch': return 'Close this list and choose Check now.';
+    case 'repository_locked': return 'Try again later. If it keeps happening, on Protection choose Check recovery readiness, then Repair stale locks.';
     default: return 'Try again later.';
   }
 }
