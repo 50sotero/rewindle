@@ -58,6 +58,7 @@ and asks Windows for approval before anything changes.
 - [Your first backup](#your-first-backup)
 - [Restore files](#restore-files)
 - [If this PC is lost or replaced](#if-this-pc-is-lost-or-replaced)
+- [If the backup drive dies, or you want to start over](#if-the-backup-drive-dies-or-you-want-to-start-over)
 - [Upgrading](#upgrading)
 - [Uninstall](#uninstall)
 - [Build from source](#build-from-source)
@@ -147,10 +148,10 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
 
 ### Restore
 
-- **Open Restore Center** walks through four steps: choose a backup, choose
-  files, choose an empty destination, then review and **Restore now**. Restic
-  verifies what it restores and never overwrites a file, and Rewindle then
-  checks that every item you chose is in the destination.
+- **Restore files…** walks through four steps: choose a backup, choose files,
+  choose an empty destination, then review and **Restore now**. Restic verifies
+  what it restores and never overwrites a file, and Rewindle then checks that
+  every item you chose is in the destination.
 - **Find a file** on the first step looks for a name in all your backups,
   newest first, and lists each version it finds with its date, size and
   folder; **Restore this** picks one and the usual steps follow.
@@ -533,7 +534,8 @@ USB drive.
 
 There is no recovery key to keep and nothing to remember. The choice is made once
 for a set of backups: Rewindle keeps the way existing backups were made and never
-switches them, so to choose differently you start new backups in another place.
+switches them, so to choose differently you
+[start new backups in another place](#if-the-backup-drive-dies-or-you-want-to-start-over).
 For these backups the dashboard's footer says "Your backups have no password",
 and [`RECOVERY.md`](src/RECOVERY.md) tells you to add Restic's
 `--insecure-no-password` option to each command. If you already have backups
@@ -549,12 +551,16 @@ local repository as an off-site copy. Without one, Protection shows **Off-site
 copy · Not set up (optional)**.
 
 The one off-site arrangement Rewindle can verify is a repository kept directly
-in Google Drive for desktop's **My Drive** streaming folder. You choose it at
-install time with `-RepositoryStorageMode google_drivefs_stream` and a
-repository strictly below `G:\My Drive`. Google Drive for desktop must be
-running, its cache must be on NTFS with at least 10 GiB free, and every
-repository file must stay smaller than 4 GiB. Credentials, state, recovery
-tools and the recovery key stay on your local disk.
+in Google Drive for desktop's **My Drive** streaming folder, which has to appear
+as `G:\My Drive`. When Google Drive for desktop is running, Setup's **Backup
+location** page offers **Google Drive**. To move backups you already have, choose
+**Change location** in **Settings** and pick a folder inside My Drive: Rewindle
+proposes a new folder there and copies your backups into it. An unattended
+install takes `-RepositoryStorageMode google_drivefs_stream` with a repository
+strictly below `G:\My Drive`. Google Drive for desktop must be running, its
+cache must be on NTFS with at least 10 GiB free, and every repository file must
+stay smaller than 4 GiB. Credentials, state, recovery tools and the recovery key
+stay on your local disk.
 
 An optional daily verification task can then compare every repository file
 with a read-only Google Drive API listing and restore the test file directly
@@ -582,7 +588,7 @@ separate system you have tested.
    a password manager, an encrypted USB drive, or a printed copy in a safe
    place. Anyone with this key and the repository can read your backup. If you
    lose both your Windows profile and this key, the backup cannot be decrypted.
-   Copy it rather than move it: the Restore Center, the readiness check and the
+   Copy it rather than move it: the Restore page, the readiness check and the
    restore drill expect the original at that path and refuse to run without it.
    (Backups without a password have no recovery key, so there is nothing to
    copy.)
@@ -591,7 +597,7 @@ separate system you have tested.
 
 ## Restore files
 
-**In the dashboard.** Go to **Restore > Open Restore Center**:
+**In the dashboard.** Go to **Restore > Restore files…**:
 
 1. **Choose a backup.** Search and filter snapshots by date. The newest 50 are
    listed first; **Show older backups** lists 50 more each time. Or choose
@@ -722,6 +728,22 @@ recovery key. A downloaded Restic is named like
 backups without a password, add `--insecure-no-password` after `restic.exe` in
 both commands. [`RECOVERY.md`](src/RECOVERY.md) says how to find one file and
 restore only that.
+
+## If the backup drive dies, or you want to start over
+
+**Change location** copies your backups, so it needs the old ones to be readable,
+and **Reinstall or repair** checks the place they are in before it goes on. To
+start new, empty backups somewhere else instead:
+
+1. Uninstall Rewindle from **Settings > Apps > Installed apps**, or with Rewindle
+   Setup's **Uninstall**.
+2. Run Setup again. Under **Backup location**, choose another drive, or **Choose
+   a different folder…** and pick an empty folder.
+3. Finish Setup and let the first backup run.
+
+The new backups start from the files as they are now. Earlier days stay in the
+old backups, which this does not touch: for backups with a password, keep your
+copy of the recovery key, which opens them if that drive can be read again.
 
 ## Upgrading
 
