@@ -2094,6 +2094,18 @@ function Get-BackupTaskTime {
     return $null
 }
 
+# Whether the state folder may be read: it is a normal folder that Administrators or SYSTEM own (see Assert-StateFolderOwner).
+function Test-StateFolderTrusted {
+    try {
+        return ((Test-Path -LiteralPath $stateRoot -PathType Container) -and
+            -not ((Get-Item -LiteralPath $stateRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+            (Test-TrustedStateOwner -OwnerSid (Get-FeedOwnerSid -Path $stateRoot)))
+    }
+    catch {
+        return $false
+    }
+}
+
 # What the earlier installation backed up, and when, so that setting Rewindle up again starts from it: its settings and backup
 # task while it is still installed; after a removal the note the uninstaller left (previous-setup.json), or else the folders of
 # the latest verified backup. Returns { folders (path, exists), schedule, vss }, or $null when nothing says; schedule and vss are
@@ -2102,9 +2114,7 @@ function Get-BackupTaskTime {
 function Get-PreviousChoices {
     try {
         $records = @(Join-Path $installRoot 'backup-config.json')
-        if ((Test-Path -LiteralPath $stateRoot -PathType Container) -and
-            -not ((Get-Item -LiteralPath $stateRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and
-            (Test-TrustedStateOwner -OwnerSid (Get-FeedOwnerSid -Path $stateRoot))) {
+        if (Test-StateFolderTrusted) {
             $records += @((Join-Path $stateRoot 'previous-setup.json'), (Join-Path $stateRoot 'last-success.json'))
         }
         foreach ($path in $records) {
@@ -2151,6 +2161,7 @@ function Get-PreviousChoices {
 # Changes an earlier installation started and never finished. The engine starts no backup while one's record is in the state
 # folder, and only that installation could finish it.
 function Get-UnfinishedChanges {
+    if (-not (Test-StateFolderTrusted)) { return }
     foreach ($change in @(
         @('source-update.journal.json', 'folders',
             'Rewindle was removed before it finished changing your backup folders. Setup sets that unfinished change aside so backups can run. Check that the folders you back up are the ones you want.'),
