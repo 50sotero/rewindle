@@ -80,6 +80,10 @@ MAX_DATA_CHECK_STATE_BYTES = 64 * 1024
 # handed to Restic after the installed list and is not part of the plan: the
 # change-anomaly comparison still hashes only the installed list.
 UNARCHIVABLE_EXCLUDES_NAME = "unarchivable-excludes.txt"
+# The exclusion file each run writes for the folders and files the person left out ("excluded_paths"), in the protected
+# state folder, handed to Restic after the installed list. The change-anomaly comparison does not hash it: changing what is
+# left out starts a new configuration generation, which is never compared with the one before.
+USER_EXCLUDES_NAME = "user-excludes.txt"
 MAX_UNARCHIVABLE_SAMPLES = 20
 # The longest sample path status.json and the run log keep: its start (the
 # source) and its end (the name), with an ellipsis between them.
@@ -184,9 +188,9 @@ def earlier_generation_parent(
     same volumes, into this same repository, and its snapshot is still there
     with those identities. Restic then reads only the files whose size,
     modification or change time differ from that snapshot, as it does between
-    two backups of one generation. The exclusion list may differ: Restic reads
-    every file the snapshot doesn't hold, and a parent never decides what is
-    backed up.
+    two backups of one generation. The exclusion list, and what the person left
+    out, may differ: Restic reads every file the snapshot doesn't hold, and a
+    parent never decides what is backed up.
     Returns that snapshot from the listing, or None.
     """
     if not isinstance(prior_success, dict):
@@ -272,6 +276,25 @@ def restic_literal_exclude(path_text: str) -> str:
             escaped.append(character)
     escaped.extend("[" + character + "]" for character in path_text[kept:])
     return "".join(escaped)
+
+
+def user_exclusion_lines(
+    config: dict[str, Any], applied: dict[str, list[str]]
+) -> list[str]:
+    """The exclusion lines for what the person left out (resolve_excluded_paths' "applied").
+
+    Each is the source exactly as configured and handed to Restic, then the path below it, escaped to match that folder or
+    file and nothing else (see restic_literal_exclude).
+    """
+    return [
+        restic_literal_exclude(
+            source.rstrip("\\/").replace("\\", "/")
+            + "/"
+            + relative.replace("\\", "/")
+        )
+        for source in config["sources"]
+        for relative in applied.get(source, ())
+    ]
 
 
 def _comparable_path(path: str) -> str:
@@ -1019,6 +1042,9 @@ def _run_locked(
         # The WSL links and special files this run leaves out because Restic
         # cannot store them, and those it could not (unarchivable_exclusions).
         "unarchivable_links": None,
+        # The folders and files the person left out, as configured, and those this run backed up all the same, with why.
+        "excluded_paths": list(config.get("excluded_paths") or []),
+        "excluded_paths_kept_in": [],
         "change_anomaly": None,
         "maintenance_hold": False,
         "errors": [],
@@ -1087,6 +1113,11 @@ def _run_locked(
             # Up to a thousand paths: kept out of status.json, which records
             # their count and a sample instead.
             found_links = source_preflight.pop("unarchivable_links", None)
+            left_out = source_preflight.pop("left_out", None) or {
+                "applied": {},
+                "kept_in": [],
+            }
+            status["excluded_paths_kept_in"] = left_out["kept_in"]
             status["source_preflight"] = source_preflight
             status["source_identities"] = source_preflight["sources"]
             status["affected_paths"] = collect_affected_paths(status)
@@ -1126,6 +1157,31 @@ def _run_locked(
                         )
                         + "\n"
                     )
+            # What the person left out is named to Restic by exact path, in its own file.
+            user_excludes = state_directory / USER_EXCLUDES_NAME
+            user_lines = user_exclusion_lines(config, left_out["applied"])
+            if user_lines:
+                atomic_write_text(user_excludes, "\n".join(user_lines) + "\n")
+            else:
+                try:
+                    user_excludes.unlink(missing_ok=True)
+                except OSError:
+                    # It is not passed to Restic, so a file that something holds open changes nothing.
+                    pass
+            if user_lines or left_out["kept_in"]:
+                log_handle.write(
+                    json.dumps(
+                        {
+                            "wrapper_event": "excluded_paths_left_out",
+                            "run_id": run_id,
+                            "utc": utc_now(),
+                            "count": len(user_lines),
+                            "kept_in": left_out["kept_in"],
+                            "exclude_file": str(user_excludes),
+                        }
+                    )
+                    + "\n"
+                )
             atomic_write_json(status_path, status)
             if status["unarchivable_links"]["count"]:
                 log_handle.write(
@@ -1230,6 +1286,7 @@ def _run_locked(
                 *config["sources"],
                 "--iexclude-file",
                 config["exclude_file"],
+                *(["--iexclude-file", str(user_excludes)] if user_lines else []),
                 *(
                     ["--iexclude-file", str(unarchivable_excludes)]
                     if unarchivable_lines
