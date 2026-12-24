@@ -2941,6 +2941,13 @@ try {
     if ([IO.File]::Exists($credentialRotationJournal) -or [IO.Directory]::Exists($credentialRotationJournal)) {
         throw 'A pending credential rotation must be recovered before repository relocation.'
     }
+    # A move rewrites the configuration a stopped folder change has to put back. Repairing a move restores it, so that
+    # stays allowed.
+    $sourceUpdateJournal = Join-Path $stateRoot 'source-update.journal.json'
+    if ($Action -ne 'Recover' -and
+        ([IO.File]::Exists($sourceUpdateJournal) -or [IO.Directory]::Exists($sourceUpdateJournal))) {
+        throw 'A folder change didn''t finish. Choose Repair interrupted folder change before moving your backup location.'
+    }
     if ($Action -eq 'Recover') {
         if (-not (Test-Path -LiteralPath $journalPath -PathType Leaf)) {
             throw 'No pending repository relocation journal exists.'
