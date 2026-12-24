@@ -729,7 +729,7 @@ function Test-AccountIsAdministrator {
 function Assert-AccountCanInstall {
     if (-not (Test-AccountIsAdministrator)) {
         Stop-InstallValidation -Code 'account_not_administrator' -Field 'environment' `
-            -Message "This Windows account isn't an administrator, so Rewindle can't be set up for it, and another account's password won't do: Rewindle backs up the account that sets it up. Ask whoever looks after this PC to make this account an administrator, then run Setup again." `
+            -Message "This Windows account isn't an administrator, so Rewindle can't be set up for it, and another account's password won't do: Rewindle backs up the account that sets it up. Ask whoever looks after this PC to make this account an administrator, then sign out of Windows, sign in again and run Setup." `
             -Console 'This account is not a member of Administrators. Setup backs up the account that runs it, so another account cannot approve it.'
     }
 }
