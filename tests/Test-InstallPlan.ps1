@@ -426,7 +426,7 @@ try {
     Assert-True ($environment.dotnet_framework_48 -is [bool]) 'dotnet_framework_48 is a boolean'
     Assert-True ($environment.elevated -eq $isElevated) 'elevated reports the real elevation of the process'
     Assert-True ($null -eq $environment.webview2 -or $environment.webview2 -cmatch '^\d+(\.\d+){1,3}$') 'webview2 is a version or null'
-    Assert-Equal @('rewindle', 'legacy_personal_edition', 'kept_repository', 'kept_repository_access') @($environment.existing_install.PSObject.Properties.Name) 'existing_install properties'
+    Assert-Equal @('rewindle', 'legacy_personal_edition', 'kept_repository', 'kept_repository_access', 'previous_choices', 'unfinished_change') @($environment.existing_install.PSObject.Properties.Name) 'existing_install properties'
     Assert-True ($null -eq $environment.existing_install.rewindle) 'a fresh fixture has no Rewindle installation'
     Assert-True ($environment.existing_install.legacy_personal_edition -eq $false) 'a fresh fixture has no legacy edition'
     Assert-True ($null -eq $environment.existing_install.kept_repository) 'a fresh fixture has no backups kept from an earlier installation'

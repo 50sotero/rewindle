@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import ntpath
+import os
 from pathlib import Path
 import re
 import secrets
@@ -223,6 +224,33 @@ def reconcile_recovery_key(
     return "rewritten"
 
 
+def publish_interrupted_key_change(state: Path, recovery_file: Path, password: str) -> None:
+    """Puts the new recovery key in place when a key change stopped after the saved password had already switched to it.
+
+    Only the installation that started a key change can resume it, so without this a later install finds a recovery key
+    that doesn't open with the saved password, and stops. The change's record names the old and the new key file by their
+    hashes, and the new one has to hold the saved password; anything else is left for reconcile_recovery_key to refuse.
+    """
+    try:
+        journal = json.loads((state / "credential-rotation.journal.json").read_text(encoding="utf-8-sig"))
+        pending = Path(str(journal["pending_recovery_file"]))
+        previous = Path(str(journal["previous_recovery_file"]))
+        folder = recovery_file.parent.resolve()
+        if (
+            pending.parent.resolve() != folder
+            or previous.parent.resolve() != folder
+            or previous.exists()
+            or sha256_file(recovery_file) != journal["old_recovery_sha256"]
+            or sha256_file(pending) != journal["new_recovery_sha256"]
+            or not secrets.compare_digest(recovery_password(pending), password)
+        ):
+            return
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return
+    os.replace(recovery_file, previous)
+    os.replace(pending, recovery_file)
+
+
 def commit_recovery_key(recovery_file: Path, repository: Path, secret_file: Path) -> int:
     password = load_secret(secret_file)
     state = reconcile_recovery_key(recovery_file, repository, password, rewrite=True)
@@ -363,6 +391,7 @@ def main(argv: list[str] | None = None) -> int:
         if with_password:
             if password is None:
                 password = load_secret(secret_file)
+            publish_interrupted_key_change(state, recovery_file, password)
             recovery_state = reconcile_recovery_key(recovery_file, repository, password)
             del password
         recovery_created = recovery_state == "created"

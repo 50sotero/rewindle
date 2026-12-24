@@ -103,7 +103,8 @@ ignored. `-ProgressPath` is refused.
     "version": "0.2.0-alpha.2",
     "os": { "caption": "Microsoft Windows 11 Pro", "build": "26100", "x64": true, "supported": true },
     "powershell": "5.1.26100.1", "dotnet_framework_48": true, "elevated": false, "webview2": "126.0.2592.87",
-    "existing_install": { "rewindle": null, "legacy_personal_edition": false, "kept_repository": null, "kept_repository_access": null },
+    "existing_install": { "rewindle": null, "legacy_personal_edition": false, "kept_repository": null, "kept_repository_access": null,
+                          "previous_choices": null, "unfinished_change": null },
     "volumes": [
       { "root": "D:\\", "label": "Data", "filesystem": "NTFS", "drive_type": "fixed", "size_bytes": 1000203091968,
         "free_bytes": 640000000000, "is_system": false, "same_physical_disk_as_system": false,
@@ -146,6 +147,8 @@ Property by property:
 | `environment.existing_install.legacy_personal_edition` | boolean | The earlier personal edition (`ResticPersonalBackup`) is installed. An unreadable folder counts as installed. Informational: it does not block Rewindle. |
 | `environment.existing_install.kept_repository` | string or null | The repository folder of an earlier installation, from the state folder an uninstall keeps (`C:\ProgramData\ResticBackuper`): the newest of `repository.json` (written when that repository was set up, and rewritten with `relocated_utc` when a move of it completes) and `last-success.json` and `status.json` (written by every backup, so they name the repository each backup used), judged by their UTC times. Reported whether or not Rewindle is still installed. Null when there is no such record, when the state folder is a link or Administrators or SYSTEM don't own it (see `state_folder_untrusted`; an owner the plan's account can't read counts as such here), when the plan's account can't read the record (the installer gives only the installing account access), when it is malformed, names anything but a full path below a drive letter or a way of opening the backups that setup doesn't know, or when that repository has a password and the stored password (`repository-password.dpapi.json`) is gone, since setup could not carry on with that repository then (a repository without a password needs none). The plan reads only those files, never the repository folder, so the folder may be missing or on a drive that is not connected. Informational: never an error or a warning, and `defaults.repository` does not change. |
 | `environment.existing_install.kept_repository_access` | string or null | How that kept repository is opened, from the same record: `password` or `no_password`; a record that doesn't say (every record written before the choice existed) means `password`. Null whenever `kept_repository` is null. |
+| `environment.existing_install.previous_choices` | object or null | What the earlier installation backed up, so that setting Rewindle up again starts from it: `{ "folders": [{ "path": string, "exists": boolean }], "schedule": "HH:mm" or null, "vss": boolean or null }`. While Rewindle is installed it comes from its settings and the backup task's time. After an uninstall it comes from `previous-setup.json`, which the uninstaller writes into the state folder, or else from the folders of the latest verified backup in `last-success.json` (`schedule` and `vss` are then null). Rewindle's own folders, such as the restore canary, are left out. State records are read only from a state folder that Administrators or SYSTEM own. Null when nothing says. A successful install removes `previous-setup.json`. |
+| `environment.existing_install.unfinished_change` | string or null | A change the installed Rewindle started and has not finished, while its program files are still there: `folders`, `move`, `keys` or `settings`. The engine starts no backup until it is finished, and only that installation can finish it, so offer neither Reinstall nor Uninstall; ask the person to open Rewindle and finish it first (its uninstaller refuses an unattended removal too). Once the program files are gone this is null and the warning `unfinished_change_set_aside` says what setup does instead. |
 | `environment.volumes[]` | array | Every drive letter Windows reports, in letter order (section 2.5). Strings are never null (`label` and `filesystem` are `""` when unknown). |
 | `environment.drivefs` | object | `detected` is true only for a running Google Drive for desktop with its streaming drive at `G:\My Drive`, which is the only arrangement the installer accepts. |
 | `environment.known_folders[]` | array | `key` in the order Desktop, Documents, Pictures, Music, Videos, Downloads, Favorites. `path` is null when Windows has none, `exists` says whether the folder is there, `default_selected` whether it is in `defaults.sources`. |
@@ -187,7 +190,7 @@ below, and the console shows the text the installer has always shown for it.
 | `payload_corrupt` | environment | The manifest is invalid, or a file is missing, unexpected, unsafe, or has the wrong size or SHA-256 value. |
 | `payload_incomplete` | environment | A required program file is absent from the payload. Dashboard files are required unless `-SkipDashboard`. |
 | `payload_version_invalid` | environment | `payload\VERSION` is not a version number. |
-| `already_installed` | environment | `C:\Program Files\ResticBackuper` exists. This alpha does not upgrade in place. |
+| `already_installed` | environment | `C:\Program Files\ResticBackuper` exists and is not an empty folder (a removal leaves an empty one when a program still had it as its working folder; setup uses it). This alpha does not upgrade in place. |
 | `stale_registration` | environment | Rewindle's entry in Installed apps exists. |
 | `preserved_state_unreadable` | environment | The state folder an earlier installation left (`C:\ProgramData\ResticBackuper`) has a `plan-state.json` that can't be read, or names an invalid backup-plan identity. A reinstall continues the plan recorded there, so it can't go on. Checked at install time when plan mode can't read the folder. |
 | `preserved_state_inconsistent` | environment | That state folder names more than one backup plan. |
@@ -253,6 +256,7 @@ below, and the console shows the text the installer has always shown for it.
 | `repository_exists` | repository | The folder already holds a Rewindle repository. Setup reuses it and keeps its snapshots. |
 | `repository_access_differs` | repository | `-RepositoryAccess` contradicts how the backups already in the folder are recorded (`resolved.existing_repository_access`): "The backups in this location were made without a password. If they still open without one, Setup stops before changing anything. Choose no password to continue them, or choose another location." (for backups made with a password: "The backups in this location were made with a password. If they still need one, Setup stops before changing anything. Choose a password to continue them, or choose another location."). An install with that choice stops before changing anything when the backups still open the recorded way, with `repository_access_mismatch` (section 3.5); backups switched by hand since the records were written go on. Only a given parameter raises it; nothing is ever switched. |
 | `webview2_missing` | environment | The WebView2 Runtime is missing; the install downloads it from Microsoft. |
+| `unfinished_change_set_aside` | environment | The program files are gone and the state folder still has the record of a change that was never finished (`source-update.journal.json`, `repository-relocation.journal.json`, `credential-rotation.journal.json` or `plan-migration.journal.json`), which would stop every backup. After the initializer has checked that the saved password and recovery key agree, the install renames the record to `set-aside-<time>-<name>` and leaves everything it names as it is. A key change that had already switched the saved password has its new recovery key put in place first. The message says what to check. |
 | `os_unsupported` | environment | Not 64-bit Windows 10 or 11. |
 | `environment_probe_failed` | environment | Part of `environment` could not be read; it is empty or null. `detail` says which. |
 
@@ -416,7 +420,7 @@ Result line, **always the last line**, written even when the install fails or is
 | `dashboard_executable` | The dashboard program, or null with `-SkipDashboard` or on failure. |
 | `version` | The installed version, or null when unknown. |
 | `repository_access` | `password` or `no_password`: how the backups are opened. Null on a failure that happened before it was known (or while it is still to be asked of the backups), and a wizard treats null as "has a password". A wizard drops its recovery key page only when this is exactly `no_password`. |
-| `warnings` | `[{ "code", "message" }]` for non-fatal problems: `dashboard_autostart_failed`, `first_backup_not_started`, `recovery_key_not_readable_by_user`. |
+| `warnings` | `[{ "code", "message" }]` for non-fatal problems: `dashboard_autostart_failed`, `first_backup_not_started`, `recovery_key_not_readable_by_user`, `unfinished_change_set_aside`. |
 
 If the process is killed, no result line can be written: treat a missing result line together with a non-zero exit code
 (or a missing process) as a failed, interrupted setup.
@@ -433,7 +437,7 @@ protected folders first, and sealing them is the last step that touches them). R
 | --- | --- | --- | --- | --- |
 | 1 | `preflight` | Checking your PC and the choices you made | Elevation and account checks, every validation of section 2, the summary printed on the console, and (interactively) the confirmation | never |
 | 2 | `webview2` | Making sure Microsoft Edge WebView2 is available | Look for the runtime; if missing, download Microsoft's installer into a new folder only administrators can change, check its signature and run it, holding the file open from the check until it exits. `detail` says "Already installed" or "Installed" with the version | `-SkipDashboard` |
-| 3 | `payload` | Copying Rewindle onto this PC | Create the repository's parent folder (Google Drive mode: write and rename a test file there), copy the program files to Program Files, check them against the manifest, write the engine configuration and the runtime manifest | never |
+| 3 | `payload` | Copying Rewindle onto this PC | Create the repository's parent folder (Google Drive mode: write and rename a test file there), write the list of the program files into the program folder before copying into it (so that an install cut off here can still be uninstalled), copy them to Program Files, check them against the manifest, write the engine configuration and the runtime manifest | never |
 | 4 | `canary` | Preparing the restore test file | Create the ProgramData state folder and the protected restore canary the engine backs up and restores | never |
 | 5 | `credential` | Creating the backup password and storing it for your account | Generate the repository password and protect it for the account (DPAPI) | never |
 | 6 | `repository` | Creating the encrypted backup location | Initialize the Restic repository, or reuse an existing one (`detail` says so) | never |
@@ -553,10 +557,10 @@ process is started unelevated. Phases:
 
 | # | Phase | Title | What runs | `skipped` when |
 | --- | --- | --- | --- | --- |
-| 1 | `preflight` | Checking what is installed | Account check; the program folder must match its manifest and every Rewindle scheduled task must be Rewindle's own | never |
-| 2 | `stop` | Stopping Rewindle | Stop a running backup, verification task, dashboard and task launcher (waits up to 20 seconds) | never |
+| 1 | `preflight` | Checking what is installed | Account check; the program folder must match its manifest and every Rewindle scheduled task must be Rewindle's own. A change Rewindle has not finished (a folder change, a move of the backup location or a key change) stops an unattended removal; a console run asks whether to remove anyway | never |
+| 2 | `stop` | Stopping Rewindle | Stop a running backup, verification task and task launcher (waits up to 20 seconds); take `run.lock`, which a restore, move, clean-up or key change holds while it works, and keep it until the end; then stop the dashboard. Note this installation's folders, time and open-file setting in `previous-setup.json` for the next setup | never |
 | 3 | `tasks` | Removing the scheduled tasks | Remove the backup, dashboard and (if present) Google Drive verification tasks | never |
-| 4 | `program_files` | Removing the Rewindle program files | Delete `C:\Program Files\ResticBackuper`; `skipped` when the folder was already gone | when the folder was already gone |
+| 4 | `program_files` | Removing the Rewindle program files | Delete `C:\Program Files\ResticBackuper`, `runtime-manifest.json` last, trying again for a few seconds while something is in use; while anything is left the manifest stays, so the uninstaller can run again. A folder that only a program's working folder still holds is left empty | when the folder was already gone |
 | 5 | `shortcut` | Removing the Start menu shortcut | Delete the shortcut if it points at Rewindle's dashboard | there is no shortcut |
 | 6 | `registration` | Removing Rewindle from Installed apps | Delete the entry if it is Rewindle's | there is no entry |
 | 7 | `verification` | Checking that Rewindle was removed | The program folder, the tasks and the entry are gone | never |
@@ -571,7 +575,7 @@ The result line has `type: "result"`, `ok`, `error` and:
 | `kept` | What an uninstall never deletes, so a wizard can tell the user: `state_root` (`C:\ProgramData\ResticBackuper`: settings, history, restore canary), `repository`, `repository_access` (`password` or `no_password`, from the installed configuration, where a missing value means `password`; null when it could not be read or names a way of opening the backups that is not known), `recovery_key` (null for backups without a password, which have none), `recovery_tools` (paths from the installed configuration; null when it could not be read) and `cloud_verification_root` (null unless it exists). |
 | `warnings` | `uninstall_metadata_unreadable`, `shortcut_kept_unexpected_target`, `registration_kept_unexpected_owner`. |
 
-**Leftovers of a removed program folder.** When `C:\Program Files\ResticBackuper` no longer exists but the Installed apps entry, the Start menu shortcut or a scheduled task under Rewindle's names remains, the uninstaller removes those instead of stopping with `not_installed` (which it still reports when nothing at all remains). Each leftover goes through the same ownership check as in a full uninstall, and one that is not provably Rewindle's is kept with a warning. This is what lets setup clear a `stale_registration` that would otherwise block a new install, since Windows' own uninstall entry points at the missing uninstaller.
+**Leftovers of a removed program folder.** An empty program folder counts as gone, and is removed. When `C:\Program Files\ResticBackuper` no longer exists but the Installed apps entry, the Start menu shortcut or a scheduled task under Rewindle's names remains, the uninstaller removes those instead of stopping with `not_installed` (which it still reports when nothing at all remains). Each leftover goes through the same ownership check as in a full uninstall, and one that is not provably Rewindle's is kept with a warning. This is what lets setup clear a `stale_registration` that would otherwise block a new install, since Windows' own uninstall entry points at the missing uninstaller.
 
 Uninstall removes the **application**, not the backups. Tell the user so: the repository, its snapshots, the recovery key and
 the recovery tools stay, and a later install can reuse them. (Backups without a password have no recovery key: say "Your
@@ -582,7 +586,9 @@ Failure codes of the uninstaller: `expected_user_mismatch`, `not_installed` (no 
 folder does not match its manifest, so nothing is removed), `task_not_owned`, `cloud_task_not_owned`, `process_not_stopped`
 (a task did not stop within 20 seconds; the program files are kept), `preflight_failed`, `stop_failed`,
 `task_removal_failed`, `program_files_removal_failed`, `shortcut_removal_failed`, `registration_removal_failed`,
-`verification_failed`, `uninstall_failed` and `uninstall_interrupted`.
+`verification_failed`, `uninstall_failed` and `uninstall_interrupted`. Two more remove nothing and leave the tasks
+registered: `operation_running` (a restore, move, clean-up or key change holds `run.lock`) and `unfinished_change` (an
+unattended removal found the record of a change that was never finished).
 
 ## 5. The recovery key
 
@@ -642,6 +648,15 @@ saves and a printout are the supported ways to keep it.
   earlier backups. An uninstall your wizard ran itself reports the folder it kept (`kept.repository`), read from the
   installed configuration; prefer that one in the same session. The console installer suggests the same kept folder at its
   prompt.
+* **The earlier folders and time.** When `environment.existing_install.previous_choices` is set, tick those folders
+  instead of the suggested ones, take its `schedule` and `vss` where they are not null, show the folders that are not on
+  this PC any more, and name before the install any that are left unticked. The console installer does the same at its
+  prompts.
+* **Before removing for a reinstall.** While the program is still installed, plan the kept backup location first, and
+  remove nothing when that plan has errors other than `already_installed`, `stale_registration`,
+  `start_menu_shortcut_exists`, `task_name_in_use` and those of the folders or the time, which can be chosen afterwards.
+  After the removal, say that backups are off until setup finishes, in particular when the install is cancelled or
+  fails and when the window is closed.
 * **The password choice.** Offer it only when the plan's `resolved.existing_repository_access` is null (the backup folder
   holds no backups), with the sentences of section 2.8 before it and "You can't change this later for these backups.", and
   pass `-RepositoryAccess` only then; otherwise leave it out, and the installer uses the way the backups are recorded or
