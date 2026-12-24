@@ -341,6 +341,9 @@ these user-facing rules when you change the dashboard:
 - **An accepted request is not a verified backup.** Only the engine's protected
   status can report a run as verified. If Windows accepts **Back up now** but no
   run appears, the app says so instead of claiming success.
+- **Paused means paused.** Task Scheduler will not start a disabled task on
+  demand either, so while automatic backups are paused **Back up now** is off
+  and says why, and the review of a schedule change that pauses them says so.
 - **A backup is running only while its process is.** A status that says a run
   is in progress is believed only while the very process that wrote it (its ID
   and exact creation time) is still running, so a run cut short by a sign-out

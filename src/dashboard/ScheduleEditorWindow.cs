@@ -254,7 +254,7 @@ namespace ResticBackuper.Dashboard
             behaviorCard.Margin = new Thickness(0, 12, 0, 0);
             StackPanel behaviorPanel = new StackPanel();
             behaviorPanel.Children.Add(CreateSectionTitle("Automatic run behavior"));
-            enabledCheck = CreateCheck("Automatic backups enabled", "Pause or resume this automatic schedule.");
+            enabledCheck = CreateCheck("Automatic backups enabled", "Pause or resume this automatic schedule. Pausing also turns Back up now off.");
             enabledCheck.Margin = new Thickness(0, 10, 0, 0);
             // The labels of the first, second and fourth options are the words the review and the Settings summary use for them too.
             startWhenAvailableCheck = CreateCheck(
@@ -742,6 +742,10 @@ namespace ResticBackuper.Dashboard
             details.Add(request.StopIfGoingOnBatteries
                 ? ScheduleOptionText.StopIfUnplugged
                 : ScheduleOptionText.FinishIfUnplugged);
+            if (!request.Enabled)
+            {
+                details.Add("Back up now is turned off too until automatic backups are turned back on.");
+            }
             details.Add("This updates the protected Windows scheduled task. Rewindle re-reads it afterwards to confirm the change.");
             return details;
         }

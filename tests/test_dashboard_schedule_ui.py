@@ -69,7 +69,11 @@ class DashboardScheduleUiTests(unittest.TestCase):
     def test_schedule_changes_block_other_mutations(self):
         self.assertRegex(
             self.window,
-            r"private bool BackupBlocksSourceChanges\(\)[\s\S]{0,220}scheduleOperationInProgress",
+            r"private bool ProtectedWorkRunning\(\)[\s\S]{0,220}scheduleOperationInProgress",
+        )
+        self.assertRegex(
+            self.window,
+            r"private bool BackupBlocksSourceChanges\(\)[\s\S]{0,200}return ProtectedWorkRunning\(\)",
         )
         self.assertRegex(
             self.window,

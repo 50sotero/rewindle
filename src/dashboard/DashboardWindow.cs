@@ -2431,7 +2431,10 @@ namespace ResticBackuper.Dashboard
 
         private bool SourceMotionAllowed()
         {
-            return DashboardVisualStyle.MotionAllowed() &&
+            // These animations move the native controls only. The web presentation covers the whole window and draws its own
+            // motion, so there they would run for the length of every backup with nobody able to see them.
+            return options != null && options.UseNativePresentation &&
+                DashboardVisualStyle.MotionAllowed() &&
                 themeResolution != null &&
                 !themeResolution.IsHighContrast;
         }
@@ -3191,7 +3194,7 @@ namespace ResticBackuper.Dashboard
             }
             if (exportDiagnosticsButton != null)
             {
-                bool conflict = BackupBlocksSourceChanges();
+                bool conflict = ProtectedWorkRunning();
                 bool enabled = currentSourceConfiguration != null &&
                     !diagnosticExportInProgress && !conflict;
                 exportDiagnosticsButton.Content = diagnosticExportInProgress
@@ -4193,6 +4196,7 @@ namespace ResticBackuper.Dashboard
             }
             UpdateHeaderSubtitle();
             UpdateScheduleButton();
+            UpdateBackupButton(lastSnapshot);
             PublishWebPresentationState();
         }
 
@@ -4890,6 +4894,12 @@ namespace ResticBackuper.Dashboard
                 label = "Backup unavailable";
                 helpText = "Backups are off because the restore test file is missing. " + EngineProfile.Current.ReinstallAdvice();
             }
+            else if (BackupSchedulePaused())
+            {
+                // A paused task cannot be started on demand either, so the request would only be refused.
+                label = "Backups paused";
+                helpText = "Automatic backups are paused, which turns Back up now off too. Turn them back on in Edit schedule to back up.";
+            }
             else
             {
                 label = "Back up now";
@@ -4908,6 +4918,11 @@ namespace ResticBackuper.Dashboard
             AutomationProperties.SetHelpText(backupNowButton, helpText);
             AutomationProperties.SetItemStatus(backupNowButton, helpText);
             UpdateCancelButton(snapshot);
+        }
+
+        private bool BackupSchedulePaused()
+        {
+            return currentTaskSchedule != null && !currentTaskSchedule.Enabled;
         }
 
         private bool CancellationBlocksMutations(TelemetrySnapshot snapshot)
@@ -6089,9 +6104,18 @@ namespace ResticBackuper.Dashboard
 
         private bool BackupBlocksSourceChanges()
         {
+            // An interrupted move that is still recorded blocks every change until it is dealt with.
+            return ProtectedWorkRunning() || RepositoryRecoveryBlocksMutations();
+        }
+
+        // Something that changes what Rewindle reads is running now. The record of an interrupted move on its own is not: it
+        // stays until the move is repaired, and saving a problem report is what the page asks for when it cannot be.
+        private bool ProtectedWorkRunning()
+        {
             return scheduleOperationInProgress ||
                 repositoryOperationInProgress ||
-                RepositoryRecoveryBlocksMutations() ||
+                repositoryRecoveryInProgress ||
+                RepositoryMoveRunning() ||
                 CancellationBlocksMutations(lastSnapshot) ||
                 anomalyReviewInProgress ||
                 backupStartInProgress ||
@@ -6102,7 +6126,7 @@ namespace ResticBackuper.Dashboard
         // Why a folder change cannot be asked for now, or an empty string when it can. A change that is already waiting for its
         // Windows approval comes first: a second removal of the same folder (a second click that reached the dashboard after the
         // first was confirmed) must not open a second confirmation or a second approval prompt. BackupBlocksSourceChanges leaves
-        // it out on purpose, because diagnostics export and Restore readiness also ask it, and they are not folder changes.
+        // it out on purpose, because Restore readiness also asks it, and it is not a folder change.
         private string SourceChangeBlockedReason()
         {
             if (sourceOperationInProgress)
@@ -6126,6 +6150,7 @@ namespace ResticBackuper.Dashboard
                 BackupRequestPending() ||
                 currentSourceConfiguration == null ||
                 !currentSourceConfiguration.Sources.Any(source => source.IsProtectedCanary) ||
+                BackupSchedulePaused() ||
                 (lastSnapshot != null && lastSnapshot.IsActive))
             {
                 return;
@@ -6159,6 +6184,7 @@ namespace ResticBackuper.Dashboard
                 BackupRequestPending() ||
                 currentSourceConfiguration == null ||
                 !currentSourceConfiguration.Sources.Any(source => source.IsProtectedCanary) ||
+                BackupSchedulePaused() ||
                 (lastSnapshot != null && lastSnapshot.IsActive))
             {
                 UpdateBackupButton(lastSnapshot);

@@ -26,6 +26,17 @@ namespace ResticBackuper.Dashboard
         [STAThread]
         private static int Main(string[] args)
         {
+            // Before anything uses a path: keep file paths as they behaved before AssemblyInfo declared .NET Framework 4.8.
+            // The newer handling expands a DOS 8.3 short name only where the whole folder already exists, and the path guards
+            // compare names of folders that may not exist yet. Paths over 260 characters stay refused, as before.
+            AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", true);
+            AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", true);
+            return Run(args);
+        }
+
+        // Separate from Main so that nothing here is compiled, and no path setting read, before the switches are set.
+        private static int Run(string[] args)
+        {
             AppOptions options;
             try
             {

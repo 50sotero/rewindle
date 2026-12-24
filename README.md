@@ -97,7 +97,8 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
   again.
 - **Back up now**, live progress (throughput, elapsed time, estimate), and
   **Cancel backup**, which asks Restic to stop cooperatively. Existing
-  snapshots are never touched.
+  snapshots are never touched. Pausing automatic backups in **Edit schedule**
+  turns **Back up now** off too, until they are turned back on.
 - Protected folders: **Add folder** checks a folder before it is saved;
   removing one stops future backups of it and keeps its old snapshots.
 - An unusually large set of deletions or changes is held for **Review
