@@ -18,6 +18,7 @@ namespace ResticBackuper.Dashboard
         Selecting,
         Reviewing,
         WaitingForApproval,
+        Checking,
         Copying,
         Verifying,
         Activating,
@@ -34,6 +35,7 @@ namespace ResticBackuper.Dashboard
             RepositoryLocationStage.Selecting,
             RepositoryLocationStage.Reviewing,
             RepositoryLocationStage.WaitingForApproval,
+            RepositoryLocationStage.Checking,
             RepositoryLocationStage.Copying,
             RepositoryLocationStage.Verifying,
             RepositoryLocationStage.Activating,
@@ -189,6 +191,7 @@ namespace ResticBackuper.Dashboard
             AddStage(stages, RepositoryLocationStage.Selecting, "Selecting");
             AddStage(stages, RepositoryLocationStage.Reviewing, "Reviewing");
             AddStage(stages, RepositoryLocationStage.WaitingForApproval, "Waiting for approval");
+            AddStage(stages, RepositoryLocationStage.Checking, "Checking");
             AddStage(stages, RepositoryLocationStage.Copying, "Copying");
             AddStage(stages, RepositoryLocationStage.Verifying, "Verifying");
             AddStage(stages, RepositoryLocationStage.Activating, "Activating");
@@ -346,7 +349,7 @@ namespace ResticBackuper.Dashboard
             item.Text = "○  " + label;
             item.FontSize = 12;
             item.Foreground = palette.TextTertiary;
-            item.Margin = new Thickness(0, stageItems.Count == 0 ? 0 : 10, 0, 0);
+            item.Margin = new Thickness(0, stageItems.Count == 0 ? 0 : 7, 0, 0);
             stageItems[stage] = item;
             AutomationProperties.SetName(item, "Backup location change step " + StageLabel(stage));
             parent.Children.Add(item);
@@ -632,11 +635,11 @@ namespace ResticBackuper.Dashboard
                                 new Action(delegate
                                 {
                                     SetStage(
-                                        reconnecting ? RepositoryLocationStage.Verifying : RepositoryLocationStage.Copying,
+                                        RepositoryLocationStage.Checking,
                                         reconnecting
                                             ? "Approval received. Checking your backup folder."
-                                            : "Approval received. Preparing the verified copy.");
-                                    progressMetrics.Text = reconnecting ? "Checking your backup folder…" : "Preparing the copy…";
+                                            : "Approval received. Checking your backups.");
+                                    progressMetrics.Text = reconnecting ? "Checking your backup folder…" : "Checking your backups…";
                                 }),
                                 DispatcherPriority.Background);
                         },
@@ -735,7 +738,11 @@ namespace ResticBackuper.Dashboard
             RepositoryLocationStage stage = RepositoryLocationStage.Copying;
             string message = string.IsNullOrWhiteSpace(progress.Message) ? null : progress.Message;
             string headlineText = null;
-            if (string.Equals(progress.Stage, "verifying", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(progress.Stage, "preflight", StringComparison.OrdinalIgnoreCase))
+            {
+                stage = RepositoryLocationStage.Checking;
+            }
+            else if (string.Equals(progress.Stage, "verifying", StringComparison.OrdinalIgnoreCase))
             {
                 stage = RepositoryLocationStage.Verifying;
             }
@@ -752,7 +759,8 @@ namespace ResticBackuper.Dashboard
                     ? lastProgressStage
                     : RepositoryLocationStage.Verifying;
                 headlineText = "Verifying the new location";
-                message = "The protected copy finished. Rewindle is now confirming the result independently.";
+                message = (reconnecting ? "The change" : "The protected copy") +
+                    " finished. Rewindle is now confirming the result independently.";
             }
             else if (string.Equals(progress.Stage, "failed", StringComparison.OrdinalIgnoreCase))
             {
@@ -771,7 +779,8 @@ namespace ResticBackuper.Dashboard
             }
 
             List<string> metrics = new List<string>();
-            if (progress.BytesCopied.HasValue)
+            // Nothing is counted while the manager only checks or reads; "0 of 0" says nothing.
+            if (progress.BytesCopied.HasValue && progress.BytesTotal != 0)
             {
                 string bytes = FormatBytes(progress.BytesCopied.Value);
                 if (progress.BytesTotal.HasValue)
@@ -780,7 +789,7 @@ namespace ResticBackuper.Dashboard
                 }
                 metrics.Add(bytes);
             }
-            if (progress.FilesCopied.HasValue)
+            if (progress.FilesCopied.HasValue && progress.FilesTotal != 0)
             {
                 string files = progress.FilesCopied.Value.ToString("N0", CultureInfo.CurrentCulture) + " files";
                 if (progress.FilesTotal.HasValue)
@@ -859,7 +868,11 @@ namespace ResticBackuper.Dashboard
                 ? (Brush)palette.Danger
                 : complete ? palette.Success : palette.AccentInk;
             stageBadge.Text = StageLabel(stage).ToUpperInvariant();
-            headline.Text = string.IsNullOrWhiteSpace(headlineText) ? StageHeadline(stage) : headlineText;
+            headline.Text = !string.IsNullOrWhiteSpace(headlineText)
+                ? headlineText
+                : reconnecting && stage == RepositoryLocationStage.Checking ? "Checking your backup folder" : StageHeadline(stage);
+            // A new drive letter copies nothing, so it has no Copying step.
+            stageItems[RepositoryLocationStage.Copying].Visibility = reconnecting ? Visibility.Collapsed : Visibility.Visible;
             detail.Foreground = failed
                 ? (Brush)palette.Danger
                 : complete ? palette.Success : palette.TextSecondary;
@@ -896,6 +909,7 @@ namespace ResticBackuper.Dashboard
             {
                 case RepositoryLocationStage.Reviewing: return "Review the new location";
                 case RepositoryLocationStage.WaitingForApproval: return "Waiting for Windows approval";
+                case RepositoryLocationStage.Checking: return "Checking your backups";
                 case RepositoryLocationStage.Copying: return "Copying your backups";
                 case RepositoryLocationStage.Verifying: return "Verifying the copy";
                 case RepositoryLocationStage.Activating: return "Switching to the new location";
@@ -1000,13 +1014,17 @@ namespace ResticBackuper.Dashboard
                             : "Add or remove a folder first, ") +
                         "then change the backup location.");
                 }
-                if (IsSameFolderUnderAnotherLetter(current, destination))
+                if (IsSameFolderUnderAnotherLetter(configuration, destination))
                 {
                     return new StorageEstimate
                     {
                         Reconnect = true,
                         DisplayText = "Same folder, new drive letter. Nothing is copied."
                     };
+                }
+                if (IsRewindle() && IsBackupDriveAway(configuration))
+                {
+                    return Refused(DriveAwayRefusal(configuration, destination));
                 }
                 try
                 {
@@ -1057,17 +1075,52 @@ namespace ResticBackuper.Dashboard
                 return new StorageEstimate { Refusal = reason };
             }
 
-            // The current backup folder, seen at the same path on another letter while it is not at its own: most likely
-            // Windows gave the backup drive a new letter. The manager confirms it by the drive's serial number.
-            private static bool IsSameFolderUnderAnotherLetter(string current, string destination)
+            // The current backup folder, on the same drive (known by its serial number) under another letter: Windows gave the
+            // backup drive a new letter. The manager asks the same before it takes the folder without copying.
+            private static bool IsSameFolderUnderAnotherLetter(SourceConfiguration configuration, string destination)
             {
-                return string.Equals(EngineProfile.Current.Id, EngineProfile.RewindleId, StringComparison.Ordinal) &&
+                string current = configuration.RepositoryPath;
+                return IsRewindle() &&
                     current.Length > 2 && destination.Length > 2 &&
                     !string.Equals(current.Substring(0, 2), destination.Substring(0, 2), StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(current.Substring(2), destination.Substring(2), StringComparison.OrdinalIgnoreCase) &&
                     !IsInMyDrive(current) && !IsInMyDrive(destination) &&
-                    !File.Exists(Path.Combine(current, "config")) &&
+                    IsBackupDriveAway(configuration) && IsOnBackupDrive(configuration, destination) &&
                     File.Exists(Path.Combine(destination, "config"));
+            }
+
+            private static bool IsRewindle()
+            {
+                return string.Equals(EngineProfile.Current.Id, EngineProfile.RewindleId, StringComparison.Ordinal);
+            }
+
+            private static bool IsOnBackupDrive(SourceConfiguration configuration, string path)
+            {
+                return string.Equals(SourceConfiguration.ReadVolumeSerial(path), configuration.RepositoryVolumeSerial,
+                    StringComparison.OrdinalIgnoreCase);
+            }
+
+            // The drive the backups are on is not at its letter. Every move reads them, so only a new letter can be followed.
+            private static bool IsBackupDriveAway(SourceConfiguration configuration)
+            {
+                return string.Equals(configuration.RepositoryStorageMode, "local_ntfs", StringComparison.Ordinal) &&
+                    configuration.RepositoryVolumeSerial.Length > 0 &&
+                    !IsOnBackupDrive(configuration, configuration.RepositoryPath);
+            }
+
+            private static string DriveAwayRefusal(SourceConfiguration configuration, string destination)
+            {
+                string drive = "The drive that holds your backups (" + configuration.RepositoryPath.Substring(0, 2) +
+                    ") isn\u2019t connected";
+                const string Remove = "remove Rewindle from Windows Settings (Apps, Installed apps), then run Setup";
+                if (!IsOnBackupDrive(configuration, destination) && File.Exists(Path.Combine(destination, "config")))
+                {
+                    return drive + ", and this folder is on another drive. If it is a copy of your backup folder, Change location " +
+                        "can\u2019t switch to it: " + Remove + ", which can carry on with the backups in this folder. " +
+                        "Otherwise, connect the drive and try again.";
+                }
+                return drive + ". Connect it and try again. If Windows gave it a new letter, choose your backup folder on it. " +
+                    "If the drive is lost or broken, " + Remove + " to start new backups on another drive.";
             }
 
             private static string FindRefusal(SourceConfiguration configuration, string destination)

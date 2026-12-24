@@ -3073,17 +3073,17 @@ namespace RewindleRegression {
     function Set-RelocationStage([string]$Stage, [string]$Message) { [void]$setStage.Invoke($relocation, [object[]]@([Enum]::Parse($relocationStageType, $Stage), $Message)) }
     function Get-RelocationField([string]$Name) { return $relocationType.GetField($Name, $flags).GetValue($relocation) }
     function Get-BrushColor($Brush) { return ([System.Windows.Media.SolidColorBrush]$Brush).Color.ToString() }
-    function Get-RelocationSteps() { $items = Get-RelocationField 'stageItems'; return @('Selecting', 'Reviewing', 'WaitingForApproval', 'Copying', 'Verifying', 'Activating', 'Complete' | ForEach-Object { $items[[Enum]::Parse($relocationStageType, $_)] }) }
+    function Get-RelocationSteps() { $items = Get-RelocationField 'stageItems'; return @('Selecting', 'Reviewing', 'WaitingForApproval', 'Checking', 'Copying', 'Verifying', 'Activating', 'Complete' | ForEach-Object { $items[[Enum]::Parse($relocationStageType, $_)] }) }
     $check = [string][char]0x2713; $dot = [string][char]0x25CF; $ring = [string][char]0x25CB; $cross = [string][char]0x2715
-    Assert-True ((Get-RelocationField 'stageItems').Count -eq 7) 'the backup-location window lists a step for a failure that has not happened'
+    Assert-True ((Get-RelocationField 'stageItems').Count -eq 8) 'the backup-location window lists a step for a failure that has not happened'
     Set-RelocationStage 'Copying' 'Approval received.'
     $steps = Get-RelocationSteps
-    Assert-True ($steps[0].Text.StartsWith($check) -and $steps[2].Text.StartsWith($check) -and $steps[3].Text.StartsWith($dot) -and $steps[4].Text.StartsWith($ring)) 'the steps were not drawn as done, current and ahead'
-    Assert-True ((Get-BrushColor $steps[0].Foreground) -eq (Get-BrushColor $dialogPalette.Success) -and (Get-BrushColor $steps[4].Foreground) -eq (Get-BrushColor $dialogPalette.TextTertiary)) 'done and pending steps were not told apart by color'
+    Assert-True ($steps[0].Text.StartsWith($check) -and $steps[3].Text.StartsWith($check) -and $steps[4].Text.StartsWith($dot) -and $steps[5].Text.StartsWith($ring)) 'the steps were not drawn as done, current and ahead'
+    Assert-True ((Get-BrushColor $steps[0].Foreground) -eq (Get-BrushColor $dialogPalette.Success) -and (Get-BrushColor $steps[5].Foreground) -eq (Get-BrushColor $dialogPalette.TextTertiary)) 'done and pending steps were not told apart by color'
     Assert-True ((Get-RelocationField 'headline').Text -eq 'Copying your backups') 'the headline did not change with the step'
     Set-RelocationStage 'Failed' 'The protected repository relocation failed.'
     $steps = Get-RelocationSteps
-    Assert-True ($steps[3].Text.StartsWith($cross) -and (Get-BrushColor $steps[3].Foreground) -eq (Get-BrushColor $dialogPalette.Danger)) 'a failure was not a red cross on the step it stopped at'
+    Assert-True ($steps[4].Text.StartsWith($cross) -and (Get-BrushColor $steps[4].Foreground) -eq (Get-BrushColor $dialogPalette.Danger)) 'a failure was not a red cross on the step it stopped at'
     Assert-True ((Get-RelocationField 'stageBadge').Text -eq 'FAILED' -and (Get-BrushColor (Get-RelocationField 'stageBadge').Foreground) -eq (Get-BrushColor $dialogPalette.Danger) -and (Get-BrushColor (Get-RelocationField 'detail').Foreground) -eq (Get-BrushColor $dialogPalette.Danger)) 'a failure was not red in the badge and the message'
     Set-RelocationStage 'Complete' 'The new repository is active.'
     Assert-True (@(Get-RelocationSteps | Where-Object { -not $_.Text.StartsWith($check) }).Count -eq 0 -and (Get-BrushColor (Get-RelocationField 'stageBadge').Foreground) -eq (Get-BrushColor $dialogPalette.Success)) 'a finished relocation did not check every step in green'
