@@ -181,10 +181,13 @@ addresses, long tokens and cloud-proof hashes. A path ends only at a double
 quote, the end of the line or ": " (or, inside single quotes, at the quote that
 closes it), so an apostrophe or a semicolon in a folder name does not cut it
 short. A user or computer name is replaced where it stands on its own, not
-inside another word, and the documents' own field names are left alone. A
-final check of the values refuses the export if anything remains, and leaves
-the crash log out if it cannot be made safe. `manifest.json` names the engine
-and lists every skipped document with its reason.
+inside a longer word of Latin letters and digits (Chinese, Japanese or Korean
+text set against a name does not keep it), and the documents' own field names
+are left alone. Command lines are removed whole, and their arguments are not
+looked for elsewhere. A final check of the values refuses the export if
+anything remains, and leaves the crash log out if it cannot be made safe.
+`manifest.json` names the engine and lists every skipped document with its
+reason.
 
 ## Build
 

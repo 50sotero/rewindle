@@ -70,9 +70,10 @@ namespace ResticBackuper.Dashboard
                 // Every document that could not go in, and why (a fixed code, never an exception's words). A file that is locked or
                 // damaged used to be left out without a word, which made a bundle with a gap look like a complete one.
                 List<object> skipped = new List<object>();
-                documents["configuration.json"] = redactor.Sanitize(
-                    rawConfiguration,
-                    "configuration");
+                // Each is read and observed first, and made safe only once all of them have been: a value that one document names
+                // as an identity (the canary's hash, in the Drive check's proof) can stand under another name in an earlier one
+                // (status.json), where it has to be replaced too or the self-check below refuses the whole bundle.
+                documents["configuration.json"] = rawConfiguration;
                 AddProtectedDocument(
                     documents,
                     redactor,
@@ -132,26 +133,23 @@ namespace ResticBackuper.Dashboard
                     "runtime-manifest.json",
                     Path.Combine(configuration.InstallRoot, "runtime-manifest.json"));
 
-                documents["schedule.json"] = redactor.Sanitize(
-                    BuildSchedule(schedule),
-                    "schedule");
-                documents["dashboard-state.json"] = redactor.Sanitize(
-                    BuildDashboardState(snapshot),
-                    "dashboard_state");
+                documents["schedule.json"] = BuildSchedule(schedule);
+                documents["dashboard-state.json"] = BuildDashboardState(snapshot);
                 string logSkipReason;
                 object logEvents = BuildLatestLogEvents(configuration, snapshot, out logSkipReason);
                 if (logEvents != null)
                 {
                     redactor.Observe(logEvents);
-                    documents["latest-run-log-events.json"] = redactor.Sanitize(
-                        logEvents,
-                        "log_events");
+                    documents["latest-run-log-events.json"] = logEvents;
                 }
                 else
                 {
                     skipped.Add(SkippedDocument("latest-run-log-events.json", logSkipReason));
                 }
+                // The self-test observes what it holds and comes back already safe, so it is built before the others are made safe.
                 object selfTest = BuildTelemetrySelfTest(configuration, redactor);
+                foreach (string name in documents.Keys.ToArray())
+                    documents[name] = redactor.Sanitize(documents[name], name);
                 if (selfTest != null)
                 {
                     documents["telemetry-self-test.json"] = selfTest;
@@ -337,7 +335,7 @@ namespace ResticBackuper.Dashboard
             if (document != null)
             {
                 redactor.Observe(document);
-                documents[name] = redactor.Sanitize(document, name);
+                documents[name] = document;
             }
             else
             {
@@ -938,7 +936,7 @@ namespace ResticBackuper.Dashboard
         }
 
         // Where `value` next stands in `text`, from `start`, outside the tokens written here; -1 when it does not. A name
-        // has to have no letter or digit next to it. The redaction and its self-check both look with this, so they agree.
+        // has to stand on its own, not inside a longer word. The redaction and its self-check both look with this, so they agree.
         private int Find(string text, string value, int start)
         {
             bool name = names.Contains(value);
@@ -948,12 +946,20 @@ namespace ResticBackuper.Dashboard
                 if (at < 0) return -1;
                 int end = at + value.Length;
                 bool partOfWord = name &&
-                    ((at > 0 && char.IsLetterOrDigit(text, at - 1)) ||
-                    (end < text.Length && char.IsLetterOrDigit(text, end)));
+                    ((at > 0 && InOneWord(text[at - 1], text[at])) ||
+                    (end < text.Length && InOneWord(text[end - 1], text[end])));
                 if (!partOfWord && !InsideToken(text, at, end)) return at;
                 start = at + 1;
             }
             return -1;
+        }
+
+        // Whether two neighbouring characters belong to one word: both are Latin letters or digits. Chinese, Japanese and Korean
+        // text sets other words straight against a name ("alice님의", "用户alice"), which must not keep it in the report.
+        private static bool InOneWord(char first, char second)
+        {
+            return first < '\u0250' && second < '\u0250' &&
+                char.IsLetterOrDigit(first) && char.IsLetterOrDigit(second);
         }
 
         private bool InsideToken(string text, int start, int end)
@@ -1051,13 +1057,19 @@ namespace ResticBackuper.Dashboard
             }
             string text = value as string;
             if (string.IsNullOrWhiteSpace(text)) return;
-            if (SensitiveKey(key)) secretValues.Add(text);
+            bool rooted = LooksLikeRootedPath(text);
+            // A recorded command line is hidden whole where it stands (SanitizeValue) and its arguments are not secrets: "5m",
+            // "2", "backup" and every protected folder are among them. A path is not a plain-text secret either. Secrets are
+            // swapped out before AnyPath runs, so a path would lose its start and keep the names under it. AddPath, below,
+            // covers the paths of both.
+            if (SensitiveKey(key) && !CommandKey(key) && !(rooted && StartsLikeAbsolutePath(text)))
+                secretValues.Add(text);
             if (IdentityKey(key))
             {
                 if (NameKey(key)) AddName(text, "<identity>");
                 else AddReplacement(text, "<identity>");
             }
-            if (LooksLikeRootedPath(text)) AddPath(
+            if (rooted) AddPath(
                 text,
                 "<configured-path:" + (replacements.Count + 1).ToString(
                     CultureInfo.InvariantCulture) + ">");
@@ -1204,11 +1216,17 @@ namespace ResticBackuper.Dashboard
             string value = (key ?? string.Empty).ToLowerInvariant();
             if (value == "secrets_included" || value == "command_lines_included")
                 return false;
-            return value == "command" || value == "arguments" ||
+            return CommandKey(value) ||
                 value.Contains("password") || value.Contains("secret") ||
                 value.Contains("credential") || value.Contains("dpapi") ||
                 value.Contains("recovery_key") || value.Contains("reviewer_sid") ||
                 value == "sid" || value.EndsWith("_sid", StringComparison.Ordinal);
+        }
+
+        private static bool CommandKey(string key)
+        {
+            string value = (key ?? string.Empty).ToLowerInvariant();
+            return value == "command" || value == "arguments";
         }
 
         // The identity keys whose values are what a person or a computer is called.
