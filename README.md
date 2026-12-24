@@ -121,6 +121,9 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
   drive, or a folder Rewindle always leaves out, is refused); removing one stops
   future backups of it and keeps its old snapshots. If a folder's drive is
   replaced or reformatted, **This is the new drive** lets backups use it again.
+  If Windows later moves your Documents, Desktop, Pictures, Music or Videos
+  folder somewhere that isn't backed up (another drive, or OneDrive) while the
+  old one still is, Protection says so.
 - **Leave something out…** under a protected folder stops backing up one folder
   or file inside it, such as virtual machine disks or raw recordings. What is
   left out is listed under its folder, where **Include again** brings it back.
