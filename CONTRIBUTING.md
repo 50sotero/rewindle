@@ -134,16 +134,20 @@ Notes:
   in your temporary folder and do not change an installed copy.
 - `-SkipInstalledChecks` keeps the dashboard regressions from reading an
   installed backup plan.
-- CI (`.github/workflows/ci.yml`) compiles the Python sources, parses every
-  `.ps1` file with the PowerShell parser, and runs the Python tests,
-  `Test-ManageSources.ps1`, the release build, `Test-SetupHost.ps1`, the
-  dashboard regressions, the restore and clean-up manager suites
+- CI (`.github/workflows/ci.yml`) runs three jobs side by side. One compiles
+  the Python sources, parses every `.ps1` file with the PowerShell parser and
+  runs the Python tests. One runs `Test-ManageSources.ps1` and
+  `Test-InstallPlan.ps1`. The third builds the release and runs what needs it:
+  `Test-SetupHost.ps1`, the dashboard regressions, `Test-BackupAlerts.ps1`,
+  `Test-TaskSchedule.ps1`, the restore and clean-up manager suites
   (`Test-ManageRestore.ps1`, `Test-ManageRetention.ps1`, as a standard user),
-  `Test-ReleaseArtifact.ps1` and `Test-InstallPlan.ps1`. Its last steps run the
-  pinned-Restic tests against the release just built, elevated, so the
+  `Test-ReleaseArtifact.ps1` and `Test-InstallerContract.ps1`. Its last steps
+  run the pinned-Restic tests against the release just built, elevated, so the
   `--use-fs-snapshot` case runs too, and then the Setup wizard's page and state
   checks; `REWINDLE_REQUIRE_PINNED_RESTIC=1` and `REWINDLE_REQUIRE_WEB_BUNDLE=1`
-  make them fail instead of skipping.
+  make them fail instead of skipping. A fourth job, `windows-safety-tests`,
+  passes only when all three did; it is the check a pull request to `main`
+  needs, so keep that name.
 - `tests\Test-InstallerContract.ps1` really installs and uninstalls Rewindle. It
   refuses to run anywhere but a GitHub-hosted runner (it checks
   `GITHUB_ACTIONS` and `RUNNER_ENVIRONMENT` and needs `-AllowSystemInstall`),
