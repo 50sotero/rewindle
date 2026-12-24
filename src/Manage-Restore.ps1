@@ -357,8 +357,9 @@ function Get-ConfiguredStorageBinding {
         if ([string]::IsNullOrWhiteSpace($repositoryParent)) {
             throw 'The local_ntfs repository must not be a drive root.'
         }
+        # Combine, not Join-Path: Join-Path fails on a drive letter that is not there.
         $expectedRecovery = Get-CanonicalLocalPath -Value (
-            Join-Path $repositoryParent 'RecoveryTools')
+            [IO.Path]::Combine($repositoryParent, 'RecoveryTools'))
         if (-not (Test-PathEqual -Left $RecoveryTools -Right $expectedRecovery)) {
             throw 'The local_ntfs recovery-tools directory is not the repository sibling required by v1.'
         }
@@ -916,6 +917,11 @@ function Get-ValidatedConfiguration {
     }
     $storage = Get-ConfiguredStorageBinding -Configuration $config `
         -Repository $repository -RecoveryTools $recoveryTools
+    # The drive is unplugged, or Google Drive is not running. Said first, in the words of restore.py that the dashboard puts
+    # plainly; the path checks below would name a folder or file as missing instead.
+    if (-not [IO.File]::Exists([IO.Path]::Combine($repository, 'config'))) {
+        throw "The backup location could not be opened: $repository"
+    }
     foreach ($directory in @($installRoot, $stateRoot, $repository, $recoveryTools)) {
         Assert-NormalDirectoryChain -Directory $directory
     }
