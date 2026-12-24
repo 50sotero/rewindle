@@ -1315,10 +1315,10 @@ namespace ResticBackuper.Dashboard
                 && cloudObjectsWithIds == files
                 && GetBool(document, "repository_identity_verified", false)
                 && GetBool(document, "exact_file_inventory_verified", false)
-                && GetBool(
-                    document,
-                    "path_case_size_md5_sha256_verified",
-                    false)
+                // A check run before it went by Restic's content names, and the earlier personal edition's check, record
+                // the flag under the older name.
+                && (GetBool(document, "path_case_size_sha256_verified", false)
+                    || GetBool(document, "path_case_size_md5_sha256_verified", false))
                 && !string.IsNullOrEmpty(inventoryFingerprint)
                 && !string.IsNullOrEmpty(cloudInventoryHash)
                 && !string.IsNullOrEmpty(backupConfigHash);

@@ -81,13 +81,22 @@ following:
 2. Local and API-backed `restic cat config` return the same complete repository
    ID.
 3. Every local repository file has one case-sensitive API object match with the
-   same byte length, MD5, SHA-256, and a provider object ID. Missing, extra,
-   duplicate, hashless, unstable, or mismatched objects fail the run.
+   same byte length and a provider object ID. Restic names every file except
+   `config` after the SHA-256 of its bytes (under `data/`, `index/`, `keys/`,
+   `locks/` and `snapshots/`), so for those files the object's SHA-256 must
+   equal the file name and nothing is read from them: Google Drive holds exactly
+   the bytes Restic wrote. `config`, and any file not named that way, is read,
+   and its MD5 and SHA-256 must equal the object's. Missing, extra, duplicate,
+   hashless, unstable, or mismatched objects fail the run (a difference an upload
+   still in progress explains is waited for first, see below).
 4. The direct-cloud Restic snapshot listing is a top-level JSON array whose
    every item has a unique complete identity and valid RFC3339Nano timestamp.
    Timestamps are ordered at full nanosecond precision after numeric offsets are
-   normalized to UTC; the protected last-success snapshot must be among the
-   newest timestamps.
+   normalized to UTC. The protected last-success snapshot must be among them.
+   It need not be the newest: a backup Restic could only finish in part, or one
+   that failed its own checks, leaves a newer snapshot behind, which the file
+   comparison of requirement 3 covers too. The proof records
+   `direct_cloud_latest_snapshot_verified: false` then.
 5. Restic restores the protected canary from the complete snapshot ID through
    the `rclone:` backend with `--no-lock`, `--no-cache`, and `--verify`. It
    selects the canary's own folder (`<snapshot ID>:<folder>`), so only the
@@ -113,7 +122,9 @@ The dashboard reads only the atomically replaced current proof:
 C:\ProgramData\ResticBackuperCloudVerification\evidence\latest-verification.json
 ```
 
-It accepts only schema 2, post-activation, direct-cloud evidence. A new backup
+It accepts only schema 2, post-activation, direct-cloud evidence, with
+`path_case_size_sha256_verified` (or, from a check run before the content names
+were used, `path_case_size_md5_sha256_verified`). A new backup
 attempt, plan or generation change, repository move, repository-ID change, or
 new snapshot makes the old proof stale. Legacy local-mirror status cannot
 produce a green off-site state.
@@ -138,12 +149,19 @@ limits, for what it needs:
    night if it is held.
 4. The run lock, which a running backup holds, up to 6 hours. Only a lock
    violation counts as held; any other error opening the lock stops the check.
+5. Google Drive for desktop finishing its upload. When the only differences are
+   files Google Drive doesn't have yet, holds a shorter copy of, or still has
+   although this PC no longer does, the check releases the run lock, waits 10
+   minutes, takes the lock again, rechecks the settings and the latest backup
+   and compares again. It goes on while what is left shrinks, gives up after two
+   comparisons in a row without progress, and stops waiting an hour before its
+   own time ends. A backup made during a wait is what the check then verifies.
 
 Each Restic, rclone and Python step then has a deadline sized from the
 repository, measured from its folder listing alone: a fixed allowance plus one
-second per file for the Google Drive listing, 2 MiB/s for the inventory helper
-(which reads every repository file through Google Drive for desktop, which
-downloads it) and 32 MiB/s for the direct-cloud restore. If the listing fails,
+second per file for the Google Drive listing and for the inventory helper (which
+reads only the files not named after their SHA-256) and 32 MiB/s for the
+direct-cloud restore. If the listing fails,
 the deadlines are not sized and each step may use the rest of the check's
 time. No Restic, rclone or Python step runs past 11 hours after the check
 started, before Task Scheduler's own 12-hour limit; one stopped there is
@@ -184,8 +202,8 @@ permission check (the first thing it does), it replaces
 The steps are `checking_setup`, `waiting_for_google_drive`,
 `waiting_for_network`, `waiting_for_backup`, `checking_latest_backup`,
 `checking_rclone`, `opening_local_backup`, `connecting_to_google_drive`,
-`listing_google_drive`, `comparing_files`, `listing_cloud_backups`,
-`test_restore` and `saving_result`. A check that passes deletes the record
+`listing_google_drive`, `comparing_files`, `waiting_for_upload`,
+`listing_cloud_backups`, `test_restore` and `saving_result`. A check that passes deletes the record
 after it writes the new proof. Should that deletion fail, the record is older
 than the proof, so a reader should trust it only when its `failed_utc` is later
 than the proof's `verified_utc`. The task itself still ends with an error, as
