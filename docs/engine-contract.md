@@ -421,12 +421,14 @@ over the sorted IDs) and its count equal the request, the gates above still pass
 given when the list asks for it (`preview_mismatch`, `earlier_changes_not_confirmed`, `busy` for a held run lock). A fresh dry
 run must give the identical list; otherwise a new list is written and nothing is removed (exit 3). Locks a cut-off run left
 behind are then removed (section 12); when the first `forget` still exits 11, nothing was removed and the step is refused as
-`repository_locked`. A `check` that exits 11 after the space was freed ends as `check_failed` with `check_unfinished`. Then `forget <IDs>` in
+`repository_locked`. Then `forget <IDs>` in
 batches of 50 with no keep rules, a fresh list that must show none of the removed and every kept backup, `prune --max-unused 5%`
 (`unlimited` when free space is below the plan's minimum), `check`, and a history entry. These are the only commands that take
 Restic's exclusive lock, and only this approved step runs them. If the list cannot be read back after a removal, the result
 is `partial` with `removal_unverified` and nothing more runs. A batch that fails, or that cannot be started or logged (a
-full disk), stops the removal; the fresh list then says what earlier batches removed, and that is recorded.
+full disk), stops the removal; the fresh list then says what earlier batches removed, and that is recorded. A `check` that
+exits 11 after the space was freed ends as `check_failed` with `check_unfinished`; after a `partial` removal the state stays
+`partial`, without that mark.
 
 **Time limits.** Each `retention.py` step runs while the manager holds the run lock, so each has a hard limit: 8 minutes for
 `configure`, `preview` and `apply-record`, 2 hours for `apply-forget`, 24 hours for `apply-prune` and `apply-check`. A step
