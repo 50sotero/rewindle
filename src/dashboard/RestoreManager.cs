@@ -1684,6 +1684,10 @@ namespace ResticBackuper.Dashboard
                 return "Choose a folder on the drive, not the top of the drive itself. A new folder named Rewindle restore works well.";
             }
             // What stops a restore before it chooses a backup.
+            if (text.Contains("the record of the backup you chose cannot be read"))
+            {
+                return "The record of the backup you chose cannot be read, so it may be damaged. Choose another backup.";
+            }
             if (text.Contains("did not match a snapshot") || text.Contains("is not part of this backup plan"))
             {
                 return "That backup is no longer there, so nothing was restored. Close Restore, open it again and choose a backup from the list.";

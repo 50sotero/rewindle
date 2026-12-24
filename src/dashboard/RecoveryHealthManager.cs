@@ -1169,9 +1169,17 @@ namespace ResticBackuper.Dashboard
                     CheckPassed(health, "rotation_rollback_key") &&
                     CheckPassed(health, "pending_transaction"))
                     return KeyRotationResult.Success(health);
+                // Exit code 10, "can't reach your backups": with a key change waiting and the drive under a new letter, say so.
+                string oldLetter = exitCode == 10 &&
+                    File.Exists(Path.Combine(configuration.StateDirectory, "credential-rotation.journal.json"))
+                        ? configuration.ReletteredBackupDrive()
+                        : string.Empty;
                 return KeyRotationResult.Failure(
                     exitCode == 0
                         ? "Key rotation finished, but independent current and rollback authentication did not pass."
+                        : oldLetter.Length > 0
+                        ? "Your backup drive has a new letter. In Windows Disk Management, give it the letter " + oldLetter +
+                            " again, then choose Resume key rotation."
                         : exitCode == 3
                             ? "The new key never reached your backups, so Rewindle kept your current keys."
                             : HelperStop.Sentence(exitCode,

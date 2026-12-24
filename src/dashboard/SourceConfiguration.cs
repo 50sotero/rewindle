@@ -5,6 +5,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -162,6 +163,9 @@ namespace ResticBackuper.Dashboard
         // that cannot be used, still loads, so the plan is never refused over a figure the card can do without. "google_drivefs_stream"
         // when the backups are kept in Google Drive for desktop, otherwise "local_ntfs".
         public string RepositoryStorageMode { get; private set; }
+        // repository_volume_serial, the drive the backups are on; empty when the configuration has no usable one. Only used to
+        // recognise that drive under another letter (ReletteredBackupDrive).
+        public string RepositoryVolumeSerial { get; private set; }
         // True when the configuration says in so many words that the backups are kept on a local drive ("local_ntfs"), as a
         // move off Google Drive records it. A configuration that does not say reads as local too, but is not counted here.
         public bool RepositoryDeclaredLocal { get; private set; }
@@ -406,6 +410,7 @@ namespace ResticBackuper.Dashboard
                 UseVss = useVss,
                 Sources = sources,
                 RepositoryStorageMode = storageMode,
+                RepositoryVolumeSerial = ReadRepositoryVolumeSerial(document),
                 RepositoryDeclaredLocal = DeclaresLocalStorage(document),
                 MinimumFreeBytes = minimumFreeBytes,
                 RepositoryAccess = ReadRepositoryAccess(document),
@@ -598,6 +603,40 @@ namespace ResticBackuper.Dashboard
             catch (OverflowException)
             {
                 minimumFreeBytes = -1;
+            }
+        }
+
+        private static string ReadRepositoryVolumeSerial(IDictionary<string, object> document)
+        {
+            object value;
+            string serial = document.TryGetValue("repository_volume_serial", out value) ? value as string : null;
+            return IsEightHex(serial) ? serial : string.Empty;
+        }
+
+        // The letter the backup drive had ("D:") when Windows now shows that drive, known by its serial number, under another
+        // one; otherwise empty. A folder or key change that stopped part-way recorded its paths under the old letter, so only
+        // there can it be finished. Reads drive roots only, which can wait on a drive: call it off the window's thread.
+        internal string ReletteredBackupDrive()
+        {
+            try
+            {
+                if (RepositoryStorageMode != "local_ntfs" || RepositoryVolumeSerial.Length == 0 ||
+                    string.Equals(ReadVolumeSerial(RepositoryPath), RepositoryVolumeSerial, StringComparison.OrdinalIgnoreCase))
+                {
+                    return string.Empty;
+                }
+                bool elsewhere = DriveInfo.GetDrives().Any(drive =>
+                    (drive.DriveType == DriveType.Fixed || drive.DriveType == DriveType.Removable) &&
+                    string.Equals(ReadVolumeSerial(drive.Name), RepositoryVolumeSerial, StringComparison.OrdinalIgnoreCase));
+                return elsewhere ? RepositoryPath.Substring(0, 2) : string.Empty;
+            }
+            catch (IOException)
+            {
+                return string.Empty;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return string.Empty;
             }
         }
 

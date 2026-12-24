@@ -981,6 +981,17 @@ namespace ResticBackuper.Dashboard
             {
                 string current = configuration.RepositoryPath;
                 string pending = Path.Combine(configuration.StateDirectory, "source-update.journal.json");
+                if (File.Exists(pending) ||
+                    File.Exists(Path.Combine(configuration.StateDirectory, "credential-rotation.journal.json")))
+                {
+                    string oldLetter = configuration.ReletteredBackupDrive();
+                    if (oldLetter.Length > 0)
+                    {
+                        return Refused("A change did not finish, and your backup drive now has a new letter. In Windows " +
+                            "Disk Management, give it the letter " + oldLetter +
+                            " again, finish the change, then change the backup location.");
+                    }
+                }
                 if (File.Exists(pending))
                 {
                     return Refused("A change to the folders you back up did not finish. " +

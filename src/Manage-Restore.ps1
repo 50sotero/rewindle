@@ -944,7 +944,8 @@ function Get-ValidatedConfiguration {
     if ($repositoryAccess -ceq 'password') {
         Assert-RecoveryKeyAcl -Path (Get-CanonicalLocalPath -Value ([string]$config.recovery_key_file))
     }
-    [void](Assert-NormalFile -File $lastSuccessPath)
+    # last-success.json is not asked for here: a PC that carries on with existing backups has none until its own first
+    # backup is verified, and listing and restoring do without it. Only the recovery drill reads it.
     return [pscustomobject]@{
         Json = $config
         Repository = $repository
@@ -1393,6 +1394,7 @@ function Assert-RestoreReport {
 
 function Get-RecoveryDrillEvidence {
     param([pscustomobject]$Configuration)
+    if (-not (Test-Path -LiteralPath $lastSuccessPath)) { throw 'Run a backup first, then try the restore drill.' }
     $evidence = (Read-BoundedJsonObject -File $lastSuccessPath -MaximumBytes 1MB -Description 'Protected latest-success evidence').Json
     if ($evidence.schema_version -ne 1 -or [string]$evidence.state -notin @('success','success_unchanged') -or
         [string]$evidence.plan_id -cne $ExpectedPlanId -or
@@ -1642,6 +1644,11 @@ function Invoke-RestoreOperation {
             throw $backupsNowAskForAPasswordMessage
         }
         $payload = $null
+        # A listing that fails says why in restore.py's words (a damaged record, a locked backup), when it gave any.
+        if ($requestAction -cin @('list_snapshots', 'list_tree') -and $backend.ExitCode -ne 0) {
+            $reason = Get-BackendFailureReason -Backend $backend
+            if ($reason) { throw $reason }
+        }
         if ($requestAction -eq 'list_snapshots') {
             if ($backend.ExitCode -ne 0) { throw "Snapshot history query failed with exit code $($backend.ExitCode)." }
             $payload = ConvertFrom-BackendObject -Text $backend.Stdout -Description 'Snapshot history query'

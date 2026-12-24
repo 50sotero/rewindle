@@ -3228,6 +3228,26 @@ function Test-BackupDriveRelettered {
         -not (Test-DestinationPresent -Destination $canonicalCurrent -StorageMode $localNtfsMode -VolumeSerial ([string]$serial.Value))
 }
 
+function Get-ReletteredBackupDrive {
+    # The letter the backup drive had ('D:') when Windows now shows that drive, known by its serial number, under another
+    # one; otherwise ''. An unfinished change recorded its paths under the old letter, so only there can it be finished.
+    try {
+        $configuration = (Read-JsonObject -File $configPath).Json
+        $repository = Get-CanonicalLocalPath -Value ([string]$configuration.repository)
+        $serial = [string]$configuration.repository_volume_serial
+        if ($serial -notmatch '^[0-9A-Fa-f]{8}$' -or (Get-StorageModeForPath -Repository $repository) -ne $localNtfsMode -or
+            (Test-DestinationPresent -Destination $repository -StorageMode $localNtfsMode -VolumeSerial $serial)) { return '' }
+        foreach ($drive in [IO.DriveInfo]::GetDrives()) {
+            if ($drive.DriveType -in @([IO.DriveType]::Fixed, [IO.DriveType]::Removable) -and
+                (Test-DestinationPresent -Destination $drive.Name -StorageMode $localNtfsMode -VolumeSerial $serial)) {
+                return $repository.Substring(0, 2)
+            }
+        }
+    }
+    catch { }
+    return ''
+}
+
 function Assert-BackupDrivePresent {
     # A move reads the current backup folder. When its drive is gone, say what can be done instead of failing on a path.
     param([object]$Configuration)
@@ -3349,6 +3369,10 @@ try {
     [void](Get-RepositoryNativeMethods)::SetThreadExecutionState([uint32]2147483649)
     $credentialRotationJournal = Join-Path $stateRoot 'credential-rotation.journal.json'
     if ([IO.File]::Exists($credentialRotationJournal) -or [IO.Directory]::Exists($credentialRotationJournal)) {
+        $oldLetter = Get-ReletteredBackupDrive
+        if ($oldLetter) {
+            throw "A key change didn't finish, and the drive that holds your backups now has a new letter. In Windows Disk Management, give it the letter $oldLetter again, choose Resume key rotation, then change the location."
+        }
         throw 'A pending credential rotation must be recovered before repository relocation.'
     }
     # A move rewrites the configuration a stopped folder change has to put back. Repairing a move restores it, so that
@@ -3356,6 +3380,10 @@ try {
     $sourceUpdateJournal = Join-Path $stateRoot 'source-update.journal.json'
     if ($Action -ne 'Recover' -and
         ([IO.File]::Exists($sourceUpdateJournal) -or [IO.Directory]::Exists($sourceUpdateJournal))) {
+        $oldLetter = Get-ReletteredBackupDrive
+        if ($oldLetter) {
+            throw "A folder change didn't finish, and the drive that holds your backups now has a new letter. In Windows Disk Management, give it the letter $oldLetter again, choose Repair interrupted folder change, then change the location."
+        }
         throw 'A folder change didn''t finish. Choose Repair interrupted folder change before moving your backup location.'
     }
     if ($Action -eq 'Recover') {

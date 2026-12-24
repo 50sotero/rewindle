@@ -1088,6 +1088,28 @@ function Get-JournalExclusions {
     foreach ($item in @($property.Value)) { if ($null -ne $item) { [string]$item } }
 }
 
+function Get-ReletteredBackupDrive {
+    # The letter the backup drive had ('D:') when Windows now shows that drive, known by its serial number, under another
+    # one; otherwise ''. An unfinished change recorded its paths under the old letter, so only there can it be finished.
+    try {
+        $configuration = (Read-JsonObject -File $configPath).Json
+        $repository = Get-CanonicalLocalPath -Value ([string]$configuration.repository)
+        $serial = [string]$configuration.repository_volume_serial
+        $mode = $configuration.PSObject.Properties['repository_storage_mode']
+        if ($serial -notmatch '^[0-9A-Fa-f]{8}$' -or ($null -ne $mode -and [string]$mode.Value -cne $localNtfsMode)) { return '' }
+        $serialAt = { param([string]$Path) try { Get-LocalVolumeSerialHex -Directory $Path } catch { '' } }
+        if ((& $serialAt $repository) -eq $serial) { return '' }
+        foreach ($drive in [IO.DriveInfo]::GetDrives()) {
+            if ($drive.DriveType -in @([IO.DriveType]::Fixed, [IO.DriveType]::Removable) -and
+                (& $serialAt $drive.Name) -eq $serial) {
+                return $repository.Substring(0, 2)
+            }
+        }
+    }
+    catch { }
+    return ''
+}
+
 # Returns $false when no folder change was left unfinished, otherwise what putting it back undid.
 function Invoke-SourceUpdateRecovery {
     param([string]$UserSid)
@@ -1096,6 +1118,10 @@ function Invoke-SourceUpdateRecovery {
             throw 'The fixed source-update journal path is unexpectedly a directory.'
         }
         return $false
+    }
+    $oldLetter = Get-ReletteredBackupDrive
+    if ($oldLetter) {
+        throw "A folder change didn't finish, and the drive that holds your backups now has a new letter. In Windows Disk Management, give it the letter $oldLetter again, then choose Repair interrupted folder change."
     }
     if (Test-SourceUpdateJournalCutShort -UserSid $UserSid) {
         # Nothing is published before the journal is whole and has been read back, so when the four files agree with one
@@ -2335,7 +2361,10 @@ catch {
             }
         }
         catch {
-            $failureMessage = "$failureMessage Source-update recovery also failed and the protected journal was retained: $($_.Exception.Message)"
+            # A repair that fails for the reason already given is not said twice.
+            if ($_.Exception.Message -cne $failureMessage) {
+                $failureMessage = "$failureMessage Source-update recovery also failed and the protected journal was retained: $($_.Exception.Message)"
+            }
         }
     }
     $resultAction = if ($null -ne $Action) { $Action.ToLowerInvariant() } else { $PSCmdlet.ParameterSetName.ToLowerInvariant() }

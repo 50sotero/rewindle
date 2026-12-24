@@ -60,8 +60,16 @@ namespace ResticBackuper.Dashboard
                 : "Backups are paused: a key change didn\u2019t finish";
         }
 
-        private static string PendingChangeDetail(PendingChangeKind kind)
+        private string PendingChangeDetail(PendingChangeKind kind)
         {
+            // Both repairs look for the backups where the change left them, so a drive that got a new letter needs its old one.
+            if (!string.IsNullOrEmpty(repositoryOldDriveLetter))
+            {
+                return "Your backup drive has a new letter. In Windows Disk Management, give it the letter " +
+                    repositoryOldDriveLetter + " again, then " + (kind == PendingChangeKind.Folders
+                        ? "choose Repair interrupted folder change."
+                        : "open Recovery readiness and choose Resume key rotation.");
+            }
             return kind == PendingChangeKind.Folders
                 ? "Choose Repair interrupted folder change. Rewindle puts your folder list back as it was before that " +
                     "change. Your files and backups aren\u2019t touched."
@@ -148,6 +156,56 @@ namespace ResticBackuper.Dashboard
                         : busy
                             ? "Wait for the current backup or protected operation to finish."
                             : "Windows will ask for your permission.";
+        }
+
+        // A failed run's record asks for what it was waiting for. Once that has been done, only backing up is left to do.
+        private void SettleFailureDetail(TelemetrySnapshot snapshot)
+        {
+            if (snapshot == null || !snapshot.IsFailure)
+            {
+                return;
+            }
+            if ((snapshot.FailureCode == "unfinished_change" || snapshot.FailureCode == "unfinished_folder_change") &&
+                !UnfinishedChangeRecorded())
+            {
+                snapshot.StatusDetail = "The last backup couldn\u2019t start because an earlier change hadn\u2019t finished. " +
+                    "It is no longer waiting. Choose Back up now.";
+            }
+            else if (snapshot.FailureCode == "source_volume_mismatch" && EveryFolderIsOnItsDrive())
+            {
+                snapshot.StatusDetail = "The last backup stopped because a protected folder was on another drive than " +
+                    "Rewindle expected. That has been put right. Choose Back up now.";
+            }
+        }
+
+        // Every unfinished protected change keeps a *.journal.json in the state folder. A folder that can't be read counts.
+        private bool UnfinishedChangeRecorded()
+        {
+            try
+            {
+                return Directory.EnumerateFiles(options.StateDirectory, "*.journal.json").Any();
+            }
+            catch (IOException)
+            {
+                return true;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return true;
+            }
+        }
+
+        // From what the folder list last probed off the window's thread; a folder not probed yet or not there is not settled.
+        private bool EveryFolderIsOnItsDrive()
+        {
+            return currentSourceConfiguration != null && currentSourceConfiguration.Sources.All(delegate(BackupSourceView source)
+            {
+                bool exists;
+                string serial;
+                return webSourceExistence.TryGetValue(source.SourcePath, out exists) && exists &&
+                    webSourceDriveSerial.TryGetValue(source.SourcePath, out serial) &&
+                    string.Equals(serial, source.ExpectedVolumeSerial, StringComparison.OrdinalIgnoreCase);
+            });
         }
 
         // The hero says it too, and the web page takes its title from the hero.

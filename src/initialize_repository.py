@@ -364,6 +364,34 @@ def backup_plans(snapshots: object) -> list[dict]:
     return [{"plan_id": plan["plan_id"], "highest_generation": plan["highest_generation"]} for plan in newest]
 
 
+def readable_backups(
+    restic_executable: str | Path, repository: str | Path, password: str | None, cache: Path
+) -> list[dict] | None:
+    """The backups Restic can still read after it failed to list them all, or None when none can be read.
+
+    Restic 0.20.0 fails the whole of `snapshots` over one record it cannot load. restore.py, installed beside this file,
+    leaves such records out; a plan is taken from the rest, as Restore lists and restores them.
+    """
+    from restore import ResticReadError, read_readable_snapshots
+
+    def capture(_command, arguments, _environment, _interactive_password, operation):
+        exit_code, output = run_with_password(restic_executable, repository, password, arguments, cache)
+        if exit_code != 0:
+            raise ResticReadError(operation, -1 if exit_code is None else exit_code)
+        return output
+
+    command = [str(restic_executable), "--repo", str(repository)]
+    try:
+        snapshots, unreadable = read_readable_snapshots(
+            command, {}, False, capture, ResticReadError("snapshot query", 1)
+        )
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if unreadable:
+        print(f"Warning: {len(unreadable)} backup(s) whose records cannot be read were left out.", file=sys.stderr)
+    return snapshots or None
+
+
 def inspect_backups(args: argparse.Namespace) -> int:
     """--inspect-backups: reads the plans of the backups at --repository into --report. The backups are only read."""
     password: str | None = None
@@ -386,7 +414,12 @@ def inspect_backups(args: argparse.Namespace) -> int:
     # The report's folder is the installer's own protected one, so Restic may cache what it reads there.
     cache = args.report.parent / "inspect-cache"
     exit_code, output = run_with_password(args.restic, args.repository, password, ["--json", "snapshots"], cache)
-    if exit_code != 0:
+    snapshots: object = None
+    if exit_code == 0:
+        snapshots = json.loads(output)
+    elif exit_code == 1:
+        snapshots = readable_backups(args.restic, args.repository, password, cache)
+    if exit_code != 0 and snapshots is None:
         return refuse(EXIT_ACCESS_UNREADABLE if args.recovery_key_file is None else refused_key(exit_code, args.repository))
     if (
         args.recovery_key_file is not None
@@ -399,7 +432,7 @@ def inspect_backups(args: argparse.Namespace) -> int:
             saved_exit, _ = run_with_password(args.restic, args.repository, saved, ["cat", "config"])
             if saved_exit != 0:
                 return refuse(EXIT_OTHER_PASSWORD_HERE)
-    atomic_write_json(args.report, {"schema_version": 1, "plans": backup_plans(json.loads(output))})
+    atomic_write_json(args.report, {"schema_version": 1, "plans": backup_plans(snapshots)})
     return 0
 
 

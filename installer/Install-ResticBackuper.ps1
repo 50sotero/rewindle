@@ -1341,6 +1341,16 @@ function Assert-Payload {
     return $manifest
 }
 
+# A part-written copy of one of the two recovery-tools files Rewindle rewrites, left when the write was cut off: by a
+# folder change (Manage-Sources.ps1), a change of drive letter (Manage-Repository.ps1) or the initializer (16 hex digits,
+# from its atomic write). The compatibility check passes over them, so that a plan accepts the folder, and the install
+# removes them before the initializer, which refuses any entry it doesn't know.
+function Test-RecoveryToolsLeftover {
+    param([IO.FileSystemInfo]$Entry)
+    return $Entry -is [IO.FileInfo] -and -not ($Entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+        $Entry.Name -match '^\.(backup-config|recovery-manifest)\.json\.(source-update\..+|[0-9a-f]{16}|[0-9a-f]{32})\.tmp$'
+}
+
 function Assert-RecoveryToolsCompatible {
     param(
         [string]$Path,
@@ -1352,7 +1362,7 @@ function Assert-RecoveryToolsCompatible {
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
         return
     }
-    $entries = @(Get-ChildItem -LiteralPath $Path -Force)
+    $entries = @(Get-ChildItem -LiteralPath $Path -Force | Where-Object { -not (Test-RecoveryToolsLeftover -Entry $_) })
     if ($entries.Count -eq 0) {
         return
     }
@@ -3196,19 +3206,18 @@ function Test-TrustedStateOwner {
     return ($OwnerSid -ceq 'S-1-5-32-544' -or $OwnerSid -ceq 'S-1-5-18')
 }
 
-# A folder change that stopped part-way leaves part-written copies behind. The initializer refuses a recovery folder that
-# holds anything it doesn't know, so those go before it runs. The change's journal is set aside later, with the other
+# A change that stopped part-way leaves part-written copies behind. The initializer refuses a recovery folder that holds
+# anything it doesn't know, so those go before it runs. A folder change's journal is set aside later, with the other
 # unfinished changes (Move-UnfinishedChangeRecords), and Setup says so.
-function Remove-SourceUpdateLeftovers {
-    foreach ($leftover in @(
-        @($stateRoot, 'source-update.journal.*.tmp'),
-        @($recoveryTools, '.backup-config.json.source-update.*.tmp'),
-        @($recoveryTools, '.recovery-manifest.json.source-update.*.tmp')
-    )) {
-        if (-not (Test-Path -LiteralPath $leftover[0] -PathType Container)) { continue }
-        Get-ChildItem -LiteralPath $leftover[0] -Filter $leftover[1] -File -Force | ForEach-Object {
+function Remove-PartWrittenCopies {
+    if (Test-Path -LiteralPath $stateRoot -PathType Container) {
+        Get-ChildItem -LiteralPath $stateRoot -Filter 'source-update.journal.*.tmp' -File -Force | ForEach-Object {
             Remove-Item -LiteralPath $_.FullName -Force
         }
+    }
+    if (Test-Path -LiteralPath $recoveryTools -PathType Container) {
+        Get-ChildItem -LiteralPath $recoveryTools -Force | Where-Object { Test-RecoveryToolsLeftover -Entry $_ } |
+            ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
     }
 }
 
@@ -4890,7 +4899,7 @@ try {
     }
     Assert-NormalDirectory -Path $stateRoot
     Assert-StateFolderOwner
-    Remove-SourceUpdateLeftovers
+    Remove-PartWrittenCopies
     if (-not (Test-Path -LiteralPath $canarySource)) {
         New-Item -ItemType Directory -Path $canarySource | Out-Null
     }

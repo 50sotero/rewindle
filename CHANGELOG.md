@@ -106,7 +106,8 @@ labels. Releases before 0.2.0 were published under the name ResticBackuper.
   recovery key: choose the file, or type its password (the console installer
   takes `-RecoveryKeyFile`). Setup checks that it opens them, keeps the
   password for your account and takes over their backup plan, so every earlier
-  day stays listed under Restore. The backup folder and its recovery tools
+  day stays listed under Restore, and you can restore them before the first
+  backup on the new PC has finished. The backup folder and its recovery tools
   brought from the old PC are secured for your account, also when the drive has
   another letter. A new README section, **If this PC is lost or replaced**,
   says what you need, and how to get your files back with Restic alone, also
@@ -473,7 +474,13 @@ ones a home user reads without a glossary.
   a change to your folders or backup location that was cut short used to leave
   nothing in Activity or the logs. Each is now recorded as a failed backup,
   with what to do, and a backup cut short, for example by a shutdown or power
-  cut, appears as **Interrupted**.
+  cut, appears as **Interrupted**. Once you have made the repair it asked for,
+  or chosen **This is the new drive**, Protection asks you to back up instead
+  of repeating the request.
+- **A folder change that was cut off no longer stops Setup later.** If you
+  removed Rewindle with such a change unfinished, the part-written files beside
+  the recovery tools made Setup refuse your backup folder as holding something
+  else. Setup now removes them.
 - **A stopped backup says what is really wrong.** A drive unplugged or filled
   during a backup is reported as that, not as a failed backup step or check,
   and online-only files, a protected whole drive and a full PC drive holding
@@ -584,7 +591,10 @@ ones a home user reads without a glossary.
   that it is the same drive and uses it there, copying nothing, and writes the
   new folder into your recovery key. Setup accepts that folder too, and the
   "drive isn't connected" messages say what to do. If the change stops
-  part-way, connect the drive and choose Repair.
+  part-way, connect the drive and choose Repair. One case still needs Disk
+  Management: a folder change or key change that was left unfinished can only
+  be finished under the old letter, so Rewindle names that letter and asks you
+  to give it back to the drive first.
 - **Moving your backups holds up better.** A move that stops part-way no longer
   gets stuck when the new drive is unplugged or dies, a file is locked during
   the clean-up, the PC restarts or a temporary file is left behind: your
@@ -744,8 +754,8 @@ ones a home user reads without a glossary.
   a restore where a link and another item have the same name apart from capital
   letters, or where a name holds a colon. If the record of one backup is
   damaged, Rewindle still lists, searches and restores the others, and says how
-  many it left out; moving the backup folder is then refused before anything is
-  copied.
+  many it left out; Setup on a new PC still takes over the backup plan from
+  them; and moving the backup folder is then refused before anything is copied.
 - **Only Administrators can change Rewindle's protected records.** A program
   running as you could write the record of reviewed changes and silence the
   warning about unusual changes. Key rotation records and a repaired password

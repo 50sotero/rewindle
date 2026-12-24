@@ -177,7 +177,9 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
   verifies the copy and then switches, keeping the old repository. A move never
   changes whether the backups have a password. If Windows gives the backup
   drive another letter, choose your backup folder on it: Rewindle checks that
-  it is the same drive and uses it there, copying nothing. The same
+  it is the same drive and uses it there, copying nothing. A folder or key
+  change left unfinished can only be finished under the old letter, so give the
+  drive that letter back in Windows Disk Management first. The same
   card has the **Low space warning**: warn when the backup drive will be full
   within 4, 8 (the default) or 12 weeks.
   **Edit schedule** sets daily or selected-day backups and their run conditions.

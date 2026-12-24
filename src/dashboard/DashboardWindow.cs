@@ -4367,6 +4367,7 @@ namespace ResticBackuper.Dashboard
                 repositoryVolumeFreeBytes = -1;
                 repositoryVolumeTotalBytes = -1;
                 repositoryVolumeRead = false;
+                repositoryOldDriveLetter = string.Empty;
                 repositoryVolumeNextProbeAt = 0;
             }
             if (!repositoryVolumeProbeInFlight &&
@@ -4385,6 +4386,8 @@ namespace ResticBackuper.Dashboard
             bool folderPresent = true;
             long freeBytes = -1;
             long totalBytes = -1;
+            string oldDriveLetter = string.Empty;
+            SourceConfiguration probedConfiguration = currentSourceConfiguration;
             try
             {
                 RepositoryVolumeProbe probed = await Task.Run(delegate
@@ -4399,14 +4402,17 @@ namespace ResticBackuper.Dashboard
                         driveFree = -1;
                         driveTotal = -1;
                     }
-                    return new RepositoryVolumeProbe(
+                    RepositoryVolumeProbe result = new RepositoryVolumeProbe(
                         described, driveReady, driveReady && Directory.Exists(repositoryPath), driveFree, driveTotal);
+                    result.OldDriveLetter = probedConfiguration == null ? string.Empty : probedConfiguration.ReletteredBackupDrive();
+                    return result;
                 });
                 text = probed.Text;
                 ready = probed.Ready;
                 folderPresent = probed.FolderPresent;
                 freeBytes = probed.FreeBytes;
                 totalBytes = probed.TotalBytes;
+                oldDriveLetter = probed.OldDriveLetter;
             }
             catch
             {
@@ -4427,7 +4433,8 @@ namespace ResticBackuper.Dashboard
                 folderPresent == repositoryFolderPresent &&
                 repositoryVolumeRead &&
                 freeBytes == repositoryVolumeFreeBytes &&
-                totalBytes == repositoryVolumeTotalBytes)
+                totalBytes == repositoryVolumeTotalBytes &&
+                string.Equals(oldDriveLetter, repositoryOldDriveLetter, StringComparison.Ordinal))
             {
                 return;
             }
@@ -4437,6 +4444,8 @@ namespace ResticBackuper.Dashboard
             repositoryVolumeFreeBytes = freeBytes;
             repositoryVolumeTotalBytes = totalBytes;
             repositoryVolumeRead = true;
+            repositoryOldDriveLetter = oldDriveLetter;
+            UpdatePendingChangeCard();
             UpdateHeaderSubtitle();
             PublishWebPresentationState();
         }
@@ -7073,6 +7082,7 @@ namespace ResticBackuper.Dashboard
         private void ApplySnapshot(TelemetrySnapshot snapshot)
         {
             ObserveCancellationState(snapshot);
+            SettleFailureDetail(snapshot);
             heroTitle.Text = snapshot.StatusLabel;
             heroDetail.Text = snapshot.StatusDetail;
             bool showLiveProgress = snapshot.IsActive || snapshot.IsFailure;

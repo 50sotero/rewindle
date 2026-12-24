@@ -17,6 +17,7 @@ namespace ResticBackuper.Dashboard
         private long repositoryVolumeFreeBytes = -1;
         private long repositoryVolumeTotalBytes = -1;
         private bool repositoryVolumeRead;
+        private string repositoryOldDriveLetter = string.Empty;
         // The person's Low space warning, in weeks (4, 8 or 12), read once at start-up and kept by DashboardSpaceWarningStore.
         private int spaceWarningWeeks = BackupSpaceEvaluator.DefaultWarnWeeks;
         // What the last answer worked out while no backup was running was based on, and the location it was for (see
@@ -42,6 +43,8 @@ namespace ResticBackuper.Dashboard
             public bool FolderPresent { get; private set; }
             public long FreeBytes { get; private set; }
             public long TotalBytes { get; private set; }
+            // The backup drive's old letter while it answers under another one (SourceConfiguration.ReletteredBackupDrive).
+            public string OldDriveLetter { get; set; }
         }
 
         // The free space and size of the drive a path is on, as the backup service sees them: TotalFreeSpace is what the engine's own
