@@ -19,7 +19,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
-from typing import Final
+from typing import Callable, Final
 
 
 SCHEMA_VERSION: Final = 1
@@ -428,6 +428,22 @@ def admin_only_writable_problem(sddl: str, *, owner_limited_by_owner_rights: boo
 def secure_directory(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     restrict_acl(path, directory=True)
+
+
+def verify_state_record_acl(path: Path, verify: Callable[[Path], None] = verify_restricted_acl) -> None:
+    """Accept a record in the protected state folder as the engine wrote it, or as installing Rewindle again left it.
+
+    The engine gives these records permissions of their own, which is what verify checks. Setup resets everything in the
+    state folder it keeps to the folder's inherited permissions, under which only Administrators and SYSTEM can change a
+    record. That is stricter still, so it passes too.
+    """
+    try:
+        verify(path)
+        return
+    except RuntimeError as error:
+        for target in (path, path.parent):
+            if admin_only_writable_problem(_security_sddl(target, include_owner=True)):
+                raise error
 
 
 def create_secret(path: Path) -> str:

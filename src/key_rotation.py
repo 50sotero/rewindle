@@ -57,6 +57,7 @@ from secret_store import (
     replace_secret,
     restrict_acl,
     verify_restricted_acl,
+    verify_state_record_acl,
     write_recovery_key,
 )
 
@@ -99,7 +100,7 @@ def _normal_file(path: Path) -> bool:
 def _read_json(path: Path) -> Any:
     if not _normal_file(path) or path.stat().st_size > MAX_JSON_BYTES:
         raise RuntimeError(f"Protected rotation record is missing or unsafe: {path.name}")
-    verify_restricted_acl(path)
+    verify_state_record_acl(path, verify_restricted_acl)
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
@@ -437,6 +438,39 @@ def _finish_rotation(
     new_password = ""
     old_password = ""
     return result
+
+
+def put_back_rotation(
+    config: dict[str, Any],
+    config_path: Path,
+    journal_path: Path,
+    journal: dict[str, Any],
+    *,
+    opens: Callable[[str], bool],
+    acl_verifier: Callable[[Path], None] = verify_restricted_acl,
+) -> bool:
+    """Put this PC back as it was before an unfinished key change: the earlier saved password and recovery key.
+
+    A key change never removes the earlier key from the backups, so this needs no access to them and changes nothing in
+    them. Nothing changes here either, and the answer is False, when the earlier recovery key isn't there any more or
+    `opens` says its password doesn't do for what the caller goes on with.
+    """
+    paths = _validate_journal(journal, config, config_path)
+    password, source = _password_from_hashed_recovery(
+        [paths["previous"], paths["recovery"]], journal["old_recovery_sha256"], Path(config["repository"])
+    )
+    if password is None or not opens(password):
+        return False
+    # The saved password first: after a stop part-way the journal still finds the earlier key, and this can run again.
+    secret = Path(config["secret_file"])
+    if not secrets.compare_digest(load_secret(secret), password):
+        replace_secret(secret, password)
+    if source == paths["previous"]:
+        os.replace(paths["previous"], paths["recovery"])
+    acl_verifier(paths["recovery"])
+    paths["pending"].unlink(missing_ok=True)
+    journal_path.unlink()
+    return True
 
 
 def rotate(
