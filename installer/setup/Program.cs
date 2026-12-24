@@ -145,7 +145,9 @@ namespace Rewindle.Setup
             }
             environment.ProgramFilesFolder = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
             environment.CommonDataFolder = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
-            environment.Plans = new PlanRunner(workspace.InstallScriptPath, workspace.PlansFolder, TimeSpan.FromSeconds(90), TimeSpan.FromMinutes(30));
+            PlanRunner plans = new PlanRunner(workspace.InstallScriptPath, workspace.PlansFolder, TimeSpan.FromSeconds(90), TimeSpan.FromMinutes(30));
+            plans.ExpectedSha256 = delegate { return workspace.BundleSha256(InstallerContract.InstallScript); };
+            environment.Plans = plans;
             environment.Launcher = new ShellElevatedLauncher();
             environment.EnsureBundle = workspace.EnsureBundleExtracted;
             environment.InstallScriptPath = workspace.InstallScriptPath;

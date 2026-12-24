@@ -81,7 +81,7 @@ dropped unless it comes from the page's own address, is a JSON object under 256 
 | `getPlan` | `inputs` are checked (absolute drive-letter paths without quotes, control characters or `..`; at most 64 folders, none containing `;`; a `HH:mm` time; known storage modes) and become an argument array. |
 | `browseFolder`, `browseRepositoryFolder` | The Windows folder chooser, shown after the message handler returns; the answer must be an existing folder. |
 | `setRecoveryKey` | The recovery key of backups already in the chosen folder: `file` shows the Windows file chooser (a key file under 64 KB with one `Password:` line), `password` takes the password typed or pasted (printable ASCII, no spaces, at least 40 characters), `none` forgets it. The password stays in the host: the answer holds only whether one is kept and the file's name. |
-| `measureFolders`, `cancelMeasure` | Up to 32 checked paths; sizes stream as events, two folders at a time; junctions and symbolic links are not followed. |
+| `measureFolders`, `cancelMeasure` | Up to 32 checked paths; sizes stream as events, two folders at a time; junctions and symbolic links are not followed, and what the plans say a continued backup plan leaves out (`resolved.left_out`) is skipped. |
 | `install`, `uninstall`, `cancelInstall` | `choices` must be complete and valid; one operation at a time; cancel only before the Windows prompt. `uninstall` with `reinstall: true` is the first half of a reinstall. It runs this setup's own uninstaller; the installed one is run only for a release newer than Setup, or one whose version can't be read, and then only when it speaks the progress contract and leaves running work alone. |
 | `openDashboard` | Starts the installed dashboard only: `ResticBackuperDashboard.exe` in `%ProgramFiles%\ResticBackuper`; a path the installer reported is not trusted beyond that. |
 | `saveRecoveryKeyCopy`, `showRecoveryKey` | Work on the key path the installer reported (a `.txt`, under 64 KB, not a link), never one the page names; the copy is read back and compared. If only administrators can read the key, the page is told to show it in Explorer instead. |
@@ -128,6 +128,9 @@ dropped unless it comes from the page's own address, is a JSON object under 256 
   release is newer than Setup (or its version can't be read): then the uninstaller installed in Program Files is run
   where it is, as long as it speaks the progress contract and leaves running work alone. The console path (`Install.cmd`
   from the ZIP) still runs from wherever the ZIP was extracted.
+- Plan mode runs that unpacked script without elevating it, but a Setup started with "Run as administrator" runs it
+  with those rights. So `PlanRunner.cs` holds the script open with only reading shared, checks it against the SHA-256
+  taken at unpacking, and runs its resolved path while holding it.
 
 ## Build and test
 

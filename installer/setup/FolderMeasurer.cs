@@ -58,6 +58,18 @@ namespace Rewindle.Setup
             CancellationToken cancel,
             Action<FolderTotals, bool, string> report)
         {
+            Measure(path, exclusions, null, cancel, report);
+        }
+
+        // leftOut: the full paths of the folders and files the person had left out of the backup plan being continued (the
+        // plan's resolved.left_out). The backup never looks at them, so neither does this.
+        public static void Measure(
+            string path,
+            ExclusionRules exclusions,
+            ICollection<string> leftOut,
+            CancellationToken cancel,
+            Action<FolderTotals, bool, string> report)
+        {
             FolderTotals totals = new FolderTotals();
             DirectoryInfo root;
             try
@@ -107,6 +119,10 @@ namespace Rewindle.Setup
                         if (cancel.IsCancellationRequested)
                         {
                             return;
+                        }
+                        if (leftOut != null && leftOut.Contains(entry.FullName))
+                        {
+                            continue;
                         }
                         FileAttributes attributes = entry.Attributes;
                         if ((attributes & FileAttributes.Directory) != 0)

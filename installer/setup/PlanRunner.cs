@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 
@@ -42,6 +43,10 @@ namespace Rewindle.Setup
         private readonly TimeSpan timeout;
         private readonly TimeSpan driveFsTimeout;
 
+        // The SHA-256 the script had when this program unpacked it (SetupWorkspace.BundleSha256); null in the tests, whose
+        // stand-in installer has none.
+        internal Func<string> ExpectedSha256;
+
         public PlanRunner(string scriptPath, string plansFolder, TimeSpan timeout)
             : this(scriptPath, plansFolder, timeout, timeout)
         {
@@ -70,6 +75,31 @@ namespace Rewindle.Setup
             {
                 throw new SetupFailure("payload_missing", "Setup’s files are incomplete. Download Rewindle Setup again.");
             }
+            // The script waits in the person's temporary folder, where another program running as them could swap it before
+            // PowerShell reads it, and a Setup started with "Run as administrator" would then run that one with its rights. So
+            // it is held (see HeldFile), checked through that handle, and run by its resolved path while it is held.
+            using (FileStream held = HeldFile.Open(scriptPath))
+            {
+                string resolved = HeldFile.ResolvedPath(held.SafeFileHandle);
+                bool same = resolved != null;
+                if (same && ExpectedSha256 != null)
+                {
+                    using (SHA256 sha = SHA256.Create())
+                    {
+                        same = ElevatedBootstrap.Hex(sha.ComputeHash(held)) == ExpectedSha256();
+                    }
+                }
+                if (!same)
+                {
+                    SetupLog.Write("The unpacked installer did not match this program's copy: " + (resolved ?? scriptPath));
+                    throw new SetupFailure("payload_changed", "Another program changed Setup’s files. Close other programs and run Setup again.");
+                }
+                return RunPlan(resolved, inputs, forInstall, cancel);
+            }
+        }
+
+        private IDictionary<string, object> RunPlan(string script, InstallerInputs inputs, bool forInstall, CancellationToken cancel)
+        {
             string powershell = WindowsPowerShellPath();
             if (!File.Exists(powershell))
             {
@@ -77,7 +107,7 @@ namespace Rewindle.Setup
             }
             Directory.CreateDirectory(plansFolder);
             string planPath = Path.Combine(plansFolder, "plan-" + Guid.NewGuid().ToString("N") + ".json");
-            List<string> arguments = InstallerContract.PlanArguments(scriptPath, planPath, inputs, forInstall);
+            List<string> arguments = InstallerContract.PlanArguments(script, planPath, inputs, forInstall);
 
             ProcessStartInfo startInfo = new ProcessStartInfo();
             startInfo.FileName = powershell;

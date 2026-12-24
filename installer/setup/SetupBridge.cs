@@ -87,6 +87,8 @@ namespace Rewindle.Setup
         // since.
         private bool reinstallRemoval;
         private bool removedForReinstall;
+        // What the installer's plans said a continued backup plan leaves out (resolved.left_out), for measuring folders.
+        private readonly HashSet<string> leftOut = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private bool recoveryKeySettled;
         private EndedOperation ended;
         private string repositoryRoot;
@@ -427,6 +429,8 @@ namespace Rewindle.Setup
                         }
                         // Not for an install: the wizard's plans describe the location alone and never carry the password choice.
                         IDictionary<string, object> plan = environment.Plans.GetPlan(inputs, false, mine.Token);
+                        // Before the page hears of the plan, so that a measurement it then asks for skips them.
+                        RememberLeftOut(plan);
                         Respond(id, plan);
                     }
                     catch (OperationCanceledException)
@@ -450,6 +454,26 @@ namespace Rewindle.Setup
                 CancellationToken.None,
                 TaskCreationOptions.LongRunning,
                 TaskScheduler.Default);
+        }
+
+        private void RememberLeftOut(IDictionary<string, object> plan)
+        {
+            IList<object> list = Json.AsList(Json.Get(Json.AsObject(Json.Get(plan, "resolved")), "left_out"));
+            if (list == null)
+            {
+                return;
+            }
+            lock (gate)
+            {
+                foreach (object item in list)
+                {
+                    string path = item as string;
+                    if (path != null)
+                    {
+                        leftOut.Add(path);
+                    }
+                }
+            }
         }
 
         private void WaitForBundle(CancellationToken cancel)
@@ -612,10 +636,12 @@ namespace Rewindle.Setup
 
             CancellationTokenSource source = new CancellationTokenSource();
             CancellationTokenSource replaced = null;
+            HashSet<string> skipped;
             lock (gate)
             {
                 measurements.TryGetValue(token, out replaced);
                 measurements[token] = source;
+                skipped = new HashSet<string>(leftOut, leftOut.Comparer);
             }
             Cancel(replaced);
 
@@ -643,7 +669,7 @@ namespace Rewindle.Setup
                         {
                             try
                             {
-                                FolderMeasurer.Measure(path, exclusions, source.Token, delegate(FolderTotals totals, bool done, string error)
+                                FolderMeasurer.Measure(path, exclusions, skipped, source.Token, delegate(FolderTotals totals, bool done, string error)
                                 {
                                     Emit("measure", MeasureFields(token, path, totals, done, error));
                                 });
@@ -925,6 +951,19 @@ namespace Rewindle.Setup
 
         private void OnOperationEvent(string name, Dictionary<string, object> data)
         {
+            if (name == "operationLine")
+            {
+                // A reinstall's removal that has taken the scheduled tasks has turned the backups off, however it ends.
+                object line;
+                IDictionary<string, object> fields = data.TryGetValue("line", out line) ? Json.AsObject(line) : null;
+                if (fields != null && Json.String(fields, "phase", 64) == "tasks" && Json.String(fields, "state", 64) == "completed")
+                {
+                    lock (gate)
+                    {
+                        removedForReinstall |= operation != null && operation.Kind == SetupOperation.Uninstall && reinstallRemoval;
+                    }
+                }
+            }
             if (name == "operationFinished")
             {
                 lock (gate)

@@ -667,12 +667,7 @@ namespace Rewindle.Setup
             {
                 // The installer is an elevated process this window cannot stop, and it reads the files Setup unpacked and
                 // deletes when it exits, so the window stays until it has finished.
-                MessageBox.Show(
-                    this,
-                    "Rewindle is still being installed or removed. Please wait until it has finished, then close this window.",
-                    "Rewindle Setup",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Information);
+                TellStillInstalling();
                 args.Cancel = true;
                 return;
             }
@@ -714,7 +709,25 @@ namespace Rewindle.Setup
                 args.Cancel = true;
                 return;
             }
+            // An install still preparing went on behind a question above: cancel it, or, if Windows has been asked for
+            // permission meanwhile, stay for the installer (the same step as when the page is lost).
+            if (bridge.StopForLostPage())
+            {
+                TellStillInstalling();
+                args.Cancel = true;
+                return;
+            }
             bridge.Shutdown();
+        }
+
+        private void TellStillInstalling()
+        {
+            MessageBox.Show(
+                this,
+                "Rewindle is still being installed or removed. Please wait until it has finished, then close this window.",
+                "Rewindle Setup",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
         }
 
         private void OnClosed(object sender, EventArgs args)
