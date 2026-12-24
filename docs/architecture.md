@@ -363,7 +363,7 @@ branded Rewindle release.
 
 | Component | Responsibility | Write scope |
 | --- | --- | --- |
-| `ResticBackuperTaskLauncher.exe` | Supervises the scheduled Python/Restic process, and the nightly Google Drive check's Windows PowerShell, without a window, and ties descendants to a kill-on-close job object | None directly |
+| `ResticBackuperTaskLauncher.exe` | Supervises the scheduled Python/Restic process, and the nightly Google Drive check's Windows PowerShell, without a window, ties descendants to a kill-on-close job object, and keeps the PC from sleeping on its own while they run | None directly |
 | Embedded Python and `backup.py` | Validates configuration, drives Restic, verifies results, records status | Repository through Restic; protected state |
 | `restic.exe` | Creates encrypted snapshots, checks the repository, and restores data | Repository and explicit restore target |
 | `ResticBackuperDashboard.exe` | Selects the engine profile; reads status, logs, history, and configured sources; requests every protected change through UAC and checks each result; validates and requests the fixed backup task after confirmation | Its own per-user presentation store and user-selected diagnostic ZIPs; no configuration or repository writes |
@@ -371,7 +371,7 @@ branded Rewindle release.
 | `Manage-Schedule.ps1` | Applies a reviewed daily or selected-day trigger and supported task settings with fingerprint binding, verification, and rollback | Exact backup task definition only |
 | `Manage-Backup.ps1` | Revalidates the exact active run and protected task, then signals only that run's protected cancellation event | Per-run event signal and bound result file only |
 | `Manage-Repository.ps1` | Copies Restic's own files into held stages, manifest-checks, and atomically activates a reviewed local or explicit DriveFS repository destination; resumes or rolls back interrupted relocation | New repository, separate protected-NTFS recovery-tools destination, protected configuration, the repository record (`repository.json`), and journal |
-| `Manage-Restore.ps1` and `restore.py` | Bind browsing and restore requests to the current plan, generation, repository, and immutable snapshot ID; restore to a non-overlapping new or empty target outside Windows and program folders, held open while an administrator-only folder inside it receives the files | Explicit restore target and protected restore report only |
+| `Manage-Restore.ps1` and `restore.py` | Bind browsing and restore requests to the current plan, generation, repository, and immutable snapshot ID; restore to a non-overlapping new or empty target outside Windows and program folders, held open while an administrator-only folder inside it receives the files | Explicit restore target and protected restore report; in the repository, only Restic's removal of stale locks before a restore |
 | `Manage-Retention.ps1` and `retention.py` | Save the person's clean-up setting, list with a lock-free dry run which old backups it would remove, and remove only the confirmed list by snapshot ID, then free the space, check the repository and record the outcome | Protected clean-up records (setting, list, history, results); the repository through Restic only during an approved removal |
 | Recovery helpers | Inspect independent recovery paths and perform explicitly approved credential repair, stale-lock cleanup, key rotation, and anomaly acknowledgement | Narrow protected records or Restic credential/lock commands for the selected action |
 | `DiagnosticExporter.cs` | Builds a bounded support ZIP after removing secrets, identities, host names, command lines, and personal paths | User-selected diagnostic ZIP only |
@@ -826,7 +826,16 @@ engine profile have no clean-up. The requests, records and checks are in
 - Pending source-update, repository-relocation, plan-migration, or
   credential-rotation journals block other protected mutations. Recovery is an
   explicit state, not a best-effort background cleanup.
-- Restic retries repository locks for a bounded period.
+- Restic retries repository locks for a bounded period. A lock that a cut-off
+  backup, check or clean-up left behind is removed by the next backup, clean-up
+  removal, in-app restore or Setup reinstall, under the run lock, before it
+  meets it: plain `restic unlock` (never `--remove-all`), only when a lock is
+  there and no Restic is running. Restic removes only what it judges stale.
+  A step Restic still ends with exit 11 is recorded and worded as locked
+  backups (`repository_locked`), not as a password, drive or damage problem.
+- While a backup, Google Drive check, restore, location move or clean-up runs,
+  Windows is asked not to sleep on its own. A sleep the person asks for still
+  happens, and the screen is left alone.
 - State JSON is replaced atomically so the dashboard does not consume a
   partially written file.
 - A failed backup or verification leaves an error status and does not replace
@@ -877,8 +886,9 @@ engine profile have no clean-up. The requests, records and checks are in
   The hold gates future destructive maintenance only; it cannot pause upload
   from a repository that is already live below the DriveFS mount.
 - A cooperative cancellation leaves every prior snapshot intact, never updates
-  the last-successful record for the canceled run, and does not automatically
-  unlock, prune, or repair the repository. If the signal cannot be delivered,
+  the last-successful record for the canceled run, and does not unlock, prune,
+  or repair the repository (Restic removes its own lock as it stops; a hard
+  stop leaves one, which the next run removes). If the signal cannot be delivered,
   the backup is left running and the dashboard reports that fact instead of
   silently hard-killing it.
 - Installer rollback removes newly created application objects while

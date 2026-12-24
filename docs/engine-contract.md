@@ -419,7 +419,9 @@ backup location's folder or its `config` file is not there (an unplugged drive).
 **Removing.** `apply` is refused unless the preview file's SHA-256, its remove set (`ResticBackuper.RetentionRemoveSet.v1`
 over the sorted IDs) and its count equal the request, the gates above still pass, and the earlier-changes confirmation is
 given when the list asks for it (`preview_mismatch`, `earlier_changes_not_confirmed`, `busy` for a held run lock). A fresh dry
-run must give the identical list; otherwise a new list is written and nothing is removed (exit 3). Then `forget <IDs>` in
+run must give the identical list; otherwise a new list is written and nothing is removed (exit 3). Locks a cut-off run left
+behind are then removed (section 12); when the first `forget` still exits 11, nothing was removed and the step is refused as
+`repository_locked`. A `check` that exits 11 after the space was freed ends as `check_failed` with `check_unfinished`. Then `forget <IDs>` in
 batches of 50 with no keep rules, a fresh list that must show none of the removed and every kept backup, `prune --max-unused 5%`
 (`unlimited` when free space is below the plan's minimum), `check`, and a history entry. These are the only commands that take
 Restic's exclusive lock, and only this approved step runs them. If the list cannot be read back after a removal, the result
@@ -557,8 +559,10 @@ was. The stdout summary adds `repository_access` and gives `secret_file` and `re
 **Failure code `repository_access_mismatch`.** When `backup.py` authenticates backups whose configuration says `no_password`
 and Restic exits 12, the run fails with `failure_code` `repository_access_mismatch`, `failure_phase`
 `repository_authentication` and the message "these backups now ask for a key that Rewindle doesn't have": the backups were
-changed outside Rewindle or replaced by others. Every other failure of that step, and every failure in `password` mode, stays
-`repository_authentication_failed`. The message holds none of the words the dashboard's filters hide. The dashboard words the
+changed outside Rewindle or replaced by others. `repository_authentication_failed` is for `password` mode only, and only when
+Restic exits 12 or says the password command failed ("Resolving password failed", exit 1). Any other failure of that step is
+`repository_locked` (exit 11, section 12) or `repository_open_failed`, so a drive or a lock is never blamed on the saved
+password. The message holds none of the words the dashboard's filters hide. The dashboard words the
 code the same in every mode (run details and the Protection status line): "These backups now ask for a password that Rewindle
 doesn't have, usually because they were changed outside Rewindle. Rewindle can't carry on with them. To keep backing up, start
 new backups in another place." For `repository_authentication_failed` it words the next step by mode (read from
@@ -614,3 +618,31 @@ and never changes it. The nightly Google Drive check puts the option after `--re
 cloud `cat config`, `snapshots` and the canary `restore`), sets no `RESTIC_PASSWORD*` variable for them, and does not look for
 the saved-password file or `secret_store.py`; its reason and next-step texts hold none of the words `Telemetry.CleanOffsiteDetail`
 hides. The rclone side (its encrypted configuration and `RCLONE_PASSWORD_COMMAND`) is unchanged: that password is rclone's own.
+
+## 12. Leftover locks, and staying awake
+
+**Leftover locks.** A Restic that is cut off (a power cut, a forced stop, a pulled drive) leaves its lock file in `locks`,
+and Restic 0.19.1 refuses over it even when the process is gone: an exclusive lock (`check`, `forget`, `prune`) fails every
+command that locks, and a shared one (`backup`, `restore`) fails `check` and `forget`, both with exit 11. So the engine
+removes them before its first command that locks, always while the run lock is held: `backup.py` before it authenticates,
+`retention.py` `apply-forget` before the first removal, `restore.py --remove-stale-locks` (passed by `Manage-Restore.ps1` for
+a restore only; refused without `--target`) and `initialize_repository.py` before it opens existing backups. The command is
+plain `restic unlock`, never `--remove-all`, so Restic removes only what it judges stale itself: a lock older than 30 minutes,
+or one made on this computer by a process that no longer runs. It is skipped when `locks` holds no lock file, and while any
+`restic.exe` runs on this computer. A lock it leaves does not fail the run by itself: the next command meets it. `backup.py` writes a
+`stale_lock_removal` event to the run's log and `retention.py` to the request's (`locks_found`, `outcome` `unlocked`,
+`failed` or `not_attempted`, and `restic_exit_code` and `locks_left` or `reason`); `restore.py` writes one line to stderr.
+
+**Exit 11.** `backup.py` records `failure_code` `repository_locked` for any step Restic ends with exit 11, whatever its
+`failure_phase`. `restore.py` says "These backups are locked, so they couldn't be read. ..." in place of the exit code, both
+as a query's error and in the report of a restore that ends with exit 11. `Manage-Repository.ps1` says "Your backups are
+locked, so they could not be checked. ..." instead of Restic's text. An older record keeps the code it was written with.
+
+**Listing locks.** `restic list locks` has no JSON form, even with `--json`: it prints one 64-hex ID per line and nothing when
+there is none. `recovery_health.py` and `stale_lock_repair.py` count those lines and fail on any other line.
+
+**Staying awake.** `SetThreadExecutionState` with `ES_CONTINUOUS | ES_SYSTEM_REQUIRED` is held by the task launcher while its
+program runs (the backup and the Google Drive check), by `restore.py` for a restore or restore drill, by `Manage-Repository.ps1`
+from the run lock on, and by `Manage-Retention.ps1` while it holds the run lock. It keeps the idle timer from putting the PC to
+sleep and nothing more: it wakes nothing, lets the screen turn off, and does not stop a sleep the person asks for. On a
+Modern Standby PC on battery, Windows ends such a request 5 minutes after the sleep timeout.

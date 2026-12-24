@@ -176,8 +176,14 @@ clean-up that was interrupted (for example by a power cut) may have removed
 only part of its list, or not yet freed the space; that does not affect
 restoring what is left.
 
-If Restic says the repository is locked, a clean-up may have stopped part-way.
-Add `--no-lock` to `snapshots`, `find` and `restore`: all three only read, and
-the option lets them run without touching the lock (for backups without a
-password, together with `--insecure-no-password`). Do not run `forget`,
-`prune` or `unlock` while you are recovering files.
+## If Restic says the repository is locked
+
+A backup, check or clean-up that was cut off (a power cut, a forced shutdown,
+an unplugged drive) can leave its lock behind. Restic then stops with
+"repository is already locked", and `restore.py` with "These backups are
+locked". Rewindle removes such a lock itself before its next backup. While you
+are recovering files without Rewindle, use `restic.exe` as above and add
+`--no-lock` to `snapshots`, `find` and `restore`: all three only read, and the
+option lets them run without touching the lock (for backups without a password,
+together with `--insecure-no-password`). Do not run `forget`, `prune` or
+`unlock` while you are recovering files.

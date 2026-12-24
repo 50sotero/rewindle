@@ -66,6 +66,10 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
 - A backup missed while the PC was off, asleep or signed out shows as
   **Catching up** while Windows starts it, and becomes **Backup overdue** only
   if it has not started 45 minutes after you sign in or wake the PC.
+- While a backup, Google Drive check, restore, move or clean-up runs, Rewindle
+  asks Windows not to sleep on its own. You can still put the PC to sleep.
+- A lock that a cut-off backup left in the backup location (a power cut, an
+  unplugged drive) is removed by the next run.
 - **Backup alerts.** When backups are overdue, paused or have failed three
   times in a row, Rewindle shows a Windows notification, once for each problem,
   and marks its icon in the notification area: amber while something needs
