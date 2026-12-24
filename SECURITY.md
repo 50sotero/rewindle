@@ -194,9 +194,11 @@ this whole section before you switch anything.
 As soon as the key Rewindle uses is gone, Rewindle's own backups to that
 location fail until you finish step 5.
 
-1. Open PowerShell in the recovery-tools folder, which has the same
-   `restic.exe` Rewindle uses, and give Restic the current password in that
-   window only: the value on the `Password:` line of
+1. Open PowerShell and go (with `cd`) to the recovery-tools folder, which has
+   the same `restic.exe` Rewindle uses. For backups on a drive in this PC or a
+   USB drive, open it with **Run as administrator**: your own account can read
+   the backup folder but not change it, so Restic would stop with "Access is
+   denied". Then give Restic the current password in that window only: the value on the `Password:` line of
    `ResticBackuper-RecoveryKey.txt`. Paste it at the prompt, so it never goes
    on a command line or into the command history:
 

@@ -566,11 +566,16 @@ to tell whether your backups have a password. For example, with only the
 repository and the recovery key of backups with a password:
 
 ```powershell
-.\restic.exe --repo 'X:\Path\To\Repository' snapshots
-.\restic.exe --repo 'X:\Path\To\Repository' restore `
+.\restic.exe --repo 'X:\Path\To\Repository' snapshots --no-lock
+.\restic.exe --repo 'X:\Path\To\Repository' restore --no-lock `
   'latest:/C/Users/you/Documents' `
   --target 'X:\Restored-Documents' --overwrite never --verify
 ```
+
+For backups on a drive in the PC or a USB drive, run these in PowerShell opened
+with **Run as administrator**: Rewindle leaves your own account able to read the
+backup folder but not to write in it, and Restic writes a lock file there unless
+`--no-lock` is given. `restore.py` needs administrator rights there too.
 
 Restic asks for the password: paste the value from the `Password:` line of the
 recovery key file. For backups without a password there is no key: clear any
