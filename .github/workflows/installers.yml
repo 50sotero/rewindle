@@ -14,10 +14,37 @@ jobs:
     name: Windows x64
     runs-on: windows-latest
     timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read # to ask whether CI passed for a tagged commit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A release is the tag v<VERSION> on a commit whose CI run passed; CI runs more than this workflow does. Both are
+      # checked first, so no other tag builds or signs anything. A run started by hand on a branch is not a release: its
+      # files fail the README's --source-ref check.
+      - name: Check that the tag names this version and that CI passed
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content -LiteralPath VERSION -Raw).Trim()
+          if ($env:GITHUB_REF_NAME -cne "v$version") {
+            throw "The tag $env:GITHUB_REF_NAME does not match VERSION ($version). A release tag is v$version."
+          }
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read which commit is checked out.' }
+          $response = gh api "repos/$env:GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$commit&status=success&per_page=100"
+          if ($LASTEXITCODE -ne 0) { throw "Could not ask GitHub for the CI runs of $commit." }
+          # A pull request's run tests the commit merged into its base branch, not the commit itself, so it does not count.
+          $passed = @(($response -join "`n" | ConvertFrom-Json).workflow_runs |
+            Where-Object { $_.event -cin @('push', 'workflow_dispatch') -and $_.conclusion -ceq 'success' -and $_.head_sha -ceq $commit })
+          if ($passed.Count -eq 0) {
+            throw "CI has not passed for $commit. Wait for its run to finish, or run CI on this tag (Actions > CI > Run workflow), then re-run this workflow."
+          }
+          Write-Host "Tag $env:GITHUB_REF_NAME matches VERSION, and CI passed: $($passed[0].html_url)"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"

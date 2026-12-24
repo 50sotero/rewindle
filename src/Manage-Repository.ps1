@@ -301,7 +301,10 @@ function Assert-ResultAcl {
     $allowed = @('S-1-5-18', 'S-1-5-32-544', 'S-1-3-4', $UserSid)
     $dangerous = [Security.AccessControl.FileSystemRights]::WriteData -bor
         [Security.AccessControl.FileSystemRights]::AppendData -bor
+        [Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
         [Security.AccessControl.FileSystemRights]::Delete -bor
+        [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
         [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
         [Security.AccessControl.FileSystemRights]::TakeOwnership
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -309,8 +312,16 @@ function Assert-ResultAcl {
         $sid = $rule.IdentityReference.Value
         if ($rule.IsInherited -or $rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
             $sid -notin $allowed) { throw "Protected result path has an unexpected ACL identity: $sid" }
-        if ($sid -notin @('S-1-5-18', 'S-1-5-32-544') -and ($rule.FileSystemRights -band $dangerous) -ne 0) {
-            throw "Protected result path grants write-capable rights to $sid"
+        if ($sid -in @('S-1-5-18', 'S-1-5-32-544')) {
+            if (($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -ne
+                [Security.AccessControl.FileSystemRights]::FullControl) {
+                throw "Protected result path lacks full control for $sid"
+            }
+        }
+        elseif (($rule.FileSystemRights -band $dangerous) -ne 0 -or
+            ($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadAndExecute) -ne
+                [Security.AccessControl.FileSystemRights]::ReadAndExecute) {
+            throw "Protected result path grants unsafe or insufficient rights to $sid"
         }
         [void]$seen.Add($sid)
     }

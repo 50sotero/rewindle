@@ -286,16 +286,26 @@ function Assert-ResultAcl {
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $dangerous = [Security.AccessControl.FileSystemRights]::WriteData -bor `
         [Security.AccessControl.FileSystemRights]::AppendData -bor `
+        [Security.AccessControl.FileSystemRights]::WriteAttributes -bor `
+        [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor `
         [Security.AccessControl.FileSystemRights]::Delete -bor `
+        [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor `
         [Security.AccessControl.FileSystemRights]::ChangePermissions -bor `
         [Security.AccessControl.FileSystemRights]::TakeOwnership
     foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
         $sid = $rule.IdentityReference.Value
         if ($rule.IsInherited -or $rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
             $sid -notin $allowed) { throw "Protected clean-up result ACL contains unexpected identity: $sid" }
-        if ($sid -notin @('S-1-5-18', 'S-1-5-32-544') -and
-            ($rule.FileSystemRights -band $dangerous) -ne 0) {
-            throw "Protected clean-up result ACL grants write rights to $sid"
+        if ($sid -in @('S-1-5-18', 'S-1-5-32-544')) {
+            if (($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -ne
+                [Security.AccessControl.FileSystemRights]::FullControl) {
+                throw "Protected clean-up result ACL lacks full control for $sid"
+            }
+        }
+        elseif (($rule.FileSystemRights -band $dangerous) -ne 0 -or
+            ($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadAndExecute) -ne
+                [Security.AccessControl.FileSystemRights]::ReadAndExecute) {
+            throw "Protected clean-up result ACL grants unsafe or insufficient rights to $sid"
         }
         [void]$seen.Add($sid)
     }
@@ -492,6 +502,8 @@ function Test-RunLockSecurity {
 
 function Protect-RunLock {
     param([string]$File, [Security.AccessControl.FileSecurity]$Policy)
+    # An older run.lock, or one an ACL reset touched, may still be readable by the user. Repair it before taking the
+    # lock, so a handle that blocks the lock now cannot be opened again later.
     $sections = [Security.AccessControl.AccessControlSections]::Owner -bor [Security.AccessControl.AccessControlSections]::Access
     if (Test-RunLockSecurity -Acl ([IO.File]::GetAccessControl($File, $sections))) { return }
     [IO.File]::SetAccessControl($File, $Policy)
@@ -508,6 +520,7 @@ function Open-RunLockFile {
     if ($isTestMode) {
         return [IO.File]::Open($File, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
     }
+    # A new run.lock is created with its final permissions, so the user can never open it, not even for a moment.
     try {
         $stream = [IO.FileStream]::new($File, [IO.FileMode]::OpenOrCreate,
             ([Security.AccessControl.FileSystemRights]::Read -bor [Security.AccessControl.FileSystemRights]::Write),
@@ -515,6 +528,9 @@ function Open-RunLockFile {
     }
     catch {
         $openFailure = $_
+        # A program that holds an older, user-readable run.lock open without sharing blocks this open, but not a
+        # repair: changing permissions needs no access to the contents. Repair it anyway, so that program cannot open
+        # the file again once it lets go, then report the failed open.
         if (Microsoft.PowerShell.Management\Test-Path -LiteralPath $File -PathType Leaf) {
             Protect-RunLock -File $File -Policy (New-RunLockSecurity)
         }
