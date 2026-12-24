@@ -367,7 +367,7 @@ branded Rewindle release.
 | Embedded Python and `backup.py` | Validates configuration, drives Restic, verifies results, records status | Repository through Restic; protected state |
 | `restic.exe` | Creates encrypted snapshots, checks the repository, and restores data | Repository and explicit restore target |
 | `ResticBackuperDashboard.exe` | Selects the engine profile; reads status, logs, history, and configured sources; requests every protected change through UAC and checks each result; validates and requests the fixed backup task after confirmation | Its own per-user presentation store and user-selected diagnostic ZIPs; no configuration or repository writes |
-| `Manage-Sources.ps1` | Validates and transactionally adds/removes future backup sources while holding the run lock; a durable undo journal coordinates atomic per-file replacements | Protected configuration, protected journal, and recovery-tools metadata |
+| `Manage-Sources.ps1` | Validates and transactionally adds/removes future backup sources while holding the run lock; a durable undo journal coordinates atomic per-file replacements. `-Recover` only puts back a change that stopped part-way | Protected configuration, protected journal, and recovery-tools metadata |
 | `Manage-Schedule.ps1` | Applies a reviewed daily or selected-day trigger and supported task settings with fingerprint binding, verification, and rollback | Exact backup task definition only |
 | `Manage-Backup.ps1` | Revalidates the exact active run and protected task, then signals only that run's protected cancellation event | Per-run event signal and bound result file only |
 | `Manage-Repository.ps1` | Copies Restic's own files into held stages, manifest-checks, and atomically activates a reviewed local or explicit DriveFS repository destination; resumes or rolls back interrupted relocation | New repository, separate protected-NTFS recovery-tools destination, protected configuration, the repository record (`repository.json`), and journal |
@@ -634,12 +634,23 @@ remain fatal.
 
 Before replacing any of the four coupled source-metadata files, the manager
 writes and flushes a protected undo journal containing the verified previous
-and proposed bytes for fixed target identities. Each file is then replaced
-atomically and the new set is fully revalidated. Deleting the journal is the
-commit point. A backup refuses to start while a journal is pending; after a
-process termination or restart, the next manager invocation restores and
-verifies the complete previous set before deleting the journal. This avoids
-consuming a mixed live/recovery manifest set after an interrupted change.
+and proposed bytes for fixed target identities, to a temporary file that it then
+renames into place. Each file is then replaced atomically and the new set is
+fully revalidated. Deleting the journal is the commit point. A backup refuses to
+start while a journal is pending; after a process termination or restart, the
+next manager invocation restores and verifies the complete previous set before
+deleting the journal. This avoids consuming a mixed live/recovery manifest set
+after an interrupted change. A journal that is empty or cut off in the middle was
+never complete, so nothing had been replaced: it is removed, but only after the
+current set passes the same checks.
+
+The dashboard shows a pending journal on the Protection page and offers **Repair
+interrupted folder change**, which runs the manager with `-Recover`: it restores,
+reports which folders were not added or removed, and changes nothing else. While
+a key change is unfinished, the manager refuses to add or remove folders, and the
+Protection page points to Recovery readiness. A move of the backup location
+waits for an unfinished folder change. Setup removes a folder change's journal
+left in kept state, because the configuration it belonged to is gone.
 
 Schedule changes follow the same privilege boundary. The dashboard reads Task
 Scheduler as the source of truth, previews the requested policy, and launches a
@@ -741,7 +752,27 @@ delegates classification to Restic and removes only locks Restic confirms are
 stale. Key rotation adds and proves a new repository key before switching the
 DPAPI envelope and recovery document; the prior key and document remain
 available for rollback, and an interrupted local publication is resumed from a
-protected journal.
+protected journal. A key change that fails before anything on the computer has
+changed removes that journal again, so backups are not paused over it. Resuming
+does not depend on the other checks, and stale-lock cleanup runs beside the
+pending journal. A journal stays valid when the configuration has since moved to
+a newer generation of the same plan and repository. When Setup finds one in kept
+state, it finishes it; if that is impossible and the journal belongs to other
+backups, Setup stops and says so.
+
+The recovery key names the repository folder. A move of the backup location
+rewrites that line in the current key, and in retained previous keys that named
+the same folder, and puts it back if the move is undone. For a move made before
+this, readiness warns and **Update recovery key** rewrites the line, after the
+elevated helper has proved the key opens the backups. The rotation rollback
+record is bound to the repository and plan it was made for, not to a
+configuration generation, so folder changes and moves leave it valid.
+
+A repair or key helper's exit code says why it stopped (another job running, a
+different Windows account, keys that differ, changed program files, an
+unreachable location and so on), and the dashboard turns it into one sentence.
+When the backup folder cannot be reached, readiness says so as its own failed
+check, leaves out the checks that need it, and still runs the rest.
 
 Each launcher run creates a cryptographically random manual-reset cancellation
 event whose DACL permits only SYSTEM and Administrators to signal it. The event
@@ -822,7 +853,8 @@ engine profile have no clean-up. The requests, records and checks are in
   the program cannot open the file again once it lets go.
 - A pending protected source-update journal makes backup runs fail closed. The
   next elevated source-manager invocation uses its undo records to restore and
-  verify the complete pre-change metadata set before normal work continues.
+  verify the complete pre-change metadata set before normal work continues; the
+  dashboard offers that as its own action.
 - Pending source-update, repository-relocation, plan-migration, or
   credential-rotation journals block other protected mutations. Recovery is an
   explicit state, not a best-effort background cleanup.

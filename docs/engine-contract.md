@@ -68,6 +68,7 @@ helper is held to the same rules.
 | Action | Manager arguments | Digest fields (after the domain and SID) | Result folder, fields the dashboard binds | Rewindle | Legacy |
 | --- | --- | --- | --- | --- | --- |
 | Add / remove a protected folder | `-Add <path>` or `-Remove <path>`, `-ResultPath`, `-RequestNonce` | lower-case action, canonical path, nonce | `SourceManagerResults`: `schema_version` 1, `request_nonce`, `request_digest`, `request_user_sid`, `action`, `ok`; on success `plan_id`, `previous_config_generation` = current, `config_generation` = current + 1, `path` = the canonical path | **Ported** (was missing; see section 8) | Yes |
+| Repair a folder change that stopped part-way | `-Recover`, `-ExpectedUserSid`, `-ResultPath`, `-RequestNonce` | `recover`, an empty path, nonce | `SourceManagerResults`: the binding fields above; on success `plan_id`, `previous_config_generation` = `config_generation` = current, `path` null, `recovered` (boolean), `not_added` and `not_removed` (paths) | Yes | No (the dashboard does not offer it) |
 | List snapshots, list a tree, restore, recovery drill | `-Action list_snapshots\|list_tree\|restore\|restore_drill`, `-IncludesBase64`, `-ExpectedConfigSha256`, `-ExpectedPlanId`, `-ExpectedConfigGeneration`, `-AllowLegacyUnbound 0\|1`, `-ResultPath`, `-RequestNonce`, `-RequestDigest`, optional `-SnapshotId`, `-TreePath`, `-Target` | action, config SHA-256, plan, generation, legacy flag, snapshot, tree path, target, includes SHA-256, nonce | `RestoreManagerResults` (+ `<nonce>.json.progress.json`): binding fields, `ok`, `backend_exit_code`, `payload` (`SnapshotList.v1`, `SnapshotTree.v1` or `RestoreReport.v1`), drill evidence (`history_recorded`, canary and sample fields) | Yes | Yes |
 | Restore approval session: any number of snapshot and folder listings and file searches, and at most one restore (section 9). `find_files` is served only here; a single request for it is refused | `-Operation session`, `-ExpectedConfigSha256`, `-ExpectedPlanId`, `-ExpectedConfigGeneration`, `-ResultPath`, `-RequestNonce`, `-RequestDigest`, `-DashboardProcessId`, `-PipeName`, `-SessionTokenSha256`, `-IdleTimeoutSeconds`, `-LifetimeSeconds`, `-ConnectTimeoutSeconds` | `session`, config SHA-256, plan, generation, dashboard PID, pipe name, session-token SHA-256, idle, lifetime and connect timeouts, nonce (domain `RestoreRequest.v3`) | Results on the pipe, each the document above bound to the session's nonce and digest; `RestoreManagerResults\<nonce>.json` records how the session ended (`close_reason`, `operations`) | Yes (advertised in `engine-capabilities.json`) | No |
 | Clean-up of old backups: turn on or off, list what would go, remove a confirmed list (section 10) | `-Action configure\|preview\|apply`; only the arguments the action takes of `-Enabled`, `-KeepDaily`, `-KeepWeekly`, `-KeepMonthly`, `-ExpectedPreviewSha256`, `-ExpectedRemoveSetSha256`, `-ExpectedRemoveCount`, `-ConfirmEarlierChanges`; always `-ExpectedUserSid`, `-ExpectedConfigSha256`, `-ExpectedPlanId`, `-ExpectedConfigGeneration`, `-ResultPath`, `-RequestNonce`, `-RequestDigest` | action, config SHA-256, plan, generation, enabled, daily, weekly, monthly, preview SHA-256, remove-set SHA-256, remove count, earlier-changes confirmation, nonce (an argument the action does not take counts as empty; domain `RetentionRequest.v1`) | `RetentionManagerResults` (+ progress): binding fields, `ok` (true exactly when the exit code is 0), `state`, `refusal_code`, `policy_sha256`, `preview_sha256`, `remove_count`, `removed_count`, `removed_set_sha256`, `removal_unverified`, `prune_completed`, `check_completed`, `check_unfinished`, `history_recorded` | Yes (advertised in `engine-capabilities.json`) | No |
@@ -83,10 +84,16 @@ re-inspects readiness afterwards instead of reading a result file:
 
 | Helper | Extra arguments | Exit codes | Rewindle | Legacy |
 | --- | --- | --- | --- | --- |
-| `credential_repair.py` | — | 0, 2 | Yes | Yes |
-| `stale_lock_repair.py` | — | 0, 3 (locks remain), 2 | Yes | Yes |
-| `key_rotation.py` | — | 0, 3, 2 | Yes | Yes |
+| `credential_repair.py` | optional `--recovery-key-location`: rewrite the folder the recovery key names, nothing else | 0, 2, or a reason below | Yes | Yes (0, 2 only) |
+| `stale_lock_repair.py` | — | 0, 3 (locks remain), 2, or a reason below | Yes | Yes (0, 3, 2) |
+| `key_rotation.py` | — | 0, 3 (rolled back: the current keys are kept), 2, or a reason below | Yes | Yes (0, 3, 2) |
 | `anomaly_review.py` | `--expected-run-id`, `--expected-snapshot-id`, `--expected-evidence-sha256` (SHA-256 of `last-success.json`) | 0, 2 | Yes, scope `anomaly_review_acknowledgement` | Yes, scope `offsite_promotion` |
+
+The first three say why they stopped with the exit code, because their output is not read: 4 busy (another protected job, or
+Restic is running), 5 approved by another Windows account, 6 the saved password and the recovery key differ, 7 the installed
+program files fail the runtime manifest, 8 the configuration changed since the request, 9 another unfinished change is
+waiting, 10 the backup location cannot be reached, 11 the recovery key is missing, unsafe or does not open the backups, 12 a
+key change failed before anything on the computer changed (its journal is removed). Anything else is 2.
 
 **Restore target (Rewindle `restore.py`).** A target inside Windows, either Program Files folder or ProgramData is refused
 with `restore target must not be inside a Windows or program folder`, compared after short names are expanded. No
@@ -183,6 +190,7 @@ than overdue until the task has run since the slot, or for at most 45 minutes af
 | `<state>\retention-history.json` (≤ 1 MiB) | `schema` `<P>.RetentionHistory.v1`, `plan_id`, the newest entry's `request_nonce`, `outcome`, `confirmed_count`, `removed_count`, `prune_completed`, `check_completed`, `check_unfinished`, `removal_unverified`, `free_bytes_before`, `free_bytes_after`; from every entry that removed backups (`removed_count` above 0 or `removal_unverified`) or freed their space (`prune_completed`, or `outcome` `space_pending`), its `finished_utc` and `free_bytes_after` minus `free_bytes_before`, which the Backup location card's forecast takes away (section 10). A record that exists but cannot be trusted leaves the forecast unknown | Yes (written only by `Manage-Retention.ps1`) | Not written |
 | `<state>\retention-confirmed.json` (≤ 2 MiB) | `schema` `<P>.RetentionConfirmed.v1`, `plan_id`, `repository_id`, `request_nonce`, `runs`: the backup runs (`<run>` of each `backup-<run>.jsonl.log`) that were changes to look over when the person last ticked that their files looked right; a later run is not on it, whatever its recorded time (section 10). The dashboard does not read it | Yes (written only by `Manage-Retention.ps1`) | Not written |
 | `<state>\anomaly-acknowledgement.json` | `schema` `<P>.AnomalyReview.v1`, `decision` `approved`, the engine's scope, plan, generation, repository, run, snapshot, evidence hash, `maintenance_hold_remains`, no snapshot or repository modification | Yes | Yes |
+| `<state>\source-update.journal.json`, `<state>\credential-rotation.journal.json` | Presence only: Rewindle's dashboard says that backups are paused and offers **Repair interrupted folder change**, or points to **Resume key rotation**, except while it is making that change itself | Yes | Not read |
 | `<state>\repository-relocation.journal.json` | Presence, protected ACL, size and SHA-256 (gates every mutation). Rewindle's manager also writes `owner_process_id` (integer) and `owner_process_creation_filetime_utc` (the process creation FILETIME as an exact decimal string, like `wrapper_start_filetime`) for the process running the move; a journal without them must keep working. The dashboard reports a running move, not an interrupted one (no Repair, every mutation still gated), while it waits for the manager it started itself, or while `OpenProcess`/`GetProcessTimes` find that same process running; otherwise, and for any journal without valid owner fields, it is an interrupted move as before | Yes | Yes (no owner fields: only a move this dashboard started is reported as running) |
 | `<state>\logs\backup-<run>.jsonl.log`, `dry-run-<run>.jsonl.log` | Run details timeline and failure events (newest 4 MB) | Yes | Yes |
 | Latest direct cloud proof (section 2) | `schema_version` 2, `proof_kind`, `verification_phase` `post_activation`, `verification_mode`, `repository_storage_mode` `google_drivefs_stream`, My Drive paths, repository identities, exact inventory, direct restore, timestamps bound to the latest verified backup | Yes (also bound to `immutable_proof_sha256`, `cloud_verification_assets_manifest_sha256`, `native_capture_mode` `binary_stream_copy`) | Yes (pinned to that edition's single streamed repository) |
@@ -203,6 +211,11 @@ user (60 s, 4 MiB stdout) and binds `schema` `<P>.RecoveryHealth.v1`, plan, gene
 and `last_verification` (both engines; Rewindle adds `repository_storage` and `data_check`). The Rewindle report also has a
 top-level `repository_access` (absent means `password`), which must equal the configuration's, or the dashboard does not use the
 report; for `no_password` it has no `recovery_key` and no `rotation_rollback_key` check (section 11).
+`recovery_key` is `warn` when the key opens the backups but still names a folder they were moved from, which is when the
+window offers **Update recovery key**. The `detail` of a failed `pending_transaction` names the journals. When the backup
+folder cannot be reached, `repository_storage` fails with what to connect and the checks that need the backups are left out.
+A checker that stops before it can read the configuration reports only a failed `health_runtime` check, with no plan,
+generation or repository; the dashboard shows that check's words instead of a report.
 
 ## 6. Dashboard-owned files
 
@@ -524,15 +537,17 @@ child of the engine, the managers and the Google Drive check has its standard in
 | 4 | The configuration says `no_password`, but the backups in that location need a password |
 | 5 | The configuration says `password`, but the backups in that location have none |
 | 6 | The existing backups could not be opened to tell how they open: with `no_password`, `cat config` failed with anything but exit 12; with `password` and no saved password, the read-only look could not tell, or Restic said they need a password but their `keys` folder holds no file (a missing, empty or not yet downloaded folder: no password opens backups that hold no key); the same empty `keys` folder when the saved password did not open them (also `--detect-access` when it can't tell) |
-| 7 | The configuration says `password` and the backups need one, but this PC has no saved password that opens them: no saved password and the read-only look says they need a password, or the saved password did not open them (Restic exit 12) and they do not open without one either; in both the `keys` folder holds at least one file. No new password is ever made for them |
+| 7 | The configuration says `password` and the backups need one, but this PC has no saved password that opens them: no saved password and the read-only look says they need a password, or the saved password did not open them (Restic exit 12) and they do not open without one either; in both the `keys` folder holds at least one file. No new password is ever made for them. A saved password that cannot be decrypted counts as none: it is written again from a recovery key that opens the backups, the old file being renamed aside, and new backups in another location get a new one |
+| 8 | An unfinished key change left in kept state belongs to other backups and could not be finished; its journal is kept and no new backup is made |
 | 20, 21, 22 | `--detect-access` only: the backups open without a password (20), need one (21), or are not there (22) |
 
-Exit 4, 5, 6 and 7 print one plain line on stderr ("The backups in this location don't match the choice made in Setup." for 4
-and 5, "Setup couldn't open the backups in this location." for 6, "This PC has nothing saved that opens the backups in this
-location." for 7) with none of Restic's text, and write nothing (the secret, the key, the recovery tools and `repository.json`
-are not created or changed); the installer undoes its own changes and leaves the backups as they were. It words them for the
+Exit 4, 5, 6, 7 and 8 print one plain line on stderr ("The backups in this location don't match the choice made in Setup." for
+4 and 5, "Setup couldn't open the backups in this location." for 6, "This PC has nothing saved that opens the backups in this
+location." for 7, "An unfinished change to the keys of earlier backups is waiting." for 8) with none of Restic's text. 4 to 7
+write nothing (the secret, the key, the recovery tools and `repository.json` are not created or changed), and 8 makes no new
+password, key or backups; the installer undoes its own changes and leaves the backups as they were. It words them for the
 person itself (`docs/setup-contract.md`): 4 and 5 are `repository_access_mismatch`, 6 is `repository_access_unreadable`, 7 is
-`repository_password_unavailable`. In `no_password` mode an existing backup (a `config` file) is opened with `cat config`
+`repository_password_unavailable`, 8 is `repository_access_rotation_pending`. In `no_password` mode an existing backup (a `config` file) is opened with `cat config`
 through `restic_base`: exit 0 goes on, Restic exit 12 returns 4, anything else returns 6. A new one is created with
 `init --repository-version 2` and checked with `cat config`; Restic's `init` text, which always warns about "knowledge of your
 password", is never shown, and `init` is never used as a probe. In `password` mode the old flow runs first, and only where it
