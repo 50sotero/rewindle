@@ -311,7 +311,9 @@ export interface DashboardState {
     provider?: string;
     /** True when a check that is waiting (`Stale`) or running (`InProgress`) is overdue: none has worked for about two days. Additive. */
     checkOverdue?: boolean;
-    /** What to do about a check that failed (`Failed`): the check's own next step, or the host's. Empty for every other state. Additive: an older host does not send it. */
+    /** True when the Google Drive check was set up but its task is gone or turned off (`kind` is then `StatusUnavailable`). Additive. */
+    checkNotScheduled?: boolean;
+    /** What to do about a check that failed (`Failed`) or isn't scheduled: the check's own next step, or the host's. Empty for every other state. Additive: an older host does not send it. */
     nextStep?: string;
   };
   /**

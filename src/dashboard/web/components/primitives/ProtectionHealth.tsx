@@ -115,6 +115,8 @@ export function protectionHealthItems(state: DashboardState, context: HealthCont
   // reports would only be inside the closed disclosure. It is brought up as one line and the disclosure opens with it. A status that
   // could not be read has no current cause to report.
   const cloudProblem = !unavailable && (cloudTone === 'danger' || cloudTone === 'warning');
+  // The check was set up but nothing runs it any more: its own words, with the host's next step.
+  const cloudUnscheduled = !unavailable && !!cloud.checkNotScheduled;
   // A backup with no off-site copy is not a problem and asks for nothing: it is one quiet line, not a card (see `compact`). It names no
   // provider, because nothing says there is one.
   const cloudOptional = !unavailable && cloud.kind === 'NotConfigured';
@@ -173,18 +175,22 @@ export function protectionHealthItems(state: DashboardState, context: HealthCont
     },
     {
       key: 'cloud', label: 'Off-site copy', tone: cloudTone,
-      title: unavailable ? 'Status unavailable' : cloudOverdue?.title || cloudTitles[cloud.kind] || 'Can’t be confirmed yet',
-      detail: unavailable ? 'Rewindle could not read the off-site status just now.' : cloudOverdue?.detail || cloudDetails[cloud.kind] || 'There is no current check result.',
+      title: unavailable ? 'Status unavailable' : cloudUnscheduled ? 'Check not scheduled' : cloudOverdue?.title || cloudTitles[cloud.kind] || 'Can’t be confirmed yet',
+      detail: unavailable ? 'Rewindle could not read the off-site status just now.'
+        // The host says why, and when a check last worked.
+        : cloudUnscheduled ? cloud.detail
+        : cloudOverdue?.detail || cloudDetails[cloud.kind] || 'There is no current check result.',
       timestamp: unavailable || cloudOptional ? '' : cloud.checkedAt,
       timestampLabel: cloudTone === 'success' ? 'Last verified' : 'Last checked',
       // Rewindle checks the off-site copy by itself (nothing on this page starts that check), so there is no button and nothing to wait for.
-      nextStep: cloudOverdue ? cloudOverdue.nextStep
+      nextStep: cloudUnscheduled ? cloud.nextStep?.trim() || ''
+        : cloudOverdue ? cloudOverdue.nextStep
         : cloud.kind === 'Failed' ? cloud.nextStep?.trim() || `Make sure ${provider || 'the off-site location'} is available. Rewindle checks again automatically.`
         : cloud.kind === 'StatusUnavailable' ? 'Rewindle checks again automatically. The details below say what it found.' : '',
-      reason: cloudProblem ? briefReason(cloud.detail) : '',
+      reason: cloudProblem && !cloudUnscheduled ? briefReason(cloud.detail) : '',
       evidence: cloudOptional ? undefined : [cloud.title, cloud.detail, cloud.evidence].filter(Boolean).join('\n\n'),
       // An overdue check already says why and what to do above; its details stay folded.
-      openEvidence: cloudProblem && !cloudOverdue,
+      openEvidence: cloudProblem && !cloudOverdue && !cloudUnscheduled,
       compact: cloudOptional,
     },
     {

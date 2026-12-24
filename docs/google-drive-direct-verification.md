@@ -323,12 +323,20 @@ assets stay (or are put back). Its output names the renamed folder in
 no earlier result, so the dashboard shows the copy as not checked until the next
 run.
 
+Moving the backups to another drive leaves the task registered. It then ends
+without checking anything, removes a failure it recorded before, and checks again
+if the backups move back into Google Drive. The dashboard shows no off-site copy
+meanwhile.
+
 To stop using the check, delete the task `ResticBackuperGoogleDriveSync` in Task
 Scheduler and the folder `C:\ProgramData\ResticBackuperCloudVerification`.
 
-Updating Rewindle removes the verification task and keeps the protected assets.
-Afterwards, register the task again from a same-user elevated Windows
-PowerShell 5.1 session, without `-ProvisionAssets` or any of the sources:
+Updating or reinstalling Rewindle removes the verification task and keeps the
+protected assets, and Setup then registers the task again with them. If it can't,
+Setup says so on its last page, and the dashboard shows **Check not scheduled**
+while the assets exist and the task is missing or turned off. Then register the
+task from a same-user elevated Windows PowerShell 5.1 session, without
+`-ProvisionAssets` or any of the sources:
 
 ```powershell
 $runtime = 'C:\Program Files\ResticBackuper'

@@ -326,6 +326,13 @@ namespace ResticBackuper.Dashboard
             this.reader = new TelemetryReader(
                 options.StateDirectory,
                 !options.UseIsolatedPresentationStore);
+            if (EngineProfile.Current.SchedulesCloudCheck)
+            {
+                CloudCheckTaskProbe cloudCheck = new CloudCheckTaskProbe(
+                    EngineProfile.Current.GoogleDriveSyncTaskName,
+                    EngineProfile.Current.CloudVerificationAssetsManifestPath());
+                this.reader.CloudCheckScheduled = cloudCheck.Read;
+            }
             this.themeResolution = DashboardThemeManager.LoadAndResolve();
             this.themePreference = this.themeResolution.Preference;
             this.motionResolution = DashboardMotion.LoadAndResolve();
@@ -6909,9 +6916,9 @@ namespace ResticBackuper.Dashboard
                 status = new OffsiteStatusView();
             }
 
-            // A check that failed says what to do about it on a line of its own, in the same plain style (the web page words
-            // it as the card's next step, and keeps this text as the details).
-            string offsiteDetail = status.Kind == OffsiteStatusKind.Failed && !string.IsNullOrEmpty(status.NextStep)
+            // A check that failed, or that isn't scheduled, says what to do about it on a line of its own, in the same plain style
+            // (the web page words it as the card's next step, and keeps this text as the details).
+            string offsiteDetail = (status.Kind == OffsiteStatusKind.Failed || status.CheckNotScheduled) && !string.IsNullOrEmpty(status.NextStep)
                 ? status.StatusDetail + "\n" + status.NextStep
                 : status.StatusDetail;
             settingsOffsiteStatus.Text = status.StatusLabel;

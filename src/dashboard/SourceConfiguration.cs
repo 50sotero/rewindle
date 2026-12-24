@@ -148,6 +148,9 @@ namespace ResticBackuper.Dashboard
         // that cannot be used, still loads, so the plan is never refused over a figure the card can do without. "google_drivefs_stream"
         // when the backups are kept in Google Drive for desktop, otherwise "local_ntfs".
         public string RepositoryStorageMode { get; private set; }
+        // True when the configuration says in so many words that the backups are kept on a local drive ("local_ntfs"), as a
+        // move off Google Drive records it. A configuration that does not say reads as local too, but is not counted here.
+        public bool RepositoryDeclaredLocal { get; private set; }
         // minimum_free_gib in bytes, the free space below which the backup service refuses to start a backup; -1 when it is missing or not
         // a usable number.
         public long MinimumFreeBytes { get; private set; }
@@ -373,9 +376,17 @@ namespace ResticBackuper.Dashboard
                 CloudPlaceholderPolicy = cloudPolicy,
                 Sources = sources,
                 RepositoryStorageMode = storageMode,
+                RepositoryDeclaredLocal = DeclaresLocalStorage(document),
                 MinimumFreeBytes = minimumFreeBytes,
                 RepositoryAccess = ReadRepositoryAccess(document)
             };
+        }
+
+        private static bool DeclaresLocalStorage(IDictionary<string, object> document)
+        {
+            object value;
+            return document.TryGetValue("repository_storage_mode", out value) &&
+                string.Equals(value as string, "local_ntfs", StringComparison.Ordinal);
         }
 
         // The "repository_access" a configuration, or a report that echoes it, names: "password" when the key is absent (every

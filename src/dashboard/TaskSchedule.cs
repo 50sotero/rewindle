@@ -596,6 +596,33 @@ namespace ResticBackuper.Dashboard
         }
     }
 
+    // The answer of TaskScheduleReader.IsCloudCheckScheduled for the Off-site copy card, asked at most every 30 seconds: the
+    // card is read about once a second.
+    internal sealed class CloudCheckTaskProbe
+    {
+        private static readonly TimeSpan KeepFor = TimeSpan.FromSeconds(30);
+        private readonly string taskName;
+        private readonly string assetsManifestPath;
+        private Stopwatch age;
+        private bool? answer;
+
+        internal CloudCheckTaskProbe(string taskName, string assetsManifestPath)
+        {
+            this.taskName = taskName;
+            this.assetsManifestPath = assetsManifestPath;
+        }
+
+        internal bool? Read()
+        {
+            if (age == null || age.Elapsed >= KeepFor)
+            {
+                answer = TaskScheduleReader.IsCloudCheckScheduled(taskName, assetsManifestPath);
+                age = Stopwatch.StartNew();
+            }
+            return answer;
+        }
+    }
+
     internal static class TaskScheduleReader
     {
         // The engine's identities (task, install folder, launcher) come from the active engine profile.
@@ -1267,6 +1294,59 @@ namespace ResticBackuper.Dashboard
             catch (Exception)
             {
                 lastTaskResult = null;
+            }
+        }
+
+        // Whether the nightly Google Drive check is scheduled. Only a check that was set up (its list of protected assets
+        // exists) can be missing: false when its task is gone or turned off, true when it is there, null when that can't be told.
+        // Read-only.
+        internal static bool? IsCloudCheckScheduled(string taskName, string assetsManifestPath)
+        {
+            object service = null;
+            object folder = null;
+            object task = null;
+            try
+            {
+                if (string.IsNullOrEmpty(assetsManifestPath) || !File.Exists(assetsManifestPath))
+                {
+                    return null;
+                }
+                Type serviceType = Type.GetTypeFromProgID("Schedule.Service", false);
+                if (serviceType == null)
+                {
+                    return null;
+                }
+                service = Activator.CreateInstance(serviceType);
+                InvokeCom(service, "Connect", BindingFlags.InvokeMethod, new object[0]);
+                folder = InvokeCom(service, "GetFolder", BindingFlags.InvokeMethod, new object[] { "\\" });
+                try
+                {
+                    task = InvokeCom(folder, "GetTask", BindingFlags.InvokeMethod, new object[] { taskName });
+                }
+                catch (TargetInvocationException error)
+                {
+                    // ERROR_FILE_NOT_FOUND, which .NET raises as FileNotFoundException: there is no such task.
+                    if (error.InnerException is FileNotFoundException ||
+                        (error.InnerException != null && Marshal.GetHRForException(error.InnerException) == unchecked((int)0x80070002)))
+                    {
+                        return false;
+                    }
+                    return null;
+                }
+                // TASK_STATE_DISABLED.
+                return Convert.ToInt32(
+                    InvokeCom(task, "State", BindingFlags.GetProperty, null),
+                    CultureInfo.InvariantCulture) != 1;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+            finally
+            {
+                ReleaseCom(task);
+                ReleaseCom(folder);
+                ReleaseCom(service);
             }
         }
 

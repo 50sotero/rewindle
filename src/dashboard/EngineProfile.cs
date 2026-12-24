@@ -148,6 +148,9 @@ namespace ResticBackuper.Dashboard
         // so with it the card shows only what the dashboard reads itself (free space, the drive's size and the engine's reserve) and
         // says that the forecast isn't available with that backup program.
         public bool ForecastsBackupSpace { get; private set; }
+        // The Rewindle installer registers a nightly Google Drive check, so a check that was set up and whose task is gone is
+        // one Rewindle can say is not scheduled. The legacy personal edition's check is its own to manage.
+        public bool SchedulesCloudCheck { get; private set; }
 
         internal static EngineProfile Rewindle
         {
@@ -381,6 +384,16 @@ namespace ResticBackuper.Dashboard
                 : Path.Combine(programData, CloudVerificationDirectoryName, CloudVerificationProofRelativePath);
         }
 
+        // The list of the check's protected assets, which exists once the check was set up, or an empty string when ProgramData
+        // cannot be located.
+        internal string CloudVerificationAssetsManifestPath()
+        {
+            string programData = FolderRoots.ProgramData;
+            return string.IsNullOrWhiteSpace(programData)
+                ? string.Empty
+                : Path.Combine(programData, CloudVerificationDirectoryName, "assets-manifest.json");
+        }
+
         // The failure record of the nightly check, or an empty string when the engine writes none or ProgramData cannot be located.
         internal string CloudVerificationFailurePath()
         {
@@ -584,6 +597,7 @@ namespace ResticBackuper.Dashboard
             });
             profile.CloudProofRequiresAssetBinding = true;
             profile.ForecastsBackupSpace = true;
+            profile.SchedulesCloudCheck = true;
             profile.AnomalyReview = new AnomalyReviewWording
             {
                 ButtonHelp = "Far more changed in this backup than usual. If that's expected, confirm it here. This doesn't delete or change any backup.",
@@ -632,6 +646,7 @@ namespace ResticBackuper.Dashboard
             profile.AnomalyReviewScopes = Array.AsReadOnly(new[] { "offsite_promotion" });
             profile.CloudProofRequiresAssetBinding = false;
             profile.ForecastsBackupSpace = false;
+            profile.SchedulesCloudCheck = false;
             profile.AnomalyReview = new AnomalyReviewWording
             {
                 ButtonHelp = "Far more changed in this backup than usual, so sending it to your off-site copy is on hold. If that's expected, approve it here. Nothing is deleted.",
