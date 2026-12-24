@@ -1945,6 +1945,7 @@ def record_start_failure(
     *,
     default_code: str,
     config: dict[str, Any] | None = None,
+    exit_code: int = 1,
 ) -> None:
     """Leave a failed run on record for an error raised before the run could record anything itself.
 
@@ -1997,7 +1998,7 @@ def record_start_failure(
             "scheduled": bool(args.scheduled),
             "app_name": BACKUP_APP_NAME,
             "app_version": BACKUP_APP_VERSION,
-            "exit_code": 1,
+            "exit_code": exit_code,
             "failure": str(error),
             "failure_phase": "initialization",
             "failure_code": code,
@@ -2051,7 +2052,13 @@ def run(argv: list[str] | None = None) -> int:
             config, run_lock = load_config_under_lock(
                 args.config, require_repository=False
             )
-        except (RunLockUnavailable, SourceUpdateJournalPresent) as error:
+        except RunLockUnavailable as error:
+            print(f"BACKUP NOT STARTED: {error}", file=sys.stderr)
+            return 75
+        except SourceUpdateJournalPresent as error:
+            # The folder manager holds the run lock for as long as it changes anything, and this was found under that
+            # lock: the change was cut short. Recorded, or every backup stops with nothing in Activity or the logs.
+            record_start_failure(args, error, default_code="unfinished_folder_change", exit_code=75)
             print(f"BACKUP NOT STARTED: {error}", file=sys.stderr)
             return 75
         except Exception as error:

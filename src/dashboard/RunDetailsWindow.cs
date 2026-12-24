@@ -528,6 +528,8 @@ namespace ResticBackuper.Dashboard
                     return "Check that your drives are connected and unlocked, then choose Back up now. If it still fails: " + EngineProfile.Current.ReinstallAdvice();
                 case "unfinished_change":
                     return "Choose the repair Rewindle offers, then Back up now. If it offers none, use Save problem report in Settings.";
+                case "unfinished_folder_change":
+                    return "Add or remove a folder under Protected folders on Protection: Rewindle first undoes the unfinished change, then makes yours. Check the list, then choose Back up now. If that fails, use Save problem report in Settings.";
                 case "cooperative_cancellation":
                     return "Nothing to repair. Choose Back up now when you want to run it again.";
             }

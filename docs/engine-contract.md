@@ -562,7 +562,10 @@ was. The stdout summary adds `repository_access` and gives `secret_file` and `re
 10 there), `repository_storage_unavailable`, `volume_identity_mismatch`, `repository_low_space` and `state_low_space` (the
 drive with `<state>` is nearly full) are also recorded when a step after the checks fails and a second look at the drives finds
 that cause; `failure` keeps the step's own error, and the log's `failure` event adds `found_after_failure`.
-`program_file_missing`, `configuration_unavailable` and `unfinished_change` mark a run that stopped before it could begin.
+`program_file_missing`, `configuration_unavailable`, `unfinished_change` and `unfinished_folder_change` mark a run that
+stopped before it could begin. `unfinished_folder_change` is an Add or Remove folder cut short
+(`source-update.journal.json`; the folder manager's next Add or Remove rolls it back first): that run is recorded too, and
+still exits 75.
 
 **Failure code `repository_access_mismatch`.** When `backup.py` authenticates backups whose configuration says `no_password`
 and Restic exits 12, the run fails with `failure_code` `repository_access_mismatch`, `failure_phase`

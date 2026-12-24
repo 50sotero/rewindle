@@ -2140,11 +2140,15 @@ namespace ResticBackuper.Dashboard
                 return false;
             }
             bool changed = false;
-            // The backup after a cut-short one names it (interrupted_run), for a dashboard that wasn't open to see it.
+            // The backup after a cut-short one names it (interrupted_run), for a dashboard that wasn't open to see it. It
+            // carries no counts, so a run this history already has is left as it was recorded.
             IDictionary<string, object> before = GetDictionary(status, "interrupted_run");
+            string beforeId = CleanIdentifier(GetString(before, "run_id", string.Empty), 100);
             DateTime startedUtc;
             DateTime lastUpdateUtc;
-            if (before != null && TryGetUtc(before, "started_utc", out startedUtc))
+            if (before != null && TryGetUtc(before, "started_utc", out startedUtc)
+                && !historyRecords.Any(item => item.TypeKey == "backup"
+                    && string.Equals(item.RunId, beforeId, StringComparison.OrdinalIgnoreCase)))
             {
                 changed |= RecordInterrupted(before, TryGetUtc(before, "last_update_utc", out lastUpdateUtc)
                     ? (lastUpdateUtc - startedUtc).TotalSeconds
@@ -2574,6 +2578,8 @@ namespace ResticBackuper.Dashboard
                     return "Rewindle couldn\u2019t get its backup settings ready, so the backup didn\u2019t start. Check that your drives are connected and unlocked, then try again.";
                 case "unfinished_change":
                     return "An earlier change to your backup setup was cut short, so backups wait until it is repaired. Choose the repair Rewindle offers, or save a problem report in Settings.";
+                case "unfinished_folder_change":
+                    return "A change to your protected folders was cut short, so backups wait until it is undone. Add or remove a folder on Protection, and Rewindle undoes it first.";
                 default:
                     return string.Empty;
             }

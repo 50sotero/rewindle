@@ -1038,14 +1038,16 @@ namespace ResticBackuper.Dashboard
             string status = view.PreviewStatus;
             string blocked = view.BlockedReason ?? string.Empty;
             // The dashboard knows some reasons before the engine is asked again: a list made before the latest backup is
-            // not offered when that backup already shows why clean-up has to wait.
+            // not offered when that backup already shows why clean-up has to wait. Unconfirmed changes of an earlier
+            // backup are not such a reason: the engine holds clean-up for the latest backup only, and its list asks about
+            // the earlier ones.
             TelemetrySnapshot snapshot = lastSnapshot;
             string live = string.Empty;
             if (snapshot != null && !snapshot.IsActive)
             {
                 live = snapshot.LastVerifiedFinishedUtc == null ? "no_verified_backup"
                     : snapshot.IsFailure || snapshot.IsCancelled ? "last_backup_not_verified"
-                    : snapshot.HasMaintenanceHold ? "change_review_open"
+                    : snapshot.HasMaintenanceHold && !snapshot.ReviewIsEarlierRun ? "change_review_open"
                     : string.Empty;
             }
             if (live.Length > 0 && status != "error" && status != "blocked")
