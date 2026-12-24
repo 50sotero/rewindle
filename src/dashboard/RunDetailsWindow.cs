@@ -34,6 +34,8 @@ namespace ResticBackuper.Dashboard
         public string ExitCode { get; set; }
         public string SnapshotId { get; set; }
         public string Failure { get; set; }
+        // Figures the engine recorded with the failure (status.json "failure_details"), or null.
+        public IDictionary<string, object> FailureDetails { get; set; }
         public string Remediation { get; set; }
         public string LogPath { get; set; }
         public IList<string> AffectedPaths { get; set; }
@@ -163,7 +165,7 @@ namespace ResticBackuper.Dashboard
                 ApplyLog(details, logPath);
             }
             details.Remediation = Remediation(details.FailureCode, details.Phase, configuration.RepositoryAccess,
-                EngineProfile.Current.OffersCleanUp(configuration.RepositoryStorageMode));
+                EngineProfile.Current.OffersCleanUp(configuration.RepositoryStorageMode), details.FailureDetails);
             return details;
         }
 
@@ -176,6 +178,7 @@ namespace ResticBackuper.Dashboard
                 ReadString(status, "phase_at_cancel_request"),
                 ReadString(status, "state"));
             details.FailureCode = ReadString(status, "failure_code");
+            details.FailureDetails = ReadDictionary(status, "failure_details");
             details.ExitCode = FirstNonEmpty(
                 ReadScalar(status, "exit_code"),
                 ReadScalar(status, "backup_exit_code"),
@@ -294,6 +297,7 @@ namespace ResticBackuper.Dashboard
                     ReadString(document, "failure_phase"), details.Phase);
                 details.FailureCode = FirstNonEmpty(
                     ReadString(document, "failure_code"), details.FailureCode);
+                details.FailureDetails = ReadDictionary(document, "failure_details") ?? details.FailureDetails;
                 details.Failure = FirstNonEmpty(
                     CleanDetail(ReadString(document, "error")), details.Failure);
                 foreach (string path in ReadStringCollection(document, "affected_paths"))
@@ -436,7 +440,8 @@ namespace ResticBackuper.Dashboard
         // repositoryAccess is how these backups are opened (SourceConfiguration.RepositoryAccess): only a backup with a password has a
         // saved password to blame, so every other value, null (not known) included, gets the words that claim nothing about one.
         // offersCleanUp is whether Old backups can make room on the backup location.
-        private static string Remediation(string failureCode, string phase, string repositoryAccess, bool offersCleanUp)
+        private static string Remediation(string failureCode, string phase, string repositoryAccess, bool offersCleanUp,
+            IDictionary<string, object> failureDetails)
         {
             switch (failureCode)
             {
@@ -444,6 +449,18 @@ namespace ResticBackuper.Dashboard
                     return "Plug in the drive that holds these folders and make sure you can open them, then choose Back up now.";
                 case "source_folder_is_link":
                     return "A folder listed below was replaced by a link (a junction or symbolic link). Either put the real folder back there, or add the folder the link points to under Protected folders and then remove the old one.";
+                case "source_volume_mismatch":
+                    return "If you replaced or reformatted that drive and your files are back on it, open Protection, choose This is the new drive beside the folder, then choose Back up now. Otherwise plug the original drive back in.";
+                case "source_whole_drive":
+                    return "Open Protection, stop backing up the whole drive, then add the folders on it that you want. If the drive is your only folder, first add a folder from another drive.";
+                case "source_online_only":
+                    long onlineOnly;
+                    return (TryReadCount(failureDetails, "cloud_only_count", out onlineOnly) && onlineOnly > 0
+                            ? "Files and folders that are only in the cloud: " + TelemetryFormat.FormatCount(onlineOnly) + " (some are listed below). "
+                            : "Some of the files that are only in the cloud are listed below. ") +
+                        "In OneDrive or the app that keeps them, right-click them or their folder, choose Always keep on this device, wait for them to download, then choose Back up now.";
+                case "drive_cache_low_space":
+                    return TelemetryFormat.DescribeDriveCacheSpace(failureDetails) + " Free up space on that drive (your backup location doesn't need changing), then choose Back up now.";
                 case "volume_identity_mismatch":
                     return "Reconnect the original drive. Rewindle stopped because the drive using this letter looks like a different one; don't carry on until you're sure it's the right drive." +
                         EngineProfile.Current.NewDriveLetterAdvice();

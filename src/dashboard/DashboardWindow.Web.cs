@@ -99,6 +99,10 @@ namespace ResticBackuper.Dashboard
             new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         private long webSourceExistenceNextProbeAt;
         private bool webSourceExistenceProbeInFlight;
+        // The serial of the volume that answers at each protected folder's drive letter, probed with the above ("" when none
+        // answers): a folder on another drive than the one it was protected on is offered "This is the new drive".
+        private Dictionary<string, string> webSourceDriveSerial =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         private void MountWebPresentation(Grid shell, FrameworkElement nativeRoot)
         {
@@ -1015,6 +1019,7 @@ namespace ResticBackuper.Dashboard
                  string.Equals(command, "removeSource", StringComparison.Ordinal) ||
                  string.Equals(command, "leaveOut", StringComparison.Ordinal) ||
                  string.Equals(command, "includeAgain", StringComparison.Ordinal) ||
+                 string.Equals(command, "acceptDrive", StringComparison.Ordinal) ||
                  string.Equals(command, "editSchedule", StringComparison.Ordinal) ||
                  string.Equals(command, "changeRepository", StringComparison.Ordinal) ||
                  string.Equals(command, "repairRepository", StringComparison.Ordinal) ||
@@ -1243,6 +1248,19 @@ namespace ResticBackuper.Dashboard
                     return false;
                 }
                 IncludeAgain(SourceConfiguration.NormalizePath(path));
+                return true;
+            }
+            if (string.Equals(command, "acceptDrive", StringComparison.Ordinal))
+            {
+                string path = WebReadString(payload, "path", 4096);
+                if (!EngineProfile.Current.AcceptsNewDrive)
+                {
+                    error = "This backup program can't record a new drive for a folder.";
+                    return false;
+                }
+                // The same things hold a folder change back as for Add folder.
+                if (!CheckWebAction(addSourceButton, out error)) return false;
+                OnAcceptNewDrive(path);
                 return true;
             }
             if (string.Equals(command, "retrySourceChange", StringComparison.Ordinal))
@@ -2035,6 +2053,14 @@ namespace ResticBackuper.Dashboard
                 item["canRemove"] = !source.IsProtectedCanary &&
                     FindRemoveSourceButton(source.SourcePath) != null &&
                     FindRemoveSourceButton(source.SourcePath).IsEnabled;
+                string serial;
+                bool driveChanged = exists &&
+                    webSourceDriveSerial.TryGetValue(source.SourcePath ?? string.Empty, out serial) && serial.Length > 0 &&
+                    !string.Equals(serial, source.ExpectedVolumeSerial, StringComparison.OrdinalIgnoreCase);
+                item["driveChanged"] = driveChanged;
+                // A clean-up step leaves the Add folder button itself as it is, so it is asked about here too.
+                item["canAcceptDrive"] = driveChanged && EngineProfile.Current.AcceptsNewDrive &&
+                    !retentionOperationInProgress && addSourceButton != null && addSourceButton.IsEnabled;
                 item["detail"] = source.RoleLabel + "  •  " + source.ShortPath;
                 // What the person left out of this folder, each with its path inside it, and whether that list can be changed now.
                 // The earlier personal edition cannot leave anything out, so the page offers nothing for it.
@@ -2046,7 +2072,7 @@ namespace ResticBackuper.Dashboard
                         { "path", path },
                         { "relative", path.Substring(prefix) }
                     }).ToList();
-                    item["canLeaveOut"] = !source.IsProtectedCanary &&
+                    item["canLeaveOut"] = !source.IsProtectedCanary && !retentionOperationInProgress &&
                         addSourceButton != null && addSourceButton.IsEnabled;
                 }
                 else
@@ -2096,6 +2122,7 @@ namespace ResticBackuper.Dashboard
         {
             webSourceExistenceProbeInFlight = true;
             Dictionary<string, bool> probed = null;
+            Dictionary<string, string> serials = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 probed = await Task.Run(delegate
@@ -2114,6 +2141,7 @@ namespace ResticBackuper.Dashboard
                             exists = false;
                         }
                         values[path] = exists;
+                        serials[path] = exists ? SourceConfiguration.ReadVolumeSerial(path) : string.Empty;
                     }
                     return values;
                 });
@@ -2134,13 +2162,19 @@ namespace ResticBackuper.Dashboard
             bool changed = false;
             foreach (KeyValuePair<string, bool> item in probed)
             {
-                if (IsWebSourceAvailable(item.Key) != item.Value)
+                string serial;
+                string previous;
+                serials.TryGetValue(item.Key, out serial);
+                webSourceDriveSerial.TryGetValue(item.Key, out previous);
+                if (IsWebSourceAvailable(item.Key) != item.Value ||
+                    !string.Equals(serial ?? string.Empty, previous ?? string.Empty, StringComparison.Ordinal))
                 {
                     changed = true;
                     break;
                 }
             }
             webSourceExistence = probed;
+            webSourceDriveSerial = serials;
             if (changed)
             {
                 PublishWebPresentationState();

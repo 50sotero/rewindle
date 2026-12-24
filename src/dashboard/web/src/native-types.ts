@@ -4,6 +4,8 @@ export type MotionPreference = 'System' | 'Full' | 'Reduced';
 export type CommandName = 'ready' | 'refresh' | 'navigate' | 'setTheme' | 'togglePreview'
   | 'setMotion' | 'setZoom'
   | 'backupNow' | 'cancelBackup' | 'addSource' | 'removeSource' | 'leaveOut' | 'includeAgain' | 'editSchedule'
+  // A protected folder whose drive was replaced or reformatted: the host asks, then records the drive that is there now.
+  | 'acceptDrive'
   | 'changeRepository' | 'repairRepository' | 'repairFolderChange' | 'reviewChanges' | 'openRestore'
   | 'checkReadiness' | 'selectRun' | 'viewRunDetails' | 'exportDiagnostics'
   | 'retrySourceChange' | 'dismissSourceChange' | 'closeRunDetails'
@@ -35,7 +37,7 @@ export type CommandName = 'ready' | 'refresh' | 'navigate' | 'setTheme' | 'toggl
  */
 export const PROTECTED_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>([
   'backupNow', 'cancelBackup', 'addSource', 'removeSource', 'leaveOut', 'includeAgain', 'editSchedule', 'changeRepository', 'repairRepository',
-  'reviewChanges', 'openRestore', 'checkReadiness', 'retrySourceChange', 'repairFolderChange',
+  'reviewChanges', 'openRestore', 'checkReadiness', 'retrySourceChange', 'repairFolderChange', 'acceptDrive',
   'browseSourcePicker', 'validateSourcePath', 'confirmSourcePicker',
   'restoreFlowBrowseSnapshots', 'restoreFlowBrowseFiles', 'restoreFlowBrowseDestination', 'restoreFlowValidateDestination',
   'restoreFlowSelectPaths', 'restoreFlowReview', 'restoreFlowStart', 'restoreFlowCancel', 'restoreFlowRetry', 'restoreFlowNavigate',
@@ -59,10 +61,15 @@ export interface SourceState {
   canLeaveOut?: boolean;
   /** Set when the backup program cannot leave anything out (the earlier personal edition), so nothing is offered. */
   leaveOutUnsupported?: boolean;
+  /** Another drive answers at this folder's letter than the one it was protected on, so backups refuse it. Additive. */
+  driveChanged?: boolean;
+  /** `This is the new drive` can be pressed for it now. */
+  canAcceptDrive?: boolean;
 }
 export interface SourcePickerState {
   open: boolean; path: string; name: string;
-  status: 'idle' | 'checking' | 'ready' | 'duplicate' | 'covered' | 'invalid' | 'busy' | 'succeeded' | 'cancelled' | 'failed';
+  /** `unconfirmed`: the folder change ran, but whether it was made could not be read. */
+  status: 'idle' | 'checking' | 'ready' | 'duplicate' | 'covered' | 'invalid' | 'busy' | 'succeeded' | 'cancelled' | 'failed' | 'unconfirmed';
   message: string;
   suggestions: { name: string; path: string; protected: boolean }[];
 }

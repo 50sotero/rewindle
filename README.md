@@ -114,8 +114,10 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
 - **Back up now**, live progress (throughput, elapsed time, estimate), and
   **Cancel backup**, which asks Restic to stop cooperatively. Existing
   snapshots are never touched.
-- Protected folders: **Add folder** checks a folder before it is saved;
-  removing one stops future backups of it and keeps its old snapshots.
+- Protected folders: **Add folder** checks a folder before it is saved (a whole
+  drive, or a folder Rewindle always leaves out, is refused); removing one stops
+  future backups of it and keeps its old snapshots. If a folder's drive is
+  replaced or reformatted, **This is the new drive** lets backups use it again.
 - **Leave something out…** under a protected folder stops backing up one folder
   or file inside it, such as virtual machine disks or raw recordings. What is
   left out is listed under its folder, where **Include again** brings it back.
@@ -366,9 +368,9 @@ High Contrast.
 </p>
 
 - **Protected folders** lists your Windows folders with their sizes, measured
-  while you look. Add any other folder; a folder that is missing, inside another
-  chosen folder, or full of online-only OneDrive files is explained in plain
-  words.
+  while you look. Add any other folder; a folder that is missing, a whole drive,
+  inside another chosen folder, in OneDrive, full of online-only files, or one
+  Rewindle always leaves out is explained in plain words.
 - **Backup location** shows each drive with its free space and says which one
   is the Windows drive, which is on the same disk as Windows, and which can't
   hold backups and why. It checks that your folders fit, and offers Google

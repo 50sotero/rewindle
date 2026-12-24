@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows;
@@ -241,6 +242,8 @@ namespace ResticBackuper.Dashboard
                         : "This folder (or a folder above it) is a link that Rewindle won't follow. Choose the real folder instead.");
             }
 
+            DriveType driveType;
+            string driveFormat;
             try
             {
                 DriveInfo drive = new DriveInfo(Path.GetPathRoot(normalized));
@@ -251,6 +254,8 @@ namespace ResticBackuper.Dashboard
                         normalized,
                         "That folder is on a drive that isn't ready, or isn't a hard drive or USB drive on this PC, so it can't be backed up.");
                 }
+                driveType = drive.DriveType;
+                driveFormat = drive.DriveFormat;
             }
             catch
             {
@@ -264,6 +269,26 @@ namespace ResticBackuper.Dashboard
                 return InvalidSourcePickerPath(
                     normalized,
                     "Rewindle can't read its backup settings right now. Try again.");
+            }
+
+            // The folder tool's own drive rules (Assert-SourceDrive and Assert-SourceIsNotWholeDrive in Manage-Sources.ps1), said now
+            // rather than after the Windows prompt.
+            if (configuration.UseVss && !SupportsOpenFileBackup(driveType, driveFormat))
+            {
+                return InvalidSourcePickerPath(
+                    normalized,
+                    "This folder is on a USB stick, a memory card or a drive that isn't formatted as NTFS, so Rewindle can't back it up " +
+                    "while files are open. Move the folder to one of this PC's own NTFS drives, such as the one Windows is on" +
+                    (EngineProfile.Current.Id == EngineProfile.RewindleId
+                        ? ", or turn off open-file backup in Rewindle Setup (Reinstall or repair)."
+                        : "."));
+            }
+            if (IsWholeProtectedDrive(normalized, driveFormat))
+            {
+                return InvalidSourcePickerPath(
+                    normalized,
+                    "Rewindle can't back up a whole drive, because Windows keeps folders on it that no backup can open. " +
+                    "Choose the folders on it instead.");
             }
 
             foreach (BackupSourceView source in configuration.Sources)
@@ -317,14 +342,20 @@ namespace ResticBackuper.Dashboard
                                 source.DisplayName + "\". You don't need to add it."
                         };
                     }
+                    // The folder tool keeps at least one folder of the person's own, so when all of them are inside this one, another
+                    // has to be there before they can go.
+                    bool holdsEveryFolder = configuration.Sources.All(
+                        item => item.IsProtectedCanary || IsWithinPath(item.SourcePath, normalized));
                     return new SourcePickerValidation
                     {
                         Status = "invalid",
                         Path = normalized,
                         Name = new BackupSourceView(normalized, false).DisplayName,
                         Message = "This folder contains \"" + source.DisplayName + "\", which is already in your backup. " +
-                            "To back up the larger folder instead, remove \"" + source.DisplayName +
-                            "\" (and any other folders inside this one) first, then add this one."
+                            "To back up the larger folder instead, " +
+                            (holdsEveryFolder ? "first add a folder from somewhere outside it, then " : string.Empty) +
+                            "stop backing up \"" + source.DisplayName +
+                            "\" (and any other folders inside this one), then add this one."
                     };
                 }
             }
@@ -340,6 +371,16 @@ namespace ResticBackuper.Dashboard
                 }
             }
 
+            string leftOut = FindExclusionRule(normalized, ReadExclusionLines(configuration));
+            if (leftOut != null)
+            {
+                return InvalidSourcePickerPath(
+                    normalized,
+                    "Nothing in this folder would be backed up: Rewindle always leaves out \"" +
+                    (leftOut.StartsWith("**/", StringComparison.Ordinal) ? leftOut.Substring(3) : leftOut) +
+                    "\", and this folder is one, or is inside one. Choose a folder outside it.");
+            }
+
             // Under the plan's "strict" cloud placeholder policy the backup refuses a folder that holds files kept only in the cloud, so say
             // so now, not on the first backup; an "allow" plan backs such a folder up, so it is not scanned. The walk is bounded: a folder
             // too big to finish in time is let through, never refused on a guess.
@@ -350,11 +391,16 @@ namespace ResticBackuper.Dashboard
                 OnlineOnlyScanTimeLimit,
                 delegate(FileSystemInfo entry) { return entry.Attributes; }).Found)
             {
+                // Downloading them helps a folder that only holds cloud files. It doesn't help one inside OneDrive, which the folder
+                // tool refuses however its files are kept.
                 return InvalidSourcePickerPath(
                     normalized,
-                    "Some files in this folder are stored only in the cloud (OneDrive or a similar app). Rewindle can only back up files that are on this PC, " +
-                    "so backups of this folder would fail. In that app, right-click the folder, choose \"Always keep on this device\", " +
-                    "wait for the files to download, then choose Check folder.");
+                    IsInsideOneDrive(normalized)
+                        ? "This folder is inside OneDrive, and Rewindle can't back up OneDrive folders yet. " +
+                            "Choose a folder that isn't in OneDrive, or move the files out of OneDrive first."
+                        : "Some files in this folder are stored only in the cloud (OneDrive or a similar app). Rewindle can only back up files " +
+                            "that are on this PC, so backups of this folder would fail. In that app, right-click those files or their folder, " +
+                            "choose \"Always keep on this device\", wait for them to download, then choose Check folder.");
             }
 
             BackupSourceView view = new BackupSourceView(normalized, false);
@@ -366,6 +412,92 @@ namespace ResticBackuper.Dashboard
                 Message = "Ready to add. After you choose Add folder, Windows asks for your permission (\"Do you want to allow this app to make changes to your device?\"). " +
                     "It may say \"Windows PowerShell\": that is Rewindle's helper, so choose Yes. No backup starts now."
             };
+        }
+
+        // Open-file backup (Windows' Volume Shadow Copy) is only used on fixed NTFS drives.
+        internal static bool SupportsOpenFileBackup(DriveType type, string format)
+        {
+            return type == DriveType.Fixed && string.Equals(format, "NTFS", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // The top of a drive that keeps permissions: it holds System Volume Information and other folders that no backup can open.
+        internal static bool IsWholeProtectedDrive(string path, string format)
+        {
+            return string.Equals(path, Path.GetPathRoot(path), StringComparison.OrdinalIgnoreCase) &&
+                (string.Equals(format, "NTFS", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(format, "ReFS", StringComparison.OrdinalIgnoreCase));
+        }
+
+        // The rule of excludes.txt that leaves out everything in `directory` when it is chosen as a folder, or null. Restic keeps a
+        // folder it is given, but matches each item below it by its full path: any run of names, "**" standing for any number of
+        // them, "*", "?" and "[...]" within one name, in any letter case. The same as Find-SourceExclusionRule in Manage-Sources.ps1.
+        internal static string FindExclusionRule(string directory, IEnumerable<string> lines)
+        {
+            if (string.IsNullOrEmpty(directory) || lines == null)
+            {
+                return null;
+            }
+            string names = directory.Replace('\\', '/').TrimEnd('/') + "/";
+            foreach (string raw in lines)
+            {
+                string rule = (raw ?? string.Empty).Trim();
+                if (rule.Length == 0 || rule.StartsWith("#", StringComparison.Ordinal) || rule.StartsWith("!", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                string expression = "(?:^|(?<=/))";
+                foreach (string part in ExcludeRuleParts(rule))
+                {
+                    if (part == "**")
+                    {
+                        expression += "(?:[^/]+/)*";
+                        continue;
+                    }
+                    for (int index = 0; index < part.Length; index++)
+                    {
+                        char character = part[index];
+                        int end = character == '[' ? part.IndexOf(']', index + 1) : -1;
+                        if (character == '*') expression += "[^/]*";
+                        else if (character == '?') expression += "[^/]";
+                        else if (end > index + 1)
+                        {
+                            expression += "[" + part.Substring(index + 1, end - index - 1).Replace("\\", "\\\\").Replace("[", "\\[") + "]";
+                            index = end;
+                        }
+                        else expression += Regex.Escape(character.ToString());
+                    }
+                    expression += "/";
+                }
+                try
+                {
+                    if (Regex.IsMatch(names, expression, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                    {
+                        return rule;
+                    }
+                }
+                catch (ArgumentException)
+                {
+                    // A class this cannot read is left to the folder tool and Restic.
+                }
+            }
+            return null;
+        }
+
+        private static string[] ReadExclusionLines(SourceConfiguration configuration)
+        {
+            try
+            {
+                string path = Path.Combine(configuration.InstallRoot, "excludes.txt");
+                return File.Exists(path) ? File.ReadAllLines(path) : new string[0];
+            }
+            catch (IOException)
+            {
+                return new string[0];
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return new string[0];
+            }
         }
 
         private static SourcePickerValidation InvalidSourcePickerPath(string path, string message)
@@ -978,6 +1110,16 @@ namespace ResticBackuper.Dashboard
                 sourcePickerStatus = "cancelled";
                 sourcePickerMessage = "You didn't allow the change in the Windows permission prompt, so nothing changed. Choose Try again to check the folder and add it, or choose another folder.";
             }
+            else if (sourceChangeOutcomeUnknown)
+            {
+                // The folder tool ran and nothing read since says what it did: never "nothing changed".
+                sourcePickerStatus = "unconfirmed";
+                sourcePickerMessage = "Rewindle couldn't confirm whether the folder was added. " +
+                    "Choose Check again to see where it stands before you add it again." +
+                    (string.IsNullOrWhiteSpace(sourceOperationError)
+                        ? string.Empty
+                        : " (Technical detail: " + sourceOperationError + ")");
+            }
             else
             {
                 sourcePickerStatus = "failed";
@@ -1302,16 +1444,16 @@ namespace ResticBackuper.Dashboard
                 return;
             }
             string path = SourceConfiguration.NormalizePath(chosen);
-            if (!ConfirmFolderChange(
+            if (!ConfirmSourceChange(
                     "Leave this out of future backups?",
                     "Rewindle will stop backing up this " + (file ? "file" : "folder and everything in it") +
                         ". Backups you've already made still hold it. If you use clean-up of old backups, it offers those " +
                         "for removal as they age, and once you remove them, it is gone from your backups. " +
                         "You can include it again at any time. Windows will ask for your permission.",
-                    new BackupSourceView(path, false).DisplayName,
-                    path,
+                    new[] { new BackupSourceView(path, false) },
                     "Keep backing it up",
-                    "Leave out"))
+                    "Leave out",
+                    true))
             {
                 return;
             }

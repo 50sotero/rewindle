@@ -30,8 +30,6 @@ from restic_common import (
     RepositoryLowSpace,
     SavedPasswordFailed,
     RunLockUnavailable,
-    SourceFolderLinked,
-    SourcePreflightFailed,
     SourceUpdateJournalPresent,
     UNARCHIVABLE_REPARSE_TAGS,
     atomic_write_json,
@@ -52,6 +50,7 @@ from restic_common import (
     sanitized_command,
     sha256_file,
     snapshot_plan_identity,
+    source_preflight_error,
     stream_command,
     unarchivable_links_replaced,
     utc_now,
@@ -83,6 +82,8 @@ MAX_AFFECTED_PATHS = 50
 DATA_CHECK_STATE_NAME = "data-check.json"
 DATA_CHECK_INTERVAL_DAYS = 7
 MAX_DATA_CHECK_STATE_BYTES = 64 * 1024
+# The part a failed data-sample check read, kept beside data-check.json until that part passes. recovery_health.py reads it too.
+DATA_CHECK_PENDING_NAME = "data-check-pending.json"
 # The exclusion file each run writes for the WSL links and special files it
 # leaves out (see unarchivable_exclusions), in the protected state folder. It is
 # handed to Restic after the installed list and is not part of the plan: the
@@ -255,6 +256,43 @@ def earlier_generation_parent(
     ):
         return None
     return snapshot
+
+
+def verified_generation_parent(
+    config: dict[str, Any],
+    tag: str,
+    prior_success: dict[str, Any] | None,
+    repository_id: str,
+    snapshots: Any,
+) -> dict[str, Any] | None:
+    """The latest verified backup (last-success.json), when Restic still lists it in this generation.
+
+    It is named as the next backup's parent. Left to itself, Restic takes the
+    newest snapshot of the group, which can be one an incomplete, cancelled or
+    failed run made and nothing checked. Its new and changed counts would then
+    leave out whatever that run had already stored, and a mass change first
+    captured by such a run would never be flagged (evaluate_change_anomaly).
+    The price is that files changed since the verified backup are read again,
+    not stored again. Returns that snapshot from the listing, or None.
+    """
+    if not isinstance(prior_success, dict) or not isinstance(snapshots, list):
+        return None
+    snapshot_id = prior_success.get("snapshot_id")
+    if (
+        prior_success.get("state") not in ("success", "success_unchanged")
+        or prior_success.get("verification_complete") is not True
+        or prior_success.get("repository_id") != repository_id
+        or not _is_repository_id(snapshot_id)
+    ):
+        return None
+    listed = [
+        snapshot
+        for snapshot in snapshots
+        if isinstance(snapshot, dict) and snapshot.get("id") == snapshot_id
+    ]
+    if len(listed) != 1 or not snapshot_matches(config, tag, listed[0]):
+        return None
+    return listed[0]
 
 
 def restic_literal_exclude(path_text: str) -> str:
@@ -574,6 +612,35 @@ def load_data_check_state(path: Path) -> dict[str, Any] | None:
     return value
 
 
+def load_pending_data_subset(
+    path: Path, repository_id: str, subset_parts: int
+) -> int | None:
+    """The part a failed check read and has not passed since, for this backup location and number of parts.
+
+    A missing, oversized or malformed record is no record.
+    """
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        if path.stat().st_size > MAX_DATA_CHECK_STATE_BYTES:
+            return None
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(value, dict):
+        return None
+    subset = value.get("subset")
+    if (
+        value.get("schema_version") != 1
+        or value.get("repository_id") != repository_id
+        or value.get("subset_parts") != subset_parts
+        or not _is_plain_int(subset)
+        or not 1 <= subset <= subset_parts
+    ):
+        return None
+    return subset
+
+
 def data_subset_check_due(
     record: dict[str, Any] | None,
     now_utc: datetime,
@@ -634,12 +701,18 @@ def evaluate_change_anomaly(
     summary: dict[str, Any],
     prior_status: dict[str, Any] | None,
     config: dict[str, Any],
+    *,
+    counted_from_prior: bool = True,
 ) -> dict[str, Any]:
     """Compare like-for-like verified runs and request a non-destructive hold.
 
     The hold never fails or removes the newly verified snapshot.  It is durable
     telemetry for exact operator acknowledgement and future destructive
     maintenance gates. It does not pause a live DriveFS upload.
+
+    Restic's new and changed counts are relative to the run's parent snapshot, so
+    they say nothing against the prior run unless its snapshot was that parent
+    (``counted_from_prior``).
     """
     policy = _change_anomaly_policy(config)
     result: dict[str, Any] = {
@@ -676,6 +749,9 @@ def evaluate_change_anomaly(
     prior_summary = prior_status.get("summary")
     if not comparable or not isinstance(prior_summary, dict):
         result["reason_not_evaluated"] = "backup plan or prior evidence changed"
+        return result
+    if not counted_from_prior:
+        result["reason_not_evaluated"] = "Restic did not compare with the last checked backup"
         return result
 
     numeric_fields = (
@@ -759,8 +835,21 @@ def collect_affected_paths(status: dict[str, Any]) -> list[str]:
                 or source.get("overall_status") == "ready"
             ):
                 continue
-            candidates.append(
-                source.get("canonical_path") or source.get("configured_path")
+            # For files that are only in the cloud, the files themselves (a sample
+            # of them), not the folder that holds them.
+            online_only: list[Any] = []
+            if source.get("overall_status") == "cloud_only":
+                scan = source.get("cloud_scan")
+                if isinstance(scan, dict):
+                    online_only = [
+                        sample.get("path")
+                        for sample in scan.get("samples") or []
+                        if isinstance(sample, dict)
+                        and sample.get("classification") == "cloud_only"
+                    ]
+            candidates.extend(
+                online_only
+                or [source.get("canonical_path") or source.get("configured_path")]
             )
             candidates.append(source.get("link_path"))
 
@@ -1085,6 +1174,8 @@ def _run_locked(
         "affected_paths": [],
         "failure_phase": None,
         "failure_code": None,
+        # Figures the dashboard words a failure with (EngineFailure.details), or None.
+        "failure_details": None,
         "verification": {},
     }
     # The protected folders stay held from the preflight until Restic has read them.
@@ -1159,14 +1250,7 @@ def _run_locked(
             status["affected_paths"] = collect_affected_paths(status)
             atomic_write_json(status_path, status)
             if source_preflight["status"] != "ready":
-                linked = any(
-                    record.get("link_path")
-                    for record in source_preflight.get("sources") or []
-                )
-                raise (SourceFolderLinked if linked else SourcePreflightFailed)(
-                    "source preflight failed: "
-                    + "; ".join(source_preflight["failures"])
-                )
+                raise source_preflight_error(source_preflight)
             # WSL links and special files Restic cannot store are left out of
             # this run by exact path; without them nothing changes. A stale file
             # from an earlier run is removed, never passed on.
@@ -1328,6 +1412,16 @@ def _run_locked(
                     )
                     + "\n"
                 )
+            # Within a generation, the latest verified backup is named too, so that
+            # the new and changed counts say what changed since a checked backup.
+            verified_parent = verified_generation_parent(
+                config,
+                tag,
+                prior_success,
+                status["repository_id"],
+                prior_snapshots,
+            )
+            parent = earlier_parent or verified_parent
             cancellation_checkpoint(cancellation, on_cancellation)
 
             canary = Path(config["canary_file"])
@@ -1357,14 +1451,11 @@ def _run_locked(
                     else []
                 ),
                 "--exclude-caches",
-                # Named, the earlier backup replaces the parent --group-by would
+                # Named, a verified backup replaces the parent --group-by would
                 # find. The first backup of a generation is always kept, even
                 # with nothing changed: the generation needs a backup of its own.
-                *(
-                    ["--parent", earlier_parent["id"]]
-                    if earlier_parent is not None
-                    else ["--skip-if-unchanged"]
-                ),
+                *(["--parent", parent["id"]] if parent is not None else []),
+                *([] if earlier_parent is not None else ["--skip-if-unchanged"]),
                 "--no-scan",
                 "--read-concurrency",
                 str(int(config.get("read_concurrency", 2))),
@@ -1520,7 +1611,11 @@ def _run_locked(
                     raise RuntimeError(
                         "Restic reported no new snapshot and no matching parent exists"
                     )
-                prior_snapshot = select_snapshot(config, tag, prior_snapshots)
+                # Nothing to save compared with the parent: the named one, and only
+                # otherwise the newest, which is the one Restic chose itself.
+                prior_snapshot = verified_parent or select_snapshot(
+                    config, tag, prior_snapshots
+                )
                 bound = [
                     item
                     for item in snapshots
@@ -1598,18 +1693,27 @@ def _run_locked(
                 else None
             )
             data_check_started = _now_utc()
+            pending_path = state_directory / DATA_CHECK_PENDING_NAME
+            pending_subset = load_pending_data_subset(
+                pending_path, status["repository_id"], subset_parts
+            )
             if (
                 args.scheduled
                 and prior_success_exists
                 and subset_parts > 0
-                and data_subset_check_due(
-                    data_check_record,
-                    data_check_started,
-                    status["repository_id"],
-                    subset_parts,
+                and (
+                    pending_subset is not None
+                    or data_subset_check_due(
+                        data_check_record,
+                        data_check_started,
+                        status["repository_id"],
+                        subset_parts,
+                    )
                 )
             ):
-                subset = next_data_subset(
+                # A part that failed is read again until it passes: another part
+                # would report the backups as checked and leave the damage unread.
+                subset = pending_subset or next_data_subset(
                     data_check_record,
                     data_check_started,
                     status["repository_id"],
@@ -1629,10 +1733,37 @@ def _run_locked(
                     on_cancellation=on_cancellation,
                 )
                 if subset_exit != 0:
+                    # A lock says nothing about the saved data: there is no damaged part to read again.
+                    if subset_exit != RESTIC_EXIT_LOCKED:
+                        try:
+                            atomic_write_json(
+                                pending_path,
+                                {
+                                    "schema_version": 1,
+                                    "failed_utc": _utc_text(data_check_started),
+                                    "subset": subset,
+                                    "subset_parts": subset_parts,
+                                    "repository_id": status["repository_id"],
+                                    "run_id": run_id,
+                                },
+                            )
+                        except OSError as write_error:
+                            # The check's failure is what the run reports.
+                            log_handle.write(
+                                json.dumps(
+                                    {
+                                        "wrapper_event": "data_check_part_not_recorded",
+                                        "run_id": run_id,
+                                        "utc": utc_now(),
+                                        "error": str(write_error),
+                                    }
+                                )
+                                + "\n"
+                            )
                     raise restic_failure(subset_exit, "repository data-subset check failed")
                 cancellation_checkpoint(cancellation, on_cancellation)
-                # Recorded only once the check has passed: a failed or
-                # cancelled check is retried by the next run.
+                # Recorded only once the check has passed: a cancelled check is
+                # retried by the next run.
                 checked_utc = _utc_text(data_check_started)
                 atomic_write_json(
                     data_check_path,
@@ -1647,10 +1778,17 @@ def _run_locked(
                 )
                 status["verification"]["data_subset_checked_utc"] = checked_utc
                 status["last_data_subset_check_utc"] = checked_utc
+                try:
+                    pending_path.unlink(missing_ok=True)
+                except OSError:
+                    pass  # Left behind, it only has the same part read once more.
 
             cancellation_checkpoint(cancellation, on_cancellation)
             status["change_anomaly"] = evaluate_change_anomaly(
-                summary, prior_success, config
+                summary,
+                prior_success,
+                config,
+                counted_from_prior=verified_parent is not None,
             )
             status["maintenance_hold"] = bool(status["change_anomaly"]["hold"])
             if status["maintenance_hold"]:
@@ -1797,6 +1935,8 @@ def _run_locked(
             error,
             int(status["exit_code"]) if status.get("exit_code") is not None else None,
         )
+        if isinstance(error, EngineFailure):
+            status["failure_details"] = error.details
         # Restic ran out of room part-way through: it says so in its own words only, but the drive shows it. Without a
         # backup made, this is the same problem as a drive too full to start, and clean-up treats it the same way.
         if (
@@ -1819,6 +1959,7 @@ def _run_locked(
                     "error": str(error),
                     "failure_phase": status["failure_phase"],
                     "failure_code": status["failure_code"],
+                    "failure_details": status["failure_details"],
                     "affected_paths": status["affected_paths"],
                     "traceback": traceback.format_exc(),
                 }

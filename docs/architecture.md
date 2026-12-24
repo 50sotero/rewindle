@@ -199,10 +199,16 @@ rclone, Restic and its inventory helper as described below.
 volume and available space, and invokes Restic with the exact source and
 exclusion set. Restic compares each file with an earlier backup, its parent,
 and reads again only the files whose size, modification or change time differ.
-It looks for that parent only among the backups of the current plan generation
-(`--group-by host,paths,tags`, and every snapshot carries its generation's tag),
-and keeps no new backup when nothing changed (`--skip-if-unchanged`). The first
-backup of a generation finds none there, so after a reinstall or an update that
+Left alone it looks for that parent only among the backups of the current plan
+generation (`--group-by host,paths,tags`, and every snapshot carries its
+generation's tag) and takes the newest, which can be one that an incomplete,
+cancelled or failed run made and nothing checked. So `backup.py` names the latest
+verified backup (`last-success.json`) as the parent (`--parent`) when Restic still
+lists it in this generation: the new and changed counts then say what changed
+since a checked backup, which the change check below relies on. When the parent
+of a run is not the run it compares with, it reports `not_comparable` rather than
+`normal`. No new backup is kept when nothing changed (`--skip-if-unchanged`). The
+first backup of a generation finds no parent there, so after a reinstall or an update that
 starts a new generation, or a move of the backup location, `backup.py` names the
 latest verified backup (`last-success.json`) as the parent instead, when that
 backup is of the same plan and an earlier generation, from this computer, of
@@ -375,8 +381,12 @@ also requires:
    It runs on the first task run (scheduled or Back up now) on or after the
    seventh calendar day since the last passed check, and on the first one when
    none is recorded, whatever the weekday. Each passed check is recorded in the protected
-   `data-check.json` (time, part, number of parts and repository ID); a
-   failed or cancelled check is not recorded, so the next run tries again.
+   `data-check.json` (time, part, number of parts and repository ID). A
+   cancelled check, or one that found the backups locked, is not recorded, so
+   the next run tries again. A failed one writes its part to
+   `data-check-pending.json`; each scheduled run (which the dashboard's Back up
+   now is) reads that part again until it passes, and recovery readiness reports
+   the check as failed until then.
    The older `read_data_subset_weekday` setting is still accepted but unused.
 
 Only after these checks does the wrapper atomically update the last-successful
@@ -661,8 +671,17 @@ repository/runtime/state overlap and nested sources, protects the canary and
 last user source, and enforces the same drive policy as installation: every
 source must be on a ready local fixed or removable drive-letter volume; VSS
 tightens that policy to fixed NTFS volumes. UNC and network sources are never
-accepted. Removing a source changes future snapshots only; it never forgets or
-prunes existing snapshots.
+accepted. As installation does, it also refuses the whole of an NTFS or ReFS
+drive (it holds folders such as System Volume Information that no backup can
+open) and a folder that the installed exclusion list would leave empty (one
+that is, or is inside, something a rule names). Removing a source changes future
+snapshots only; it never forgets or prunes existing snapshots.
+
+`-AcceptDrive` is for a protected folder whose drive was replaced or reformatted:
+after the dashboard has asked and Windows has, it records the serial of the drive
+that is there now for every protected folder on that drive letter. It adds and
+removes no folder, starts the next generation like the others, and refuses a
+folder that is not protected or whose drive is already the expected one.
 
 Each installed configuration has a random stable `plan_id` and a monotonically
 increasing `config_generation`. Elevated requests bind to both, the exact
@@ -671,6 +690,9 @@ also bound to its expected volume serial. The backup preflight rejects an
 offline source, a mismatched volume, nested/overlapping source topology, and by
 default a cloud placeholder that is not locally materialized. These checks
 prevent a reused drive letter or stale approval from silently changing scope.
+A run it stops records which of these it was: `source_volume_mismatch`,
+`source_folder_is_link` (below), `source_whole_drive`, `source_online_only` or,
+for anything else, `source_preflight_failed`.
 
 Links are refused when a folder is added, and again by every backup. The
 preflight looks at each source and at every folder above it: a junction, volume

@@ -161,10 +161,15 @@ class EngineFailure(RuntimeError):
 
     The message stays the engine's own words for logs; ``failure_code`` is the
     stable code a backup run records (see ``backup.classify_failure``), so the
-    code never depends on how the message is worded.
+    code never depends on how the message is worded. ``details`` holds figures
+    a reader needs to say what to do (status.json "failure_details").
     """
 
     failure_code = "wrapper_failed"
+
+    def __init__(self, message: str, details: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.details = details
 
 
 class RepositoryVolumeMismatch(EngineFailure):
@@ -174,13 +179,23 @@ class RepositoryVolumeMismatch(EngineFailure):
 
 
 class RepositoryLowSpace(EngineFailure):
-    """The backup location's drive, or Google Drive's cache, is too full."""
+    """The backup location's drive is too full."""
 
     failure_code = "repository_low_space"
 
 
+class DriveCacheLowSpace(EngineFailure):
+    """The PC drive where Google Drive for desktop keeps its cache is too full.
+
+    Its own code: the backup location has room, so nothing there needs freeing
+    or moving.
+    """
+
+    failure_code = "drive_cache_low_space"
+
+
 class SourcePreflightFailed(EngineFailure):
-    """A protected folder is missing, unreadable or on another drive."""
+    """A protected folder is missing or unreadable (see source_preflight_error)."""
 
     failure_code = "source_preflight_failed"
 
@@ -189,6 +204,25 @@ class SourceFolderLinked(SourcePreflightFailed):
     """A protected folder, or a folder above it, is now a junction or a symbolic link."""
 
     failure_code = "source_folder_is_link"
+
+
+class SourceVolumeMismatch(SourcePreflightFailed):
+    """The drive a protected folder is on is not the one it was on: it was replaced or
+    reformatted, or another drive now has its letter."""
+
+    failure_code = "source_volume_mismatch"
+
+
+class SourceWholeDrive(SourcePreflightFailed):
+    """A whole drive is protected, and Windows' own folders on it cannot be opened."""
+
+    failure_code = "source_whole_drive"
+
+
+class SourceOnlineOnly(SourcePreflightFailed):
+    """A protected folder holds files that are only in the cloud."""
+
+    failure_code = "source_online_only"
 
 
 class RepositoryAccessMismatch(EngineFailure):
@@ -912,14 +946,19 @@ def _cloud_attribute_classification(attributes: int | None) -> str:
     return "local"
 
 
-def _display_windows_path(path: str | Path) -> str:
-    """Return a canonical path without a Win32 extended-length prefix."""
+def _without_extended_prefix(path: str | Path) -> str:
+    """The path as text without a Win32 extended-length prefix; nothing else changes."""
     text = str(path)
     if text.startswith("\\\\?\\UNC\\"):
-        text = "\\\\" + text[8:]
-    elif text.startswith("\\\\?\\"):
-        text = text[4:]
-    return canonical_windows_path(text)
+        return "\\\\" + text[8:]
+    if text.startswith("\\\\?\\"):
+        return text[4:]
+    return text
+
+
+def _display_windows_path(path: str | Path) -> str:
+    """Return a canonical path without a Win32 extended-length prefix."""
+    return canonical_windows_path(_without_extended_prefix(path))
 
 
 def _extended_windows_path(path: str | Path) -> Path:
@@ -1003,7 +1042,12 @@ def _directory_is_definitely_excluded(
         tuple[tuple[tuple[str, ...], tuple[str, ...]], ...],
     ],
 ) -> bool:
-    normalized = _display_windows_path(path).replace("\\", "/").rstrip("/")
+    # Lexical on purpose: the walk's paths come from os.scandir under a root that is
+    # already canonical, so their names are already the long ones, and asking Windows
+    # to expand each folder again cost about a millisecond per folder.
+    normalized = (
+        ntpath.normpath(_without_extended_prefix(path)).replace("\\", "/").rstrip("/")
+    )
     parts = tuple(
         component.casefold()
         for component in normalized.split("/")
@@ -1737,6 +1781,55 @@ def preflight_sources(
     return result
 
 
+def _is_whole_permissioned_drive(path: str) -> bool:
+    """Whether the path is the whole of an NTFS or ReFS drive.
+
+    Only those keep folders of Windows' own at the root that a backup cannot
+    open (the drives the folder chooser, the manager and Setup refuse whole).
+    False when the file system cannot be read.
+    """
+    drive, tail = ntpath.splitdrive(path)
+    if not drive or tail not in ("", "\\", "/"):
+        return False
+    try:
+        return windows_volume_metadata(Path(path)).filesystem in ("NTFS", "REFS")
+    except (OSError, ValueError):
+        return False
+
+
+def source_preflight_error(preflight: dict[str, Any]) -> SourcePreflightFailed:
+    """The failure a run records for a preflight that is not ready.
+
+    One problem is named, the one only its own words would explain: a different
+    drive, then a folder that is now reached through a link, then a protected
+    drive that cannot be walked because of Windows' own folders, then anything
+    else that is missing or unreadable, and online-only files when that is all
+    that is wrong.
+    """
+    message = "source preflight failed: " + "; ".join(preflight["failures"])
+    records = preflight["sources"]
+    if any(record["overall_status"] == "volume_mismatch" for record in records):
+        return SourceVolumeMismatch(message)
+    if any(record.get("link_path") for record in records):
+        return SourceFolderLinked(message)
+    if any(
+        record["overall_status"] == "cloud_classification_inaccessible"
+        and _is_whole_permissioned_drive(str(record.get("canonical_path", "")))
+        for record in records
+    ):
+        return SourceWholeDrive(message)
+    if any(record["overall_status"] not in ("ready", "cloud_only") for record in records):
+        return SourcePreflightFailed(message)
+    online_only = sum(
+        int((record.get("cloud_scan") or {}).get("cloud_only_count", 0))
+        for record in records
+        if record["overall_status"] == "cloud_only"
+    )
+    if online_only:
+        return SourceOnlineOnly(message, {"cloud_only_count": online_only})
+    return SourcePreflightFailed(message)
+
+
 def _unarchivable_links_per_source(
     found_links: list[tuple[str, dict[str, Any]]],
     *,
@@ -2171,10 +2264,16 @@ def _validate_drivefs_provider(
     cache_free = shutil.disk_usage(cache_directory).free
     minimum_cache_free = _minimum_drivefs_cache_free_bytes(config)
     if cache_free < minimum_cache_free:
-        raise RepositoryLowSpace(
-            "Google DriveFS cache free space is inadequate: "
+        cache_drive = ntpath.splitdrive(str(cache_directory))[0].upper()
+        raise DriveCacheLowSpace(
+            f"Google DriveFS cache free space is inadequate on {cache_drive}: "
             f"{cache_free / 1024**3:.1f} GiB available; "
-            f"{minimum_cache_free / 1024**3:.1f} GiB required"
+            f"{minimum_cache_free / 1024**3:.1f} GiB required",
+            {
+                "cache_drive": cache_drive,
+                "free_bytes": cache_free,
+                "required_bytes": minimum_cache_free,
+            },
         )
     return {
         "drivefs_root": str(drivefs_root),

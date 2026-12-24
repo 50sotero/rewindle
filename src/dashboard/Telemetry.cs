@@ -71,6 +71,32 @@ namespace ResticBackuper.Dashboard
             return count < 0 ? "\u2014" : count.ToString("N0", CultureInfo.CurrentCulture);
         }
 
+        // What a run that failed with drive_cache_low_space says about the disk, from status.json "failure_details" (cache_drive,
+        // free_bytes, required_bytes). The sentence stands without the figures when a record doesn't hold them.
+        public static string DescribeDriveCacheSpace(IDictionary<string, object> details)
+        {
+            object value;
+            string drive = details != null && details.TryGetValue("cache_drive", out value) ? value as string : null;
+            long free = ReadByteCount(details, "free_bytes");
+            long required = ReadByteCount(details, "required_bytes");
+            return (drive != null && drive.Length == 2 && char.IsLetter(drive[0]) && drive[1] == ':'
+                    ? "Drive " + drive + " on this PC"
+                    : "This PC\u2019s own drive")
+                + ", where Google Drive for desktop keeps its cache, doesn\u2019t have enough free space"
+                + (free >= 0 && required >= 0 ? " (" + FormatBytes(free) + " free, " + FormatBytes(required) + " needed)" : string.Empty)
+                + ".";
+        }
+
+        private static long ReadByteCount(IDictionary<string, object> details, string name)
+        {
+            object value;
+            if (details == null || !details.TryGetValue(name, out value) || !(value is int || value is long))
+            {
+                return -1;
+            }
+            return Convert.ToInt64(value, CultureInfo.InvariantCulture);
+        }
+
         // What a backup found compared with the previous backup of the same folders ("312 new, 41 changed, 12,040 unchanged"):
         // always all three, in that order, or nothing when any of them is not known.
         public static string FormatChanges(long filesNew, long filesChanged, long filesUnmodified)
@@ -2316,7 +2342,8 @@ namespace ResticBackuper.Dashboard
                 string described = DescribeFailureCode(
                     GetString(document, "failure_code", string.Empty),
                     SourceConfiguration.ReadRepositoryAccess(document),
-                    EngineProfile.Current.OffersCleanUp(GetString(document, "repository_storage_mode", "local_ntfs")));
+                    EngineProfile.Current.OffersCleanUp(GetString(document, "repository_storage_mode", "local_ntfs")),
+                    GetDictionary(document, "failure_details"));
                 if (described.Length > 0)
                 {
                     return described;
@@ -2366,7 +2393,8 @@ namespace ResticBackuper.Dashboard
         // repositoryAccess is how the run's backups are opened ("password", "no_password", or null when not known): only a backup with
         // a password has anything to unlock, so every other value gets the words that claim nothing about one. offersCleanUp is
         // whether Old backups can make room on this run's backup location.
-        private static string DescribeFailureCode(string code, string repositoryAccess, bool offersCleanUp)
+        private static string DescribeFailureCode(string code, string repositoryAccess, bool offersCleanUp,
+            IDictionary<string, object> details)
         {
             switch ((code ?? string.Empty).Trim().ToLowerInvariant())
             {
@@ -2384,6 +2412,14 @@ namespace ResticBackuper.Dashboard
                     return "One of the protected folders couldn\u2019t be opened. Check that each protected folder still exists.";
                 case "source_folder_is_link":
                     return "A protected folder, or a folder above it, is now a link to another place, so nothing was backed up. Rewindle doesn\u2019t back up through links.";
+                case "source_volume_mismatch":
+                    return "A protected folder is on a different drive than before (the drive was replaced or reformatted, or another one has its letter), so nothing was backed up. On Protection, choose This is the new drive, or plug the original drive back in.";
+                case "source_whole_drive":
+                    return "A whole drive is protected, and some folders on it can\u2019t be opened (Windows keeps folders there that no backup can read), so nothing was backed up. On Protection, stop backing up the drive, then add the folders on it instead.";
+                case "source_online_only":
+                    return "Some files in your protected folders are only in the cloud (OneDrive or a similar app), so nothing was backed up. In that app, choose Always keep on this device for them, then try again.";
+                case "drive_cache_low_space":
+                    return TelemetryFormat.DescribeDriveCacheSpace(details) + " Free up space on it, then try again. Your backup location doesn\u2019t need changing.";
                 case "repository_authentication_failed":
                     if (!string.Equals(repositoryAccess, "password", StringComparison.Ordinal))
                         return "Rewindle couldn\u2019t open your backups, so the backup stopped before it began. Check that the backup drive or Google Drive folder is connected, then try again. Your earlier backups are not affected.";

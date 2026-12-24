@@ -596,6 +596,13 @@ namespace ResticBackuper.Dashboard
             get { return Id == RewindleId; }
         }
 
+        // Only the Rewindle engine's folder tool can record the drive a protected folder is on now, after that drive was replaced
+        // or reformatted (Manage-Sources.ps1 -AcceptDrive).
+        internal bool AcceptsNewDrive
+        {
+            get { return Id == RewindleId; }
+        }
+
         private static EngineProfile CreateRewindle()
         {
             EngineProfile profile = CreateCommon("ResticBackuper");

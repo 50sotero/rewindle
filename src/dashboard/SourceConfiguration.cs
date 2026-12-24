@@ -5,6 +5,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Security.Cryptography;
@@ -22,6 +23,9 @@ namespace ResticBackuper.Dashboard
         public string ShortPath { get; private set; }
         // The folders and files inside this one that the person left out of the backup ("excluded_paths").
         public IList<string> LeftOut { get; private set; }
+        // The serial of the drive this folder was on when it was protected (source_identities): eight hex digits. The backup refuses the
+        // folder while another serial answers at its drive letter.
+        public string ExpectedVolumeSerial { get; internal set; }
 
         public string RoleLabel
         {
@@ -151,6 +155,8 @@ namespace ResticBackuper.Dashboard
         public string PlanId { get; private set; }
         public long ConfigGeneration { get; private set; }
         public string CloudPlaceholderPolicy { get; private set; }
+        // Open-file backup (use_vss): while it is on, every protected folder has to be on a fixed NTFS drive.
+        public bool UseVss { get; private set; }
         public IList<BackupSourceView> Sources { get; private set; }
         // For the Backup location card only (how full the backup drive is). Never required: a configuration without them, or with a value
         // that cannot be used, still loads, so the plan is never refused over a figure the card can do without. "google_drivefs_stream"
@@ -307,6 +313,7 @@ namespace ResticBackuper.Dashboard
                 throw new InvalidDataException(
                     "The backup configuration must identify the volume for every source folder.");
             }
+            Dictionary<string, string> expectedSerials = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (string sourcePath in sourcePaths)
             {
                 string matchingKey = null;
@@ -337,6 +344,7 @@ namespace ResticBackuper.Dashboard
                     throw new InvalidDataException(
                         "A configured source volume identity is invalid.");
                 }
+                expectedSerials[sourcePath] = serial;
             }
 
             string protectedCanarySource = null;
@@ -364,16 +372,20 @@ namespace ResticBackuper.Dashboard
                 bool protectedCanary = protectedCanarySource != null &&
                     string.Equals(sourcePath, protectedCanarySource, StringComparison.OrdinalIgnoreCase);
                 string prefix = sourcePath.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                sources.Add(new BackupSourceView(sourcePath, protectedCanary, leftOut.FindAll(
+                BackupSourceView view = new BackupSourceView(sourcePath, protectedCanary, leftOut.FindAll(
                     delegate(string item)
                     {
                         return item.Length > prefix.Length && item.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
-                    })));
+                    }));
+                view.ExpectedVolumeSerial = expectedSerials[sourcePath];
+                sources.Add(view);
             }
 
             string storageMode;
             long minimumFreeBytes;
             ReadSpaceSettings(document, out storageMode, out minimumFreeBytes);
+            object vssValue;
+            bool useVss = document.TryGetValue("use_vss", out vssValue) && vssValue is bool && (bool)vssValue;
 
             return new SourceConfiguration
             {
@@ -385,6 +397,7 @@ namespace ResticBackuper.Dashboard
                 PlanId = planId,
                 ConfigGeneration = configGeneration,
                 CloudPlaceholderPolicy = cloudPolicy,
+                UseVss = useVss,
                 Sources = sources,
                 RepositoryStorageMode = storageMode,
                 MinimumFreeBytes = minimumFreeBytes,
@@ -523,6 +536,42 @@ namespace ResticBackuper.Dashboard
                 minimumFreeBytes = -1;
             }
         }
+
+        // The serial of the volume that answers at `path`'s drive letter now, in the eight hex digits the configuration records, or
+        // an empty string when Windows won't say (no drive there, or not ready). Reads only.
+        internal static string ReadVolumeSerial(string path)
+        {
+            try
+            {
+                string root = Path.GetPathRoot(path);
+                if (string.IsNullOrEmpty(root))
+                {
+                    return string.Empty;
+                }
+                uint serial;
+                uint maximumComponent;
+                uint flags;
+                return GetVolumeInformation(root, null, 0, out serial, out maximumComponent, out flags, null, 0)
+                    ? serial.ToString("X8", CultureInfo.InvariantCulture)
+                    : string.Empty;
+            }
+            catch (ArgumentException)
+            {
+                return string.Empty;
+            }
+        }
+
+        [DllImport("kernel32.dll", EntryPoint = "GetVolumeInformationW", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetVolumeInformation(
+            string rootPathName,
+            StringBuilder volumeName,
+            int volumeNameSize,
+            out uint volumeSerialNumber,
+            out uint maximumComponentLength,
+            out uint fileSystemFlags,
+            StringBuilder fileSystemName,
+            int fileSystemNameSize);
 
         public bool ContainsUserSource(string sourcePath)
         {
@@ -703,6 +752,10 @@ namespace ResticBackuper.Dashboard
             };
         }
 
+        // The folder tool ran, or may have, and its answer can't be used: whether the change was made is not known. Never reported
+        // as "nothing changed"; the folder list is read again instead.
+        public bool OutcomeUnknown { get; private set; }
+
         public static SourceManagerResult Success(
             string planId,
             long previousConfigGeneration,
@@ -729,6 +782,11 @@ namespace ResticBackuper.Dashboard
         {
             return new SourceManagerResult { ErrorMessage = message, ExitCode = exitCode };
         }
+
+        public static SourceManagerResult Unknown(string message, int exitCode)
+        {
+            return new SourceManagerResult { ErrorMessage = message, ExitCode = exitCode, OutcomeUnknown = true };
+        }
     }
 
     internal static class SourceManagerLauncher
@@ -754,13 +812,15 @@ namespace ResticBackuper.Dashboard
             {
                 return SourceManagerResult.Failure("Rewindle can't read its backup settings right now, so no folder was changed.", -1);
             }
-            // "Recover" puts back a folder change that stopped part-way; it names no folder.
+            // "Recover" puts back a folder change that stopped part-way; it names no folder. "AcceptDrive" records the drive a
+            // protected folder is on now (it was replaced or reformatted).
             bool recover = string.Equals(action, "Recover", StringComparison.Ordinal);
             if (!recover &&
                 !string.Equals(action, "Add", StringComparison.Ordinal) &&
                 !string.Equals(action, "Remove", StringComparison.Ordinal) &&
                 !string.Equals(action, "Exclude", StringComparison.Ordinal) &&
-                !string.Equals(action, "Include", StringComparison.Ordinal))
+                !string.Equals(action, "Include", StringComparison.Ordinal) &&
+                !string.Equals(action, "AcceptDrive", StringComparison.Ordinal))
             {
                 return SourceManagerResult.Failure("The requested source operation is invalid.", -1);
             }
@@ -851,6 +911,7 @@ namespace ResticBackuper.Dashboard
             startInfo.WindowStyle = ProcessWindowStyle.Hidden;
             startInfo.ErrorDialog = false;
 
+            bool started = false;
             try
             {
                 using (Process process = Process.Start(startInfo))
@@ -859,6 +920,7 @@ namespace ResticBackuper.Dashboard
                     {
                         return SourceManagerResult.Failure("Windows didn't start the change. Nothing was changed.", -1);
                     }
+                    started = true;
                     if (onElevatedProcessStarted != null)
                     {
                         try
@@ -885,6 +947,10 @@ namespace ResticBackuper.Dashboard
             }
             catch (Win32Exception error)
             {
+                if (started)
+                {
+                    return SourceManagerResult.Unknown(error.Message.TrimEnd('.') + "." + UnknownChangeOutcome, error.NativeErrorCode);
+                }
                 if (error.NativeErrorCode == 1223)
                 {
                     return SourceManagerResult.Cancelled();
@@ -893,7 +959,9 @@ namespace ResticBackuper.Dashboard
             }
             catch (Exception error)
             {
-                return SourceManagerResult.Failure(error.Message, -1);
+                return started
+                    ? SourceManagerResult.Unknown(error.Message.TrimEnd('.') + "." + UnknownChangeOutcome, -1)
+                    : SourceManagerResult.Failure(error.Message, -1);
             }
         }
 
@@ -919,7 +987,7 @@ namespace ResticBackuper.Dashboard
             }
             if (!File.Exists(resultPath))
             {
-                return SourceManagerResult.Failure(
+                return SourceManagerResult.Unknown(
                     "Windows didn't report how the change went (code " +
                         exitCode.ToString(CultureInfo.InvariantCulture) +
                         ")." + UnknownChangeOutcome,
@@ -949,19 +1017,19 @@ namespace ResticBackuper.Dashboard
                 (File.GetAttributes(resultRoot) & FileAttributes.ReparsePoint) != 0 ||
                 (File.GetAttributes(resultPath) & FileAttributes.ReparsePoint) != 0)
             {
-                return SourceManagerResult.Failure(
+                return SourceManagerResult.Unknown(
                     "Rewindle's data folder looks unsafe, so the result of the change was not used." + UnknownChangeOutcome + " " + EngineProfile.Current.ReinstallAdvice(),
                     exitCode);
             }
             if (!ElevatedRequestSecurity.HasProtectedResultAcl(stateRoot, userSid, true))
             {
-                return SourceManagerResult.Failure(
+                return SourceManagerResult.Unknown(
                     "Rewindle's data folder has unexpected permissions, so the result of the change was not used." + UnknownChangeOutcome + " " + EngineProfile.Current.ReinstallAdvice(),
                     exitCode);
             }
             if (!ElevatedRequestSecurity.HasProtectedResultAcl(resultRoot, userSid, true))
             {
-                return SourceManagerResult.Failure(
+                return SourceManagerResult.Unknown(
                     "Rewindle's data folder has unexpected permissions, so the result of the change was not used." + UnknownChangeOutcome + " " + EngineProfile.Current.ReinstallAdvice(),
                     exitCode);
             }
@@ -980,13 +1048,13 @@ namespace ResticBackuper.Dashboard
                 {
                     if (!ElevatedRequestSecurity.HasProtectedResultAcl(stream.GetAccessControl(), userSid))
                     {
-                        return SourceManagerResult.Failure(
+                        return SourceManagerResult.Unknown(
                             "Rewindle's data folder has unexpected permissions, so the result of the change was not used." + UnknownChangeOutcome + " " + EngineProfile.Current.ReinstallAdvice(),
                             exitCode);
                     }
                     if (stream.Length <= 0 || stream.Length > 64 * 1024)
                     {
-                        return SourceManagerResult.Failure(
+                        return SourceManagerResult.Unknown(
                             "Windows gave an unreadable answer, so it was not used." + UnknownChangeOutcome,
                             exitCode);
                     }
@@ -1013,7 +1081,7 @@ namespace ResticBackuper.Dashboard
             }
             catch (Exception error)
             {
-                return SourceManagerResult.Failure(
+                return SourceManagerResult.Unknown(
                     "Rewindle couldn't verify Windows' answer (" + SanitizeError(error.Message).TrimEnd('.') + "), so it was not used." +
                         UnknownChangeOutcome,
                     exitCode);
@@ -1044,7 +1112,7 @@ namespace ResticBackuper.Dashboard
                         ReadString(document, "action"),
                         action.ToLowerInvariant()))
                 {
-                    return SourceManagerResult.Failure(
+                    return SourceManagerResult.Unknown(
                         "Windows' answer didn't match this request, so it was not used." + UnknownChangeOutcome,
                         exitCode);
                 }
@@ -1055,7 +1123,7 @@ namespace ResticBackuper.Dashboard
                     // The generation is whatever the change was interrupted at, so only the plan is checked.
                     if (!ElevatedRequestSecurity.FixedEquals(ReadString(document, "plan_id"), planId))
                     {
-                        return SourceManagerResult.Failure(
+                        return SourceManagerResult.Unknown(
                             "Rewindle's backup settings changed in an unexpected way, so the result was not used." + UnknownChangeOutcome,
                             exitCode);
                     }
@@ -1081,7 +1149,7 @@ namespace ResticBackuper.Dashboard
                         reportedGeneration != configGeneration + 1 ||
                         !string.Equals(changedPath, sourcePath, StringComparison.Ordinal))
                     {
-                        return SourceManagerResult.Failure(
+                        return SourceManagerResult.Unknown(
                             "Rewindle's backup settings changed in an unexpected way, so the result was not used." + UnknownChangeOutcome,
                             exitCode);
                     }
@@ -1097,13 +1165,13 @@ namespace ResticBackuper.Dashboard
                         SanitizeError(ReadOptionalString(document, "error")),
                         exitCode);
                 }
-                return SourceManagerResult.Failure(
+                return SourceManagerResult.Unknown(
                     "Windows' answer was unclear, so it was not used." + UnknownChangeOutcome,
                     exitCode);
             }
             catch (Exception error)
             {
-                return SourceManagerResult.Failure(
+                return SourceManagerResult.Unknown(
                     "Rewindle couldn't verify Windows' answer (" + SanitizeError(error.Message).TrimEnd('.') + "), so it was not used." +
                         UnknownChangeOutcome,
                     exitCode);

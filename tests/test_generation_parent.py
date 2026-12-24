@@ -732,7 +732,8 @@ class PinnedResticGenerationParentTests(unittest.TestCase):
         self.assertEqual((1, 1, everything - 1), self.summary_counts(third))
         self.assertIsNone(third["earlier_generation_parent"])
         self.assertIn("--skip-if-unchanged", third["command"])
-        self.assertNotIn("--parent", third["command"])
+        # The parent is the latest verified backup, so the counts above are changes since it.
+        self.assertEqual(second["snapshot_id"], third["command"][third["command"].index("--parent") + 1])
 
 
 if __name__ == "__main__":

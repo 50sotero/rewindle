@@ -51,7 +51,10 @@ export function Folders({ wizard }: { wizard: Wizard }) {
   const total = selectedTotal(choices, wizard.sizes);
   const { errors, warnings } = issuesFor(wizard.validation.plan, 'sources');
   const sizeOf = (folder: FolderChoice) => wizard.sizes[folder.path.toLowerCase()];
-  const placeholders = choices.folders.filter(folder => folder.selected && hasOnlineOnlyFiles(sizeOf(folder)));
+  // A folder setup refuses as a link (a OneDrive folder is one) stays refused however its files are kept, so its finding below
+  // is the advice, not the download steps.
+  const linked = (folder: FolderChoice) => errors.some(issue => issue.code === 'source_has_reparse_point' && !!issue.path && samePath(folder.path, issue.path));
+  const placeholders = choices.folders.filter(folder => folder.selected && hasOnlineOnlyFiles(sizeOf(folder)) && !linked(folder));
   const checking = placeholders.some(folder => sizeOf(folder)?.placeholderPending);
   // A re-check that could not open every folder inside keeps the files it found before (see useWizard).
   const partlyChecked = !checking && placeholders.some(folder => { const size = sizeOf(folder); return !!size && size.done && (!!size.error || size.skippedFolders > 0); });

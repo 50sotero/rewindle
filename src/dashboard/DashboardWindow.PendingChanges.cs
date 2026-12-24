@@ -235,6 +235,16 @@ namespace ResticBackuper.Dashboard
             {
                 SetSourceNotice("You didn\u2019t allow the change in the Windows permission prompt. Nothing was changed.", Amber, 12);
             }
+            else if (!result.Succeeded && result.OutcomeUnknown &&
+                !File.Exists(Path.Combine(options.StateDirectory, FolderChangeJournalName)))
+            {
+                // The tool's answer couldn't be used, but the record of the unfinished change is gone: only a repair that went
+                // through removes it.
+                SetSourceNotice(
+                    "Backups can run again. Rewindle couldn\u2019t read what the repair put back, so check the folder list.",
+                    Amber,
+                    30);
+            }
             else if (!result.Succeeded)
             {
                 SetSourceNotice("The interrupted folder change couldn\u2019t be repaired.", Amber, 12);

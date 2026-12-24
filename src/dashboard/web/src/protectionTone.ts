@@ -38,7 +38,13 @@ export function heroConcern(state: DashboardState): HeroConcern | null {
   // The folder that holds the restore test file can't be taken out of the backup, so reconnecting or removing it is no remedy.
   if (missing.some(source => source.isCanary)) return { tone: 'danger', text: `The restore test file is missing, so backups can’t be checked. ${reinstallAdvice(state)}` };
   const gone = missing.length;
-  if (gone) return { tone: 'danger', text: `${gone === 1 ? 'A protected folder' : `${gone} protected folders`} can’t be found. Backups can’t run until ${gone === 1 ? 'it is' : 'they are'} reconnected or removed (see Protected folders below).` };
+  // The last folder of the person's own can't be removed, so when every one of them is gone another has to be added first.
+  const addFirst = sources.every(source => source.isCanary || !source.exists)
+    ? `. ${gone === 1 ? 'It is your only folder, so add another one before you remove it' : 'Add another folder before you remove them all'}`
+    : '';
+  if (gone) return { tone: 'danger', text: `${gone === 1 ? 'A protected folder' : `${gone} protected folders`} can’t be found. Backups can’t run until ${gone === 1 ? 'it is' : 'they are'} reconnected or removed${addFirst} (see Protected folders below).` };
+  const moved = sources.filter(source => source.driveChanged).length;
+  if (moved) return { tone: 'danger', text: `${moved === 1 ? 'A protected folder is' : `${moved} protected folders are`} on a different drive than before, so backups can’t run (see Protected folders below).` };
   // A host that could not read its folders (the setup problem) is not a plan with nothing in it.
   if (!sources.length && !state.setup?.problem && !state.dataError) return { tone: 'warning', text: 'No folders are being backed up yet. Add a folder below.' };
   if (freshness.state === 'Unavailable' && !state.dataError && !state.status.unavailable) {
