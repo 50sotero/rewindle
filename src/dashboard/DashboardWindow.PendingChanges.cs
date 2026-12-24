@@ -27,11 +27,13 @@ namespace ResticBackuper.Dashboard
 
         private void RefreshPendingChange()
         {
-            PendingChangeKind found = File.Exists(Path.Combine(options.StateDirectory, FolderChangeJournalName))
-                ? PendingChangeKind.Folders
-                : File.Exists(Path.Combine(options.StateDirectory, KeyChangeJournalName))
-                    ? PendingChangeKind.Keys
-                    : PendingChangeKind.None;
+            PendingChangeKind found = !EngineProfile.Current.RepairsStoppedChanges
+                ? PendingChangeKind.None
+                : File.Exists(Path.Combine(options.StateDirectory, FolderChangeJournalName))
+                    ? PendingChangeKind.Folders
+                    : File.Exists(Path.Combine(options.StateDirectory, KeyChangeJournalName))
+                        ? PendingChangeKind.Keys
+                        : PendingChangeKind.None;
             if (found != pendingChange)
             {
                 pendingChange = found;

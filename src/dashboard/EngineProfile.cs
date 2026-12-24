@@ -538,6 +538,13 @@ namespace ResticBackuper.Dashboard
         // Only the Rewindle engine has a clean-up manager (Manage-Retention.ps1); for the legacy personal edition these are
         // null, nothing in its state folder is read for clean-up, and the page says clean-up is not available. Whether the
         // installed engine has it is read from engine-capabilities.json (RetentionCapability in RetentionManager.cs).
+        // Whether this engine can put back a stopped folder change on its own (Manage-Sources.ps1 -Recover) and finish a
+        // stopped key change. The earlier personal edition does both through its own actions, which stay as they were.
+        internal bool RepairsStoppedChanges
+        {
+            get { return Id == RewindleId; }
+        }
+
         internal string RetentionManagerFileName
         {
             get { return Id == RewindleId ? "Manage-Retention.ps1" : null; }
