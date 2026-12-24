@@ -757,8 +757,16 @@ changed removes that journal again, so backups are not paused over it. Resuming
 does not depend on the other checks, and stale-lock cleanup runs beside the
 pending journal. A journal stays valid when the configuration has since moved to
 a newer generation of the same plan and repository. When Setup finds one in kept
-state, it finishes it; if that is impossible and the journal belongs to other
-backups, Setup stops and says so.
+state, it finishes it. If the location now chosen holds other backups, finishing
+would replace the saved password with one those may not open with, so Setup puts
+the password and recovery key from before the change back instead. If neither is
+possible and the journal belongs to other backups, Setup stops and says so.
+
+Setup resets the permissions of everything it keeps in the state folder. The
+helpers therefore accept their own records (the key-change journal, history and
+latest record, and the anomaly acknowledgement and its history) both as they
+wrote them and with the folder's inherited permissions, under which only
+Administrators and SYSTEM can change them.
 
 The recovery key names the repository folder. A move of the backup location
 rewrites that line in the current key, and in retained previous keys that named

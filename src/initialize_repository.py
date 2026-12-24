@@ -325,6 +325,9 @@ def opens_with(config: dict, password: str) -> bool:
 def settle_pending_key_change(config: dict, config_path: Path) -> int | None:
     """Finish, or put back, an unfinished key change an earlier installation left in the kept state, against the backups
     it was for. Left alone it pauses every backup, and after another location or plan was chosen nothing could finish it.
+
+    When the location now chosen holds other backups, the change is not finished: that would replace the saved password
+    with one that these may not open with. The password and recovery key from before the change are put back instead.
     """
     journal_path = Path(config["state_directory"]) / "credential-rotation.journal.json"
     if not journal_path.is_file():
@@ -336,13 +339,24 @@ def settle_pending_key_change(config: dict, config_path: Path) -> int | None:
         journal = key_rotation._read_json(journal_path)
         # The same plan and location: if this fails, the dashboard can still resume it.
         resumable = journal.get("plan_id") == config["plan_id"] and journal.get("repository") == config["repository"]
+        changed = dict(
+            config,
+            repository=str(journal["repository"]),
+            plan_id=journal["plan_id"],
+            config_generation=journal["config_generation"],
+        )
+        chosen = Path(config["repository"])
+        if not same_repository(changed["repository"], chosen) and (chosen / "config").is_file():
+            if key_rotation.put_back_rotation(
+                changed, config_path, journal_path, journal, opens=lambda password: opens_with(config, password)
+            ):
+                return None
+            # Backups that the saved password doesn't open are refused by the checks that follow, with nothing changed.
+            if not opens_with(config, load_secret(Path(config["secret_file"]))):
+                return None
+            return refuse(EXIT_KEY_CHANGE_PENDING)
         key_rotation._finish_rotation(
-            dict(
-                config,
-                repository=str(journal["repository"]),
-                plan_id=journal["plan_id"],
-                config_generation=journal["config_generation"],
-            ),
+            changed,
             config_path,
             journal_path,
             journal,
