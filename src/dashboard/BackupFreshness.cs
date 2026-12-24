@@ -128,6 +128,46 @@ namespace ResticBackuper.Dashboard
                 TaskScheduleCanonicalizer.SameDays(first.Days, second.Days);
         }
 
+        // The days and time of day a schedule runs, as text: equal for two schedules exactly when SameRunTimes says so.
+        internal static string RunTimesKey(TaskSchedule schedule)
+        {
+            if (schedule == null)
+            {
+                return string.Empty;
+            }
+            string days = string.Join(",", (schedule.Days ?? new DayOfWeek[0])
+                .Select(day => (int)day)
+                .Distinct()
+                .OrderBy(day => day)
+                .Select(day => day.ToString(CultureInfo.InvariantCulture))
+                .ToArray());
+            return schedule.Cadence.ToString() + "@" + schedule.TimeOfDay.ToString("c", CultureInfo.InvariantCulture) + "@" + days;
+        }
+
+        // How many of the schedule's slots fell due (their grace period over) after sinceUtc, counted up to `limit`. Slots
+        // further back than the calendar lookback are not counted.
+        internal static int CountDueSlotsSince(
+            TaskSchedule schedule,
+            DateTime sinceUtc,
+            DateTime nowUtc,
+            TimeZoneInfo localTimeZone,
+            int limit)
+        {
+            if (schedule == null || localTimeZone == null)
+            {
+                return 0;
+            }
+            DateTime since = NormalizeSuppliedUtc(sinceUtc);
+            DateTime utcNow = NormalizeSuppliedUtc(nowUtc);
+            DateTime localNow = DateTime.SpecifyKind(
+                TimeZoneInfo.ConvertTimeFromUtc(utcNow, localTimeZone),
+                DateTimeKind.Unspecified);
+            return DueOccurrences(schedule, localNow, utcNow, localTimeZone, DefaultGracePeriod)
+                .TakeWhile(slot => slot.Value > since)
+                .Take(Math.Max(0, limit))
+                .Count();
+        }
+
         internal static BackupFreshnessResult Evaluate(
             TaskSchedule schedule,
             DateTime? lastVerifiedFinishedUtc,
@@ -357,7 +397,7 @@ namespace ResticBackuper.Dashboard
         // wake time, a last run that cannot be placed) leaves the slot overdue, and so does a run that started and did not
         // make a verified backup. The moments are wall-clock ones because the slots are; a clock that moved is reported as a
         // clock anomaly before this is reached.
-        private static bool IsCatchingUp(
+        internal static bool IsCatchingUp(
             TaskSchedule schedule,
             DateTime latestDueUtc,
             DateTime utcNow,
@@ -426,6 +466,23 @@ namespace ResticBackuper.Dashboard
         {
             latestDueLocal = null;
             latestDueUtc = null;
+            foreach (KeyValuePair<DateTime, DateTime> slot in
+                DueOccurrences(schedule, localNow, utcNow, localTimeZone, gracePeriod))
+            {
+                latestDueLocal = slot.Key;
+                latestDueUtc = slot.Value;
+                return;
+            }
+        }
+
+        // The slots that are due, newest first, each as its local and UTC moment.
+        private static IEnumerable<KeyValuePair<DateTime, DateTime>> DueOccurrences(
+            TaskSchedule schedule,
+            DateTime localNow,
+            DateTime utcNow,
+            TimeZoneInfo localTimeZone,
+            TimeSpan gracePeriod)
+        {
             if (schedule.FixedUtcOffset.HasValue)
             {
                 // A start in UTC (see TaskSchedule.FixedUtcOffset) runs at one UTC moment on each date of the offset it was
@@ -441,14 +498,14 @@ namespace ResticBackuper.Dashboard
                     DateTime fixedUtc = schedule.FixedOccurrenceUtc(date);
                     if (fixedUtc.Add(gracePeriod) <= utcNow)
                     {
-                        latestDueUtc = fixedUtc;
-                        latestDueLocal = DateTime.SpecifyKind(
-                            TimeZoneInfo.ConvertTimeFromUtc(fixedUtc, localTimeZone),
-                            DateTimeKind.Unspecified);
-                        return;
+                        yield return new KeyValuePair<DateTime, DateTime>(
+                            DateTime.SpecifyKind(
+                                TimeZoneInfo.ConvertTimeFromUtc(fixedUtc, localTimeZone),
+                                DateTimeKind.Unspecified),
+                            fixedUtc);
                     }
                 }
-                return;
+                yield break;
             }
             for (int offset = 0; offset <= MaximumCalendarLookbackDays; offset++)
             {
@@ -474,9 +531,7 @@ namespace ResticBackuper.Dashboard
                 }
                 if (scheduledUtc.Add(gracePeriod) <= utcNow)
                 {
-                    latestDueLocal = scheduledLocal;
-                    latestDueUtc = scheduledUtc;
-                    return;
+                    yield return new KeyValuePair<DateTime, DateTime>(scheduledLocal, scheduledUtc);
                 }
             }
         }

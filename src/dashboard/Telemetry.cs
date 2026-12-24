@@ -226,6 +226,8 @@ namespace ResticBackuper.Dashboard
         public int PhaseIndex { get; set; }
         public string PhaseLabel { get; set; }
         public DateTime LastUpdatedLocal { get; set; }
+        // When the run shown started, or null when the status doesn't say.
+        public DateTime? StartedUtc { get; set; }
         public DateTime? LastVerifiedFinishedUtc { get; set; }
         // What the backups take on the backup location after the latest verified backup, or -1 when nothing recorded it (see
         // TelemetryReader.ReadBackupsBytes). Estimated: worked out from Google Drive's count before that backup plus what it saved.
@@ -2202,6 +2204,7 @@ namespace ResticBackuper.Dashboard
             snapshot.PhaseLabel = phase.PhaseLabel;
             snapshot.LastUpdatedLocal = ToLocalOrNow(lastWriteUtc);
             snapshot.RunId = GetString(document, "run_id", string.Empty);
+            snapshot.StartedUtc = hasStarted ? startedUtc : (DateTime?)null;
             snapshot.SnapshotId = GetString(document, "snapshot_id", string.Empty);
             if (snapshot.HasMaintenanceHold)
             {

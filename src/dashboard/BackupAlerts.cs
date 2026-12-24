@@ -12,18 +12,19 @@ using Drawing = System.Drawing;
 using Drawing2D = System.Drawing.Drawing2D;
 using DrawingImaging = System.Drawing.Imaging;
 
-// Backup alerts: when backups are overdue, paused, or keep failing, Rewindle says so once with a Windows notification and marks its
-// icon in the notification area until the problem is put right. Everything here runs with the dashboard's standard rights and only
+// Backup alerts: when backups are overdue, paused, keep failing, never got started, or one isn't finishing, Rewindle says so once
+// with a Windows notification and marks its icon in the notification area until the problem is put right. Everything here runs with the dashboard's standard rights and only
 // reads: the run history, the freshness of the last verified backup, what Task Scheduler recorded for the task's last run, and
 // whether someone is at the PC. The only thing it writes is alerts.json in the dashboard's own per-user settings folder (the
-// notification switch and which problems were already told). Nothing here names an engine or depends on the engine profile, except
+// notification choice, which problems were already told, and two moments the dashboard must remember across restarts). Nothing here names an engine or depends on the engine profile, except
 // the reinstall advice, which comes from EngineProfile.
 namespace ResticBackuper.Dashboard
 {
     internal enum BackupAlertLevel
     {
         None = 0,
-        // Amber: something needs attention (overdue, paused, the clock, a schedule that can't be read).
+        // Amber: something needs attention (overdue, no first backup, a run that isn't finishing, paused, the clock, a schedule
+        // that can't be read).
         Attention = 1,
         // Red: backups keep failing.
         Failing = 2
@@ -36,7 +37,19 @@ namespace ResticBackuper.Dashboard
         Paused = 2,
         Failing = 3,
         Clock = 4,
-        Schedule = 5
+        Schedule = 5,
+        // No backup has ever been verified, though the schedule has had time to make one.
+        Unverified = 6,
+        // A backup is running and has stopped making progress, or has outlasted the slots after it.
+        Unfinished = 7
+    }
+
+    // What is wrong with the run that is going on, if anything.
+    internal enum BackupRunProblem
+    {
+        None = 0,
+        Stalled = 1,
+        Long = 2
     }
 
     // Why a scheduled backup did not happen. Unknown is the plain "it didn't happen" when nothing more can be said.
@@ -79,6 +92,17 @@ namespace ResticBackuper.Dashboard
         // A run that started this much before a slot still counts as the attempt for it (Windows can start a little early).
         internal static readonly TimeSpan AttemptTolerance = TimeSpan.FromMinutes(2);
         internal static readonly TimeSpan EpisodeMemory = TimeSpan.FromDays(30);
+        // Due slots with no verified backup ever, counted from when that was first seen with the schedule on, before it is told.
+        internal const int FirstBackupSlots = 2;
+        // A run whose phase and counters have not changed for this long, while Rewindle watched, is stuck. The checks of the
+        // backup location report no progress while they work, and can take hours on a large or a cloud drive.
+        internal static readonly TimeSpan StallLimit = TimeSpan.FromHours(3);
+        internal static readonly TimeSpan CheckStallLimit = TimeSpan.FromHours(12);
+        internal static readonly string[] CheckStates = { "checking_repository", "checking_data_subset" };
+        // A run still going when this many later slots have fallen due holds them all back, whatever its counters say.
+        internal const int LongRunSlots = 2;
+        // Refreshes come every second; a gap this long means the PC or the app was stopped, which is not the run standing still.
+        internal static readonly TimeSpan WatchGap = TimeSpan.FromMinutes(5);
 
         // The task launcher's own exit codes (src/task_launcher/Program.cs). 64, 65 and 66 mean the program itself is not as
         // installed (arguments, location, missing files); the others mean it could not start or watch the backup. 75 is the busy
@@ -201,6 +225,10 @@ namespace ResticBackuper.Dashboard
                     return "clock";
                 case BackupAlertReason.Schedule:
                     return "schedule";
+                case BackupAlertReason.Unverified:
+                    return "unverified";
+                case BackupAlertReason.Unfinished:
+                    return "unfinished";
                 default:
                     return string.Empty;
             }
@@ -608,6 +636,66 @@ namespace ResticBackuper.Dashboard
         }
     }
 
+    // Why Back up now was accepted and no new run appeared, from what Task Scheduler recorded by the end of the wait.
+    internal static class BackupRequestOutcome
+    {
+        // Null when nothing shows Windows started the task for this request: the caller's "may be waiting" wording applies.
+        internal static string Describe(
+            TaskSchedule schedule,
+            DateTime requestedUtc,
+            DateTime nowUtc,
+            TimeZoneInfo zone,
+            bool driveMissing,
+            string drive)
+        {
+            if (schedule == null)
+            {
+                return null;
+            }
+            int? result = schedule.LastTaskResult;
+            DateTime? started = MissedRunExplainer.LastStartUtc(schedule, nowUtc, zone);
+            // Task Scheduler keeps the last run time to the second; a minute covers that and a small clock step.
+            bool startedForThis = started.HasValue &&
+                started.Value >= AlertWording.ToUtc(requestedUtc) - TimeSpan.FromMinutes(1);
+            if (schedule.State == BackupTaskState.Running)
+            {
+                return startedForThis
+                    ? "Windows started the backup, but it hasn’t reported any progress yet. It will show here when it does."
+                    : "A backup that started earlier is still running, so Windows didn’t start another.";
+            }
+            if (!startedForThis || !result.HasValue ||
+                result.Value == BackupAlertPolicy.ConditionsNotMet ||
+                result.Value == BackupAlertPolicy.TaskHasNotRun ||
+                result.Value == BackupAlertPolicy.TaskStillRunning)
+            {
+                return null;
+            }
+            int code = result.Value;
+            if (BackupAlertPolicy.BusyResults.Contains(code))
+            {
+                return "Windows started the backup, but Rewindle was busy with another job, such as the Google Drive check or " +
+                    "an unfinished folder change. Try again later.";
+            }
+            if (BackupAlertPolicy.LauncherProgramCodes.Contains(code))
+            {
+                return "Windows couldn’t start the backup program (" + AlertWording.FormatCode(code) + "). " +
+                    EngineProfile.Current.ReinstallAdvice();
+            }
+            if (driveMissing)
+            {
+                string letter = string.IsNullOrEmpty(drive) ? string.Empty : " (" + drive + ")";
+                return "The backup drive" + letter + " isn’t connected, so the backup couldn’t run. Plug it in, then choose " +
+                    "Back up now.";
+            }
+            if (code == 0)
+            {
+                return "Windows ran the backup task, but no new backup appeared. Open Activity to check.";
+            }
+            return "The backup stopped with " + AlertWording.FormatCode(code) + " before it could report anything. If it " +
+                "happens again, save a problem report in Settings.";
+        }
+    }
+
     internal static class FailedBackupCounter
     {
         // Failed backups in a row since the last verified one, newest first, as far as the run history shows (it keeps the runs
@@ -669,6 +757,25 @@ namespace ResticBackuper.Dashboard
         public int FailedInARow { get; set; }
         public bool FailedRunHasDetails { get; set; }
         public MissedRunExplanation Explanation { get; set; }
+
+        // For the first backup and the run that is going on. All optional: without them neither is ever reported.
+        public TaskSchedule Schedule { get; set; }
+        // When this PC was last back from being off, asleep or signed out, or null when not known.
+        public DateTime? AvailableSinceUtc { get; set; }
+        // The backup plan the status belongs to, so a new plan starts its own count.
+        public string PlanId { get; set; }
+        // A backup is running (not a move of the backup location).
+        public bool BackupRunning { get; set; }
+        // Changes whenever the run gets anywhere: its phase and counters.
+        public string ProgressKey { get; set; }
+        // The engine's state of the run, or empty when there is no status of it.
+        public string RunStateKey { get; set; }
+        public DateTime? RunStartedUtc { get; set; }
+        // Cancel backup is offered for this run.
+        public bool RunCanBeCancelled { get; set; }
+        // Set by the monitor, which keeps the time these need.
+        public bool FirstBackupOverdue { get; set; }
+        public BackupRunProblem RunProblem { get; set; }
     }
 
     internal sealed class BackupAlertNotification
@@ -722,6 +829,64 @@ namespace ResticBackuper.Dashboard
         public DateTime? LastVerifiedUtc { get; private set; }
         public MissedRunExplanation Explanation { get; private set; }
         public bool FailedRunHasDetails { get; private set; }
+        // Only for a run that isn't finishing.
+        public BackupRunProblem RunProblem { get; private set; }
+        public DateTime? RunStartedUtc { get; private set; }
+        public bool RunCanBeCancelled { get; private set; }
+
+        internal static BackupAlert ForRun(BackupAlertLevel level, string episodeKey, BackupAlertInputs inputs)
+        {
+            BackupAlert alert = new BackupAlert(
+                level,
+                BackupAlertReason.Unfinished,
+                episodeKey,
+                Math.Max(0, inputs.FailedInARow),
+                inputs.LastVerifiedUtc,
+                MissedRunExplanation.None,
+                inputs.FailedRunHasDetails);
+            alert.RunProblem = inputs.RunProblem;
+            alert.RunStartedUtc = inputs.RunStartedUtc;
+            alert.RunCanBeCancelled = inputs.RunCanBeCancelled;
+            return alert;
+        }
+
+        // What is wrong with the run, in one sentence; empty for any other alert.
+        public string RunSentence(bool forPage, DateTime nowUtc, TimeZoneInfo zone)
+        {
+            if (Reason != BackupAlertReason.Unfinished)
+            {
+                return string.Empty;
+            }
+            string since = "for a long time";
+            if (RunStartedUtc.HasValue)
+            {
+                // "since yesterday at 02:00", "since Wednesday at 02:00": the "on" of a dated moment is not said after "since".
+                string moment = AlertWording.FormatMoment(RunStartedUtc.Value, nowUtc, zone, forPage);
+                since = "since " + (moment.StartsWith("on ", StringComparison.Ordinal) ? moment.Substring(3) : moment);
+            }
+            return "A backup has been running " + since + (RunProblem == BackupRunProblem.Stalled
+                ? " but hasn’t made progress for hours."
+                : " and hasn’t finished.");
+        }
+
+        // What to do about it: on the page, or in a notification (which first has to get the person into Rewindle).
+        public string RunNextStep(bool forPage)
+        {
+            if (Reason != BackupAlertReason.Unfinished)
+            {
+                return string.Empty;
+            }
+            if (RunProblem != BackupRunProblem.Stalled)
+            {
+                return forPage ? "Its progress is shown here." : "Open Rewindle to see how far it has got.";
+            }
+            if (!RunCanBeCancelled)
+            {
+                return "Restart your PC to stop it.";
+            }
+            return (forPage ? "Choose Cancel backup." : "Open Rewindle and choose Cancel backup.") +
+                " If it won’t stop, restart your PC.";
+        }
 
         public string NotificationTitle()
         {
@@ -737,6 +902,10 @@ namespace ResticBackuper.Dashboard
                     return "Check your PC’s clock";
                 case BackupAlertReason.Schedule:
                     return "Rewindle can’t read the backup schedule";
+                case BackupAlertReason.Unverified:
+                    return "Your files aren’t backed up yet";
+                case BackupAlertReason.Unfinished:
+                    return "A backup isn’t finishing";
                 default:
                     return string.Empty;
             }
@@ -748,7 +917,10 @@ namespace ResticBackuper.Dashboard
         {
             switch (Reason)
             {
+                case BackupAlertReason.Unfinished:
+                    return RunSentence(false, nowUtc, zone) + " " + RunNextStep(false);
                 case BackupAlertReason.Overdue:
+                case BackupAlertReason.Unverified:
                     MissedRunExplanation explanation = Explanation.Kind == MissedRunKind.None
                         ? new MissedRunExplanation(MissedRunKind.Unknown, MissedRunTone.Warning, null, null, null, false, false)
                         : Explanation;
@@ -787,22 +959,48 @@ namespace ResticBackuper.Dashboard
     internal static class BackupAlertEvaluator
     {
         // The alert for this refresh. The first row that fits wins:
-        //   a status that can't be read, or a run in progress: the previous alert is kept, unchanged;
+        //   a status that can't be read: the previous alert is kept, unchanged;
+        //   a run in progress that isn't finishing (stuck, or outlasting the slots after it);
+        //   any other run in progress: the previous alert is kept, except one about an earlier stretch of standing still;
         //   a schedule that can't be read: only the failing count is judged (it needs no schedule), the reasons that come from the
         //     schedule are kept as they were, and after an hour without a break the unreadable schedule is an alert of its own;
         //   paused (nothing runs until it is turned back on, so it is the first thing to do);
         //   failed backups in a row at the threshold (red);
-        //   overdue; the clock;
-        //   anything else, Catching up and "No verified backup yet" included: no alert.
+        //   overdue; no first backup after the slots that should have made one; the clock;
+        //   anything else, Catching up and a first backup still on its way included: no alert.
         internal static BackupAlert Evaluate(BackupAlertInputs inputs, BackupAlert previous, bool scheduleUnreadableTooLong)
         {
             BackupAlert held = previous ?? BackupAlert.Quiet;
-            if (inputs == null || !inputs.StatusReadable || inputs.RunActive)
+            if (inputs == null || !inputs.StatusReadable)
             {
                 return held;
             }
             string verified = AlertWording.VerifiedKey(inputs.LastVerifiedUtc);
             bool failing = inputs.FailedInARow >= BackupAlertPolicy.FailingRunThreshold;
+            if (inputs.RunActive)
+            {
+                if (inputs.RunProblem != BackupRunProblem.None)
+                {
+                    // Each run is its own problem, told once. A red mark stays red.
+                    string run = inputs.RunStartedUtc.HasValue
+                        ? AlertWording.FormatUtc(inputs.RunStartedUtc.Value)
+                        : verified;
+                    return BackupAlert.ForRun(
+                        failing || held.Level == BackupAlertLevel.Failing
+                            ? BackupAlertLevel.Failing
+                            : BackupAlertLevel.Attention,
+                        AlertWording.ReasonName(BackupAlertReason.Unfinished) + "|" + run,
+                        inputs);
+                }
+                if (held.Reason == BackupAlertReason.Unfinished)
+                {
+                    // It is getting somewhere again.
+                    return failing
+                        ? Make(BackupAlertLevel.Failing, BackupAlertReason.Failing, verified, inputs)
+                        : BackupAlert.Quiet;
+                }
+                return held;
+            }
             BackupFreshnessResult freshness = inputs.Freshness;
             bool scheduleReadable = inputs.ScheduleReadable &&
                 freshness != null &&
@@ -819,6 +1017,7 @@ namespace ResticBackuper.Dashboard
                 }
                 if (held.Reason == BackupAlertReason.Paused ||
                     held.Reason == BackupAlertReason.Overdue ||
+                    held.Reason == BackupAlertReason.Unverified ||
                     held.Reason == BackupAlertReason.Clock)
                 {
                     return held;
@@ -836,6 +1035,10 @@ namespace ResticBackuper.Dashboard
             if (freshness.State == BackupFreshnessState.Overdue)
             {
                 return Make(BackupAlertLevel.Attention, BackupAlertReason.Overdue, verified, inputs);
+            }
+            if (freshness.State == BackupFreshnessState.NoVerifiedBackup && inputs.FirstBackupOverdue)
+            {
+                return Make(BackupAlertLevel.Attention, BackupAlertReason.Unverified, verified, inputs);
             }
             if (freshness.State == BackupFreshnessState.ClockAnomaly)
             {
@@ -856,7 +1059,9 @@ namespace ResticBackuper.Dashboard
                 AlertWording.ReasonName(reason) + "|" + verifiedKey,
                 Math.Max(0, inputs.FailedInARow),
                 inputs.LastVerifiedUtc,
-                reason == BackupAlertReason.Overdue ? inputs.Explanation : MissedRunExplanation.None,
+                reason == BackupAlertReason.Overdue || reason == BackupAlertReason.Unverified
+                    ? inputs.Explanation
+                    : MissedRunExplanation.None,
                 inputs.FailedRunHasDetails);
         }
     }
@@ -891,6 +1096,11 @@ namespace ResticBackuper.Dashboard
         private long episodeStartedAt;
         private bool scheduleUnreadable;
         private long scheduleUnreadableSince;
+        // The run being watched: what it last showed, since when it has shown that, and when it was last looked at.
+        private string runProgressKey;
+        private DateTime? runAvailableSince;
+        private long runProgressAt;
+        private long runSeenAt;
 
         internal BackupAlertMonitor(BackupAlertStore store, bool notificationsAllowed)
             : this(
@@ -947,6 +1157,12 @@ namespace ResticBackuper.Dashboard
             get { return store.Notify; }
         }
 
+        // Whether "Backup started" and "Backup verified" are wanted too, not only problems.
+        internal bool RunNoticesOn
+        {
+            get { return store.Notify && store.NotifyRuns; }
+        }
+
         internal bool NotificationsAllowed
         {
             get { return notificationsAllowed; }
@@ -966,11 +1182,20 @@ namespace ResticBackuper.Dashboard
                 scheduleUnreadableSince = now;
             }
             bool tooLong = scheduleUnreadable && Elapsed(scheduleUnreadableSince, now) >= BackupAlertPolicy.ScheduleUnreadableLimit;
-            current = BackupAlertEvaluator.Evaluate(inputs, current, tooLong);
             bool readable = inputs != null && inputs.StatusReadable;
             if (readable)
             {
-                lastExplanation = inputs.Explanation ?? MissedRunExplanation.None;
+                inputs.FirstBackupOverdue = IsFirstBackupOverdue(inputs);
+                inputs.RunProblem = WatchRun(inputs, now);
+            }
+            current = BackupAlertEvaluator.Evaluate(inputs, current, tooLong);
+            if (readable)
+            {
+                // A first backup that is still on its way was not missed yet.
+                bool waiting = inputs.Freshness != null &&
+                    inputs.Freshness.State == BackupFreshnessState.NoVerifiedBackup &&
+                    !inputs.FirstBackupOverdue;
+                lastExplanation = waiting ? MissedRunExplanation.None : inputs.Explanation ?? MissedRunExplanation.None;
                 lastFailedInARow = Math.Max(0, inputs.FailedInARow);
             }
             if (scheduleReadable &&
@@ -991,15 +1216,18 @@ namespace ResticBackuper.Dashboard
                 episodeKey = current.EpisodeKey;
                 episodeStartedAt = now;
             }
-            // Held while a run is going or the status can't be read: nothing is told about a state that may be changing.
-            if (!notificationsAllowed || !readable || inputs.RunActive || store.WasTold(current.EpisodeKey))
+            // Held while a run is going or the status can't be read: nothing is told about a state that may be changing. A run
+            // that isn't finishing is the one thing said about a run.
+            if (!notificationsAllowed || !readable ||
+                (inputs.RunActive && current.Reason != BackupAlertReason.Unfinished) ||
+                store.WasTold(current.EpisodeKey))
             {
                 return null;
             }
             if (current.Reason == BackupAlertReason.Paused && store.UserPaused)
             {
-                // The person turned the schedule off in Rewindle: not news to them, however long it lasts and however many backups
-                // they make by hand meanwhile (each one is a new problem key). The amber mark stays as the reminder.
+                // The person turned the schedule off in Rewindle: not news to them, however long it lasts and whatever is verified
+                // meanwhile (each verified backup is a new problem key). The amber mark stays as the reminder.
                 return null;
             }
             if (current.Level == BackupAlertLevel.Attention &&
@@ -1040,16 +1268,123 @@ namespace ResticBackuper.Dashboard
             get { return store.UserPaused; }
         }
 
-        // Turns notifications on or off; true when the choice was saved for next time. Turning them on counts the problem shown
-        // now as told: the person is in Settings, one click from Protection.
+        // The slot times the dashboard was last told were covered (see DashboardWindow.NoteScheduleReplaced), for one set of run
+        // times, or null.
+        internal DateTime? CoveredThrough(string runTimesKey)
+        {
+            return store.CoveredThrough(runTimesKey);
+        }
+
+        internal void NoteCoveredThrough(string runTimesKey, DateTime coveredThroughUtc)
+        {
+            store.SetCoveredThrough(runTimesKey, coveredThroughUtc);
+        }
+
+        // Turns notifications on or off, and with them the per-run ones; true when the choice was saved for next time. Turning
+        // them on counts the problem shown now as told: the person is in Settings, one click from Protection.
         internal bool SetNotifications(bool on)
         {
-            bool saved = store.TrySetNotify(on);
+            return SetNotifications(on, true);
+        }
+
+        internal bool SetNotifications(bool on, bool runNotices)
+        {
+            bool saved = store.TrySetNotify(on, runNotices);
             if (on && current.Level != BackupAlertLevel.None)
             {
                 RememberTold(current.EpisodeKey);
             }
             return saved;
+        }
+
+        // No backup verified, ever, and the schedule has had FirstBackupSlots slots since that was first seen with it on. The
+        // moment is kept in alerts.json, so restarting Rewindle or the PC does not start the wait again.
+        private bool IsFirstBackupOverdue(BackupAlertInputs inputs)
+        {
+            if (inputs.LastVerifiedUtc.HasValue)
+            {
+                store.ClearUnverified();
+                return false;
+            }
+            if (!inputs.ScheduleReadable || inputs.Freshness == null)
+            {
+                return false;
+            }
+            if (inputs.Freshness.State == BackupFreshnessState.Paused)
+            {
+                // Nothing is expected while the schedule is off; the wait starts again when it is back on.
+                store.ClearUnverified();
+                return false;
+            }
+            if (inputs.Freshness.State != BackupFreshnessState.NoVerifiedBackup || inputs.Schedule == null)
+            {
+                return false;
+            }
+            DateTime nowUtc = utcNow();
+            DateTime since = store.NoteUnverified(inputs.PlanId, nowUtc);
+            DateTime? latestDue = inputs.Freshness.LatestDueUtc;
+            if (latestDue.HasValue &&
+                BackupFreshnessEvaluator.IsCatchingUp(
+                    inputs.Schedule,
+                    latestDue.Value,
+                    AlertWording.ToUtc(nowUtc),
+                    TimeZoneInfo.Local,
+                    inputs.AvailableSinceUtc,
+                    BackupFreshnessEvaluator.DefaultCatchUpWindow))
+            {
+                return false;
+            }
+            return BackupFreshnessEvaluator.CountDueSlotsSince(
+                inputs.Schedule,
+                since,
+                nowUtc,
+                TimeZoneInfo.Local,
+                BackupAlertPolicy.FirstBackupSlots) >= BackupAlertPolicy.FirstBackupSlots;
+        }
+
+        // Whether the run going on is stuck, or has outlasted the slots after it. Standing still is judged only on what
+        // Rewindle watched without a break, on the monotonic clock: a sleep, or a restart of the app, starts it again.
+        private BackupRunProblem WatchRun(BackupAlertInputs inputs, long now)
+        {
+            if (!inputs.BackupRunning)
+            {
+                runProgressKey = null;
+                return BackupRunProblem.None;
+            }
+            string progress = inputs.ProgressKey ?? string.Empty;
+            if (runProgressKey == null ||
+                !string.Equals(runProgressKey, progress, StringComparison.Ordinal) ||
+                runAvailableSince != inputs.AvailableSinceUtc ||
+                Elapsed(runSeenAt, now) >= BackupAlertPolicy.WatchGap)
+            {
+                runProgressKey = progress;
+                runAvailableSince = inputs.AvailableSinceUtc;
+                runProgressAt = now;
+            }
+            runSeenAt = now;
+            TimeSpan limit = BackupAlertPolicy.CheckStates.Contains(inputs.RunStateKey ?? string.Empty)
+                ? BackupAlertPolicy.CheckStallLimit
+                : BackupAlertPolicy.StallLimit;
+            if (Elapsed(runProgressAt, now) >= limit)
+            {
+                return BackupRunProblem.Stalled;
+            }
+            // A first backup may rightly take days, so only one that has a verified backup to fall back on is judged by slots.
+            if (inputs.LastVerifiedUtc.HasValue && inputs.RunStartedUtc.HasValue && inputs.Schedule != null)
+            {
+                DateTime started = AlertWording.ToUtc(inputs.RunStartedUtc.Value);
+                DateTime verified = AlertWording.ToUtc(inputs.LastVerifiedUtc.Value);
+                if (BackupFreshnessEvaluator.CountDueSlotsSince(
+                    inputs.Schedule,
+                    started > verified ? started : verified,
+                    utcNow(),
+                    TimeZoneInfo.Local,
+                    BackupAlertPolicy.LongRunSlots) >= BackupAlertPolicy.LongRunSlots)
+                {
+                    return BackupRunProblem.Long;
+                }
+            }
+            return BackupRunProblem.None;
         }
 
         private void RememberTold(string key)
@@ -1072,7 +1407,9 @@ namespace ResticBackuper.Dashboard
     }
 
     // alerts.json beside the dashboard's other preferences: whether notifications are on, the problems already told, and whether
-    // the schedule is paused by the person's own choice in Rewindle (user_paused, optional, false when absent). Small, strict and
+    // the schedule is paused by the person's own choice in Rewindle (user_paused, optional, false when absent). Also optional:
+    // notify_runs (true when absent), the moment "no backup verified yet" was first seen with the schedule on and the plan it was
+    // seen for, and the moment backups were current up to when the run times last moved, with those run times. Small, strict and
     // written atomically. A file that is missing or damaged gives the defaults (on, nothing told), so a damaged
     // preference fails toward telling the person about a backup problem. A file that can't be read just now (in use, refused) or
     // that a newer Rewindle wrote is left alone: this run keeps its choices in memory only, so the person's saved choice survives.
@@ -1083,7 +1420,7 @@ namespace ResticBackuper.Dashboard
         internal const int MaximumBytes = 16 * 1024;
         private const string TimeFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'";
         private static readonly Regex KeyPattern = new Regex(
-            @"^(overdue|paused|failing|clock|schedule)\|[0-9A-Za-z:.\-]{1,64}$",
+            @"^(overdue|paused|failing|clock|schedule|unverified|unfinished)\|[0-9A-Za-z:.\-]{1,64}$",
             RegexOptions.CultureInvariant);
 
         private enum LoadOutcome
@@ -1104,6 +1441,11 @@ namespace ResticBackuper.Dashboard
         private List<ToldEpisode> told = new List<ToldEpisode>();
         private bool notify = true;
         private bool userPaused;
+        private bool notifyRuns = true;
+        private DateTime? unverifiedSinceUtc;
+        private string unverifiedPlan = string.Empty;
+        private DateTime? coveredThroughUtc;
+        private string coveredRunTimes = string.Empty;
         private bool fileWritable;
 
         // directory "" keeps everything in memory.
@@ -1128,6 +1470,11 @@ namespace ResticBackuper.Dashboard
         internal bool UserPaused
         {
             get { return userPaused; }
+        }
+
+        internal bool NotifyRuns
+        {
+            get { return notifyRuns; }
         }
 
         // Whether choices reach the file (false: memory only for this run).
@@ -1163,10 +1510,59 @@ namespace ResticBackuper.Dashboard
             TrySave();
         }
 
-        internal bool TrySetNotify(bool on)
+        internal bool TrySetNotify(bool on, bool runs)
         {
             notify = on;
+            notifyRuns = runs;
             return TrySave();
+        }
+
+        // When "no backup verified yet" was first seen for this plan; recorded as nowUtc when it was not, or when the record is
+        // for another plan or from a clock that was ahead.
+        internal DateTime NoteUnverified(string planId, DateTime nowUtc)
+        {
+            string plan = planId ?? string.Empty;
+            DateTime now = AlertWording.ToUtc(nowUtc);
+            if (unverifiedSinceUtc.HasValue &&
+                unverifiedSinceUtc.Value <= now.AddMinutes(5) &&
+                (plan.Length == 0 || unverifiedPlan.Length == 0 || string.Equals(plan, unverifiedPlan, StringComparison.Ordinal)))
+            {
+                return unverifiedSinceUtc.Value;
+            }
+            unverifiedSinceUtc = now;
+            unverifiedPlan = plan;
+            TrySave();
+            return now;
+        }
+
+        internal void ClearUnverified()
+        {
+            if (!unverifiedSinceUtc.HasValue)
+            {
+                return;
+            }
+            unverifiedSinceUtc = null;
+            unverifiedPlan = string.Empty;
+            TrySave();
+        }
+
+        internal DateTime? CoveredThrough(string runTimesKey)
+        {
+            return !string.IsNullOrEmpty(runTimesKey) &&
+                string.Equals(runTimesKey, coveredRunTimes, StringComparison.Ordinal)
+                ? coveredThroughUtc
+                : (DateTime?)null;
+        }
+
+        internal void SetCoveredThrough(string runTimesKey, DateTime atUtc)
+        {
+            if (string.IsNullOrEmpty(runTimesKey) || runTimesKey.Length > 120)
+            {
+                return;
+            }
+            coveredRunTimes = runTimesKey;
+            coveredThroughUtc = AlertWording.ToUtc(atUtc);
+            TrySave();
         }
 
         // Written only when it changes: every refresh with the schedule on asks to clear it.
@@ -1249,8 +1645,13 @@ namespace ResticBackuper.Dashboard
                     throw;
                 }
                 notify = true;
+                notifyRuns = true;
                 told = new List<ToldEpisode>();
                 userPaused = false;
+                unverifiedSinceUtc = null;
+                unverifiedPlan = string.Empty;
+                coveredThroughUtc = null;
+                coveredRunTimes = string.Empty;
                 fileWritable = false;
             }
         }
@@ -1299,6 +1700,16 @@ namespace ResticBackuper.Dashboard
                 }
                 loadedUserPaused = (bool)rawUserPaused;
             }
+            bool loadedNotifyRuns = true;
+            object rawNotifyRuns;
+            if (document.TryGetValue("notify_runs", out rawNotifyRuns))
+            {
+                if (!(rawNotifyRuns is bool))
+                {
+                    return LoadOutcome.Malformed;
+                }
+                loadedNotifyRuns = (bool)rawNotifyRuns;
+            }
             List<ToldEpisode> loaded = new List<ToldEpisode>();
             object rawTold;
             if (document.TryGetValue("told", out rawTold) && rawTold != null)
@@ -1346,10 +1757,38 @@ namespace ResticBackuper.Dashboard
                 }
             }
             notify = (bool)rawNotify;
+            notifyRuns = loadedNotifyRuns;
             userPaused = loadedUserPaused;
             told = loaded;
+            // A moment that can't be read is left out: the wait, or the allowance, simply starts over.
+            unverifiedSinceUtc = ReadMoment(document, "unverified_since_utc");
+            unverifiedPlan = ReadText(document, "unverified_plan");
+            coveredThroughUtc = ReadMoment(document, "covered_through_utc");
+            coveredRunTimes = ReadText(document, "covered_run_times");
             Trim();
             return LoadOutcome.Read;
+        }
+
+        private static string ReadText(IDictionary<string, object> document, string name)
+        {
+            object value;
+            string text = document.TryGetValue(name, out value) ? value as string : null;
+            return text != null && text.Length <= 120 ? text : string.Empty;
+        }
+
+        private static DateTime? ReadMoment(IDictionary<string, object> document, string name)
+        {
+            DateTime moment;
+            if (!DateTime.TryParseExact(
+                ReadText(document, name),
+                TimeFormat,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out moment))
+            {
+                return null;
+            }
+            return DateTime.SpecifyKind(moment, DateTimeKind.Utc);
         }
 
         private string Serialize()
@@ -1366,6 +1805,17 @@ namespace ResticBackuper.Dashboard
             document["schema_version"] = SchemaVersion;
             document["notify"] = notify;
             document["user_paused"] = userPaused;
+            document["notify_runs"] = notifyRuns;
+            if (unverifiedSinceUtc.HasValue)
+            {
+                document["unverified_since_utc"] = unverifiedSinceUtc.Value.ToString(TimeFormat, CultureInfo.InvariantCulture);
+                document["unverified_plan"] = unverifiedPlan;
+            }
+            if (coveredThroughUtc.HasValue)
+            {
+                document["covered_through_utc"] = coveredThroughUtc.Value.ToString(TimeFormat, CultureInfo.InvariantCulture);
+                document["covered_run_times"] = coveredRunTimes;
+            }
             document["told"] = entries;
             return new JavaScriptSerializer().Serialize(document);
         }

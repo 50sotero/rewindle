@@ -67,9 +67,10 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
   **Catching up** while Windows starts it, and becomes **Backup overdue** only
   if it has not started 45 minutes after you sign in or wake the PC.
 - **Backup alerts.** When backups are overdue, paused or have failed three
-  times in a row, Rewindle shows a Windows notification, once for each problem,
-  and marks its icon in the notification area: amber while something needs
-  attention, red while backups keep failing. Selecting the notification (the
+  times in a row, when a first backup never gets made, or when a running backup
+  stops making progress, Rewindle shows a Windows notification, once for each
+  problem, and marks its icon in the notification area: amber while something
+  needs attention, red while backups keep failing. Selecting the notification (the
   latest one from Rewindle) opens Protection, which says why the scheduled
   backup didn't run (from the run history and what Task Scheduler recorded for
   the task's last run: the PC was off, asleep or signed out, the backup drive
@@ -148,8 +149,10 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
   card has the **Low space warning**: warn when the backup drive will be full
   within 4, 8 (the default) or 12 weeks.
   **Edit schedule** sets daily or selected-day backups and their run conditions.
-- **Backup alerts** (under Backup plan) turns the Windows notifications on or
-  off. The mark on the icon in the notification area stays either way.
+- **Backup alerts** (under Backup plan) chooses which Windows notifications
+  you get: all of them (also when each backup starts and is verified), problems
+  only, or none. The mark on the icon in the notification area stays either
+  way.
 - **Old backups** is off until you turn it on. It then keeps the last backup of
   each of the last days, weeks and months you choose (14, 8 and 24 are
   suggested), shows exactly which backups would go and which stay, and

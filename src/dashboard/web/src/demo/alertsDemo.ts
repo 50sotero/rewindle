@@ -11,8 +11,11 @@ const sentence = (date: Date) => date.toLocaleString(undefined, { weekday: 'shor
 /** The sample's answer to Settings > Backup alerts. Null when it took the choice, or why it refused it (as the host words it). */
 export function setSampleAlerts(state: DashboardState, payload: Record<string, string | boolean> | undefined): string | null {
   const notify = String(payload?.notify ?? '');
-  if (notify !== 'on' && notify !== 'off') return 'The requested alert setting is not valid.';
-  if (state.alerts) state.alerts.notify = notify === 'on';
+  if (notify !== 'on' && notify !== 'problems' && notify !== 'off') return 'The requested alert setting is not valid.';
+  if (state.alerts) {
+    state.alerts.notify = notify !== 'off';
+    state.alerts.runs = notify === 'on';
+  }
   return null;
 }
 

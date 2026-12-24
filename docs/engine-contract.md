@@ -214,8 +214,11 @@ heartbeat writes are off.
 
 `alerts.json` (backup alerts, beside `settings.json`): `schema_version` 1, `notify` (bool, default true), `user_paused`
 (bool, optional, default false: the schedule was turned off in the dashboard's Edit schedule, and no read since has shown it
-on; that pause is not told) and `told` (at most 8 entries of `key` `<reason>|<last verified UTC or none>` and `at_utc`;
-entries older than 30 days are dropped). At
+on; that pause is not told), `notify_runs` (bool, optional, default true: with `notify`, also tell each backup starting and
+being verified), `unverified_since_utc` and `unverified_plan` (optional: when "no verified backup yet" was first seen with
+the schedule on, and for which `plan_id`), `covered_through_utc` and `covered_run_times` (optional: backups were current up
+to then when the run times last moved) and `told` (at most 8 entries of `key` `<reason>|<last verified UTC or none>`, or for
+a run that isn't finishing `unfinished|<run start UTC>`, and `at_utc`; entries older than 30 days are dropped). At
 most 16 KiB, strict UTF-8, written atomically, never through a reparse point. A missing or damaged file gives the
 defaults; one that cannot be read just now, or that a newer version wrote, is left untouched and this run keeps its
 choices in memory. With `--isolated-presentation-store`, or a `--state-dir` other than the engine's own, it is neither

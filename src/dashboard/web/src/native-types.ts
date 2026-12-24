@@ -21,7 +21,7 @@ export type CommandName = 'ready' | 'refresh' | 'navigate' | 'setTheme' | 'toggl
   // Settings > Old backups (clean-up of old backups). Only the dialogs' own buttons send retentionConfigure and retentionApply.
   | 'retentionConfigure' | 'retentionCheckNow' | 'retentionOpenReview' | 'retentionReviewPage' | 'retentionApply'
   | 'retentionCloseReview'
-  // Settings > Backup alerts: notifications on or off ({ notify: 'on' | 'off' }). A per-user preference like the theme, not protected.
+  // Settings > Backup alerts: which notifications ({ notify: 'on' | 'problems' | 'off' }). A per-user preference like the theme, not protected.
   | 'setAlerts'
   // Settings > Backup location > Low space warning: { weeks: '4' | '8' | '12' }. Only changes when the page warns, so it is not protected.
   | 'setSpaceWarning';
@@ -279,6 +279,8 @@ export interface DashboardState {
     etaTitle: string; eta: string; etaHint: string;
     /** Why a backup that was asked for has not started (Windows accepted the request and the task did not run), or empty. Gone once a run appears. */
     backupNote?: string;
+    /** What became of the last Cancel backup, while the host still shows it. */
+    cancelNotice?: { text: string; tone: 'info' | 'success' | 'warning' | 'error' } | null;
   };
   sources: SourceState[]; sourceStatus: string;
   /** A short-lived outcome of a folder change ("Folder removed…", "Windows approval was cancelled…"); null once it expires. */
@@ -347,16 +349,20 @@ export interface MissedRunState {
 export interface AlertsState {
   /** Whether alerts are told with a Windows notification (Settings > Backup alerts). The tray mark shows either way. */
   notify: boolean;
+  /** Whether each backup starting and being verified is told too ("All"; false is "Problems only"). Additive. */
+  runs?: boolean;
   level: 'none' | 'attention' | 'failing';
-  reason: '' | 'overdue' | 'paused' | 'failing' | 'clock' | 'schedule';
+  reason: '' | 'overdue' | 'paused' | 'failing' | 'clock' | 'schedule' | 'unverified' | 'unfinished';
   /** Failed backups in a row since the last verified one, as far as the run history shows (0 when none). */
   failedRuns: number;
   /** How many failed backups in a row turn the mark red (the host's own number). */
   failingAfter: number;
   /** When Windows last started the backup task (ISO UTC) and what it recorded; null when that can't be read, it never ran, or Windows waited for a sign-in. */
   lastRun: { at: string; ok: boolean; code: string } | null;
-  /** Set while the backup is overdue; null otherwise. */
+  /** Set while the backup is overdue, or a first backup is; null otherwise. */
   missedRun: MissedRunState | null;
+  /** Set while the backup that is running isn't finishing; null or absent otherwise. */
+  run?: { text: string; nextStep: string } | null;
 }
 export interface NativeCommand { type: 'command'; id: string; command: CommandName; payload?: Record<string, string | boolean> }
 /** `heartbeat` carries no state: it says the app is alive when there is nothing new to show (an unchanged state, or a hidden window). */

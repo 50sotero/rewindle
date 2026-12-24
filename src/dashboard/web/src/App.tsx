@@ -27,7 +27,7 @@ import {
   attentionText, isCancelled, isProblem, isUnchanged, lastSuccessfulBackup, lastVerified, resolvedByText, resolvedRuns, resultHint, resultLabel,
   typeLabel, unresolvedRuns, usualSeconds, type Verified,
 } from './runProblems';
-import { formatClock, formatWhen, formatWhenAgo, formatWhenAgoInSentence, localClocks } from './when';
+import { formatWhen, formatWhenAgo, formatWhenAgoInSentence, localClocks } from './when';
 import { canOpenRunDetails, describeSpace, driveOf, heroConcern, heroOffersRunDetails, heroTone, lastStartedAt, verifiedTimeKnown } from './protectionTone';
 import { createInFlight, sendOnceAtATime } from './oneShot';
 import { PendingCommands, usePendingCommand } from './pendingCommands';
@@ -357,7 +357,7 @@ function SpaceWarningSetting({ state, send }: { state: DashboardState; send: Sen
 
 // `stale` is a page that has lost the host (see App's `connected`): what it shows is the last thing the host said, so it stops moving and
 // is dimmed, and the banner above it says why.
-function Protection({ state, send, folders, setFolders, stale, openRunDetails }: { state: DashboardState; send: Send; folders: FolderView; setFolders: (value: FolderView) => void; stale: boolean; openRunDetails: (runId: string) => void }) {
+function Protection({ state, send, folders, setFolders, stale, staleSince, openRunDetails }: { state: DashboardState; send: Send; folders: FolderView; setFolders: (value: FolderView) => void; stale: boolean; staleSince: string; openRunDetails: (runId: string) => void }) {
   const pending = usePendingCommand();
   // Without the backup service every widget below would say "unavailable" or "0"; the one explanation takes their place.
   if (serviceMissing(state)) return <><Heading title="Protection" description="Rewindle is waiting for a backup service to report on." /><SetupNotice state={state} send={send} /></>;
@@ -407,7 +407,8 @@ function Protection({ state, send, folders, setFolders, stale, openRunDetails }:
   // Which of the four steps a running backup is on. The title above already names the phase in the host's words, so the loader counts instead of repeating it.
   const stepNumber = Math.min(Math.max(s.phaseIndex, 0), 3) + 1;
   const reviewLabel = state.actions.reviewChanges?.label === 'Review changes' ? 'Confirm these changes' : undefined;
-  const showTags = verifiedKnown || (stale && !!state.updated);
+  const stoppedAt = stale ? formatWhenAgo(staleSince, locale) : '';
+  const showTags = verifiedKnown || !!stoppedAt;
   const folderCount = state.sources.length;
   // How far back the backups go, under the backup location: only when it is known (see backupRange.ts).
   const range = backupRangeLine(state);
@@ -418,6 +419,8 @@ function Protection({ state, send, folders, setFolders, stale, openRunDetails }:
     </Heading>
     {/* A backup that was asked for and did not start: the host's explanation used to be a tooltip on a button that was already back to normal. */}
     <div className="live-slot" role="status">{s.backupNote && !s.active && <p className="source-notice warning"><TriangleAlert size={14} aria-hidden="true" />{s.backupNote}</p>}</div>
+    {/* What became of the last Cancel backup: nothing to cancel, approval refused, or how the run ended. */}
+    <ScheduleNotice notice={s.cancelNotice ?? null} className="live-slot" />
     <Repairs state={state} send={send} />
     <section className={`surface surface-pad protection-hero ${s.active ? 'is-active' : ''} ${stale ? 'is-stale' : ''}`}>
       <div className="hero-grid">
@@ -447,8 +450,8 @@ function Protection({ state, send, folders, setFolders, stale, openRunDetails }:
             {s.etaHint && <p className="muted-copy eta-hint">{s.etaHint}</p>}
           </div> : showTags && <div className="status-tags">
             {verifiedKnown && <span className="quiet-tag">{verifiedAt ? <ShieldCheck size={11} aria-hidden="true" /> : <Clock3 size={11} aria-hidden="true" />}{verifiedAt ? <>Last verified <time dateTime={state.freshness.verifiedAt}>{verifiedAt}</time></> : 'No verified backup yet'}</span>}
-            {/* A page that lost the host shows the last thing it was told; this says when that was. */}
-            {stale && state.updated && <span className="quiet-tag"><Clock3 size={11} aria-hidden="true" />{state.updated}</span>}
+            {/* A page that lost the host shows the last thing it was told; this says when the host was last heard from. */}
+            {stoppedAt && <span className="quiet-tag"><Clock3 size={11} aria-hidden="true" />Stopped updating {stoppedAt}</span>}
           </div>}
           <div className="info-action">
             {offersRun && <Button size="sm" disabled={!runOpen} title={stale ? state.actions.viewRunDetails?.help || undefined : undefined} onClick={() => openRunDetails(s.runId)}><ListChecks size={13} aria-hidden="true" />See what happened</Button>}
@@ -986,15 +989,16 @@ function SettingsPage({ state, send, stale = false }: { state: DashboardState; s
   </>;
 }
 
-// Settings > Backup plan > Backup alerts: whether Rewindle tells the person with a Windows notification when backups are overdue,
-// paused or keep failing. A per-user preference like the theme: it works during a backup, and On/Off can be pressed again safely.
-// The mark on the tray icon shows either way.
+// Settings > Backup plan > Backup alerts: which Windows notifications Rewindle shows: all of them (each backup starting and being
+// verified, and problems), problems only, or none. A per-user preference like the theme: it works during a backup, and a choice
+// can be pressed again safely. The mark on the tray icon shows either way.
 function AlertsSetting({ alerts, send }: { alerts: NonNullable<DashboardState['alerts']>; send: Send }) {
-  const choices: { value: 'on' | 'off'; label: string; on: boolean }[] = [{ value: 'on', label: 'On', on: true }, { value: 'off', label: 'Off', on: false }];
+  const chosen = !alerts.notify ? 'off' : alerts.runs === false ? 'problems' : 'on';
+  const choices: { value: 'on' | 'problems' | 'off'; label: string }[] = [{ value: 'on', label: 'All' }, { value: 'problems', label: 'Problems only' }, { value: 'off', label: 'Off' }];
   return <section className="surface setting-row wide-row"><div className="setting-copy"><h3 className="info-heading"><Bell size={15} />Backup alerts</h3>
-    <p className="muted-copy">If backups are overdue, paused or fail {alerts.failingAfter} times in a row, Rewindle tells you with a Windows notification, once for each problem. Select it to open Rewindle and see what to do.</p>
-    <p className="muted-copy">The Rewindle icon in the notification area also shows a mark while something needs your attention: amber, or red when backups keep failing. The mark stays when notifications are off.</p></div>
-    <div className="setting-controls"><div className="motion-picker" role="group" aria-label="Backup alert notifications">{choices.map(choice => <button key={choice.value} className="motion-choice" aria-pressed={alerts.notify === choice.on} onClick={() => send('setAlerts', { notify: choice.value })}>{alerts.notify === choice.on && <motion.div className="motion-highlight" layoutId="alerts-thumb" transition={{ type: 'spring', stiffness: 440, damping: 34 }} />}<span>{choice.label}</span></button>)}</div></div></section>;
+    <p className="muted-copy">If backups are overdue, paused, stuck, still haven’t made a first copy, or fail {alerts.failingAfter} times in a row, Rewindle tells you with a Windows notification, once for each problem. Select it to open Rewindle and see what to do.</p>
+    <p className="muted-copy">All also tells you when each backup starts and is verified. The Rewindle icon in the notification area shows a mark while something needs your attention: amber, or red when backups keep failing. The mark stays when notifications are off.</p></div>
+    <div className="setting-controls"><div className="motion-picker" role="group" aria-label="Backup alert notifications">{choices.map(choice => <button key={choice.value} className="motion-choice" aria-pressed={chosen === choice.value} onClick={() => send('setAlerts', { notify: choice.value })}>{chosen === choice.value && <motion.div className="motion-highlight" layoutId="alerts-thumb" transition={{ type: 'spring', stiffness: 440, damping: 34 }} />}<span>{choice.label}</span></button>)}</div></div></section>;
 }
 
 // What the keyboard does, said where a person looks for help (these used to be a tooltip on the footer's clock). The page handles the
@@ -1114,7 +1118,7 @@ function ProtectionNote({ access, preview }: { access: RepositoryAccess | null; 
 }
 
 export default function App() {
-  const { state: rawState, connected, send: post, notice, dismissNotice, holdNotice } = useDashboard();
+  const { state: rawState, connected, lostAt, send: post, notice, dismissNotice, holdNotice } = useDashboard();
   // Every button sends through this: a command it sends once per press is not sent again while its first press waits for the host's
   // answer, and its button stays off meanwhile (see oneShot.ts). An answer lost with the link would leave a button off, so whatever is
   // waiting is forgotten when the link comes back.
@@ -1268,8 +1272,9 @@ export default function App() {
   const themeIndex = Math.max(0, THEME_STEPS.findIndex(step => step.name === state.theme)), themeNow = THEME_STEPS[themeIndex], themeNext = THEME_STEPS[(themeIndex + 1) % THEME_STEPS.length];
   const themeTitle = `Theme: ${themeNow.label}. Switch to ${themeNext.label}.`;
   const refresh = () => { send('refresh'); setRefreshing(true); window.clearTimeout(refreshTimer.current); refreshTimer.current = window.setTimeout(() => setRefreshing(false), 800); };
-  // When the figures were read, in the viewer's own clock ("Updated 14:03" or "Updated 2:03 PM"); the host's words while it retries.
-  const updatedClock = formatClock(state.updatedAt, usableLocale(state.locale)), updatedText = updatedClock ? `Updated ${updatedClock}` : state.updated;
+  // How old the status shown is, with its day ("Status from today at 14:03", "Status from yesterday at 2:05 AM"): updatedAt is when
+  // the backup service last wrote it, not when the page read it. The host's words while it retries.
+  const statusFrom = formatWhenAgo(state.updatedAt, usableLocale(state.locale)), updatedText = statusFrom ? `Status from ${statusFrom}` : state.updated;
   // Why protected controls may be off, so a dialog can say it in its own words: the link is down, the backup status cannot be read, or the animation preview is running.
   const availability: Availability = !connected ? 'offline' : state.dataError ? 'dataError' : state.preview ? 'preview' : 'ok';
   const failedClose = notice?.error ? notice.text : undefined;
@@ -1308,7 +1313,7 @@ export default function App() {
       transition={{ duration: state.reducedMotion ? 0 : .22, ease: [.16, 1, .3, 1] }}>
       {/* A page that fails to draw is replaced by a notice, with the sidebar and the other pages still working, and is drawn again with the next state. */}
       <ErrorBoundary scope="page" label={`${page} page`} resetKey={state} onRetry={() => send('refresh')}>
-        {page === 'Protection' ? <Protection state={state} send={send} folders={folderView} setFolders={setFolderView} stale={!connected} openRunDetails={openRunDetails} /> : page === 'Activity' ? <ActivityPage state={state} send={send} view={historyView} setView={setHistoryView} openRunDetails={openRunDetails} openRestore={() => navigate('Restore')} interactive={connected} /> : page === 'Restore' ? <RestorePage state={state} send={send} /> : <SettingsPage state={state} send={send} stale={!connected} />}
+        {page === 'Protection' ? <Protection state={state} send={send} folders={folderView} setFolders={setFolderView} stale={!connected} staleSince={lostAt} openRunDetails={openRunDetails} /> : page === 'Activity' ? <ActivityPage state={state} send={send} view={historyView} setView={setHistoryView} openRunDetails={openRunDetails} openRestore={() => navigate('Restore')} interactive={connected} /> : page === 'Restore' ? <RestorePage state={state} send={send} /> : <SettingsPage state={state} send={send} stale={!connected} />}
       </ErrorBoundary>
       <footer className="app-footnote"><ProtectionNote access={repositoryAccessOf(state.repository.repositoryAccess)} preview={!!state.preview} /><span>{state.status.active ? <Shimmer>{state.preview ? 'Preview running' : 'Backup is running'}</Shimmer> : updatedText}</span></footer>
     </motion.main></AnimatePresence></div></div>

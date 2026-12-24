@@ -845,14 +845,17 @@ engine profile have no clean-up. The requests, records and checks are in
   since the slot, is shown as catching up for 45 minutes after that moment,
   then as overdue.
 - Backup alerts: when backups are overdue, paused or have failed three times
-  in a row, the dashboard shows one Windows notification per problem and marks
-  its tray icon amber or red until the problem is put right. A missed slot is
+  in a row, when no first backup is verified after two scheduled times, or when
+  a running backup has made no progress for hours (or outlasts two later
+  scheduled times), the dashboard shows one Windows notification per problem
+  and marks its tray icon amber or red until the problem is put right. A missed slot is
   explained from the run history and the task's `LastRunTime` and
   `LastTaskResult`, read best effort with the user's rights; a value that
   cannot be read leaves only "the backup didn't happen". A slot Windows is
-  catching up on, a status that cannot be read and a run in progress raise
-  nothing. The only file written is `alerts.json` (the notification switch and
-  the problems already told) in the dashboard's per-user folder. A second
+  catching up on, a status that cannot be read and a run that is getting
+  somewhere raise nothing. The only file written is `alerts.json` (the
+  notification choice, the problems already told and two moments to remember
+  across restarts) in the dashboard's per-user folder. A second
   dashboard (an isolated presentation store, or a `--state-dir` other than the
   engine's own) shows the mark but never notifies or writes that file.
 - A direct off-site proof that is waiting for (or shows) a check is calm for
