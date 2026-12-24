@@ -165,7 +165,8 @@ class BuildProvenanceTests(unittest.TestCase):
                         {"contents": "read", "id-token": "write", "attestations": "write"}, permissions
                     )
                 else:
-                    self.assertIn(permissions, (None, {"contents": "read"}))
+                    # actions: read only reads workflow runs: the build asks whether CI passed for a tagged commit.
+                    self.assertIn(permissions, (None, {"contents": "read"}, {"contents": "read", "actions": "read"}))
         for workflow in sorted(WORKFLOWS.glob("*.y*ml")):
             if workflow != INSTALLERS:
                 with self.subTest(workflow=workflow.name):

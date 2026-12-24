@@ -177,6 +177,12 @@ also expect a matching `docs/release-notes-v<VERSION>.md`, and the version in
 the README warning, the README download names and `docs/architecture.md`.
 Never hard-code a version number anywhere else.
 
+To release, tag the commit on `main` as `v` followed by the contents of
+`VERSION`, once its CI run has passed. The release workflow refuses any other
+tag name, and a commit without a passed CI run, before it builds anything. If
+that run was cancelled by a later push, run CI on the tag by hand and then
+re-run the release workflow.
+
 ## Never weaken these
 
 These protections are why Rewindle can run an elevated backup task next to an

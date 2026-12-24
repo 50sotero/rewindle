@@ -532,12 +532,15 @@ project. Signing credentials are deliberately not required by the alpha build.
 
 The release workflow (`.github/workflows/installers.yml`) also records signed
 build provenance for the setup executable and the ZIPs it builds, as GitHub
-artifact attestations. A separate job downloads the built files and signs
-them, and only that job holds `id-token: write` and `attestations: write`,
-so the dependency installs, tests and build never run where a signing token
-can be minted. `gh attestation verify <file> --repo 50sotero/rewindle` checks
-that a file came from a workflow run of this repository and names the commit
-it was built from; the README adds `--signer-workflow` and `--source-ref
+artifact attestations. It builds from a tag only when the tag is `v` followed
+by the contents of `VERSION` and CI has passed on that commit (the run for a
+push to `main`, or one started by hand; a pull request's run does not count).
+A separate job downloads the built files and signs them, and only that job
+holds `id-token: write` and `attestations: write`, so the dependency installs,
+tests and build never run where a signing token can be minted.
+`gh attestation verify <file> --repo 50sotero/rewindle` checks that a file
+came from a workflow run of this repository and names the commit it was built
+from; the README adds `--signer-workflow` and `--source-ref
 refs/tags/v<VERSION>` so that only this workflow's build of a release tag
 passes. It does not prove that the build inputs were clean, and it
 does not replace Authenticode: SmartScreen still sees an unknown publisher.
