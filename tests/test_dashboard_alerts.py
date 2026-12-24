@@ -58,7 +58,7 @@ class BackupAlertsSourceTests(unittest.TestCase):
         cls.diagnostics = read(DASHBOARD / "DiagnosticExporter.cs")
         cls.program = read(DASHBOARD / "Program.cs")
         cls.build = read(DASHBOARD / "build.ps1")
-        cls.launcher = read(PROJECT / "src" / "task_launcher" / "Program.cs")
+        cls.launcher = read(PROJECT / "src" / "task_launcher" / "launcher.cpp")
         cls.types = read(WEB / "src" / "native-types.ts")
         cls.one_shot = read(WEB / "src" / "oneShot.ts")
         cls.app = read(WEB / "src" / "App.tsx")
@@ -88,9 +88,9 @@ class BackupAlertsSourceTests(unittest.TestCase):
     def test_every_launcher_exit_code_is_explained(self) -> None:
         # The backup task's codes come from Main and from the kill-on-close job that runs the backup. The Google Drive
         # check's own codes are left out: the dashboard never reads that task's result.
-        backup_path = block(self.launcher, "private static int Main(") + block(
-            self.launcher, "private static int RunInKillOnCloseJob("
-        )
+        backup_path = block(self.launcher, "int wmain(") + block(
+            self.launcher, "static int CreateCancellationChannel("
+        ) + block(self.launcher, "static int RunInKillOnCloseJob(")
         codes = {int(code) for code in re.findall(r"return (\d+);", backup_path) if code != "0"}
         self.assertGreaterEqual(len(codes), 10, "the launcher no longer returns the codes this test reads")
 

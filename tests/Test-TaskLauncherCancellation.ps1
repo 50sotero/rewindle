@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 
 $project = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
-$sourcePath = Join-Path $project 'src\task_launcher\Program.cs'
+$sourcePath = Join-Path $project 'src\task_launcher\launcher.cpp'
 $buildPath = Join-Path $project 'src\task_launcher\build.ps1'
 $source = Get-Content -LiteralPath $sourcePath -Raw
 
@@ -13,28 +13,28 @@ $requiredFragments = @(
     'RESTICBACKUPER_CANCEL_CHANNEL_FINGERPRINT',
     'RESTICBACKUPER_LAUNCHER_PID',
     'RESTICBACKUPER_LAUNCHER_START_FILETIME',
-    'CreateNoWindow | CreateSuspended | CreateUnicodeEnvironment',
-    'JobObjectLimitKillOnJobClose',
+    'CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT',
+    'JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE',
     'MsgWaitForMultipleObjectsEx',
-    'if (message == WmClose)',
+    'if (message == WM_CLOSE)',
     'SetEvent(activeCancellationEvent)',
-    'return IntPtr.Zero;',
-    'byte[] random = new byte[32];',
-    'generator.GetBytes(random);'
+    'return 0;',
+    'unsigned char random[32];',
+    'BCryptGenRandom(nullptr, random, sizeof(random), BCRYPT_USE_SYSTEM_PREFERRED_RNG)'
 )
 foreach ($fragment in $requiredFragments) {
     if (-not $source.Contains($fragment)) {
         throw "Task launcher cancellation contract is missing: $fragment"
     }
 }
-if ($source.Contains('Environment.SetEnvironmentVariable')) {
+if ($source.Contains('SetEnvironmentVariable')) {
     throw 'Cancellation identity must be passed in a child-only environment block.'
 }
-if ($source -notmatch 'WmClose[\s\S]+SetEvent\(activeCancellationEvent\)[\s\S]+return IntPtr.Zero') {
+if ($source -notmatch 'WM_CLOSE[\s\S]+SetEvent\(activeCancellationEvent\)[\s\S]+return 0;') {
     throw 'WM_CLOSE must set the event without destroying the supervisor window.'
 }
 
-$buildResult = & $buildPath | ConvertFrom-Json
+$buildResult = & $buildPath -TestLibrary | ConvertFrom-Json
 if (-not (Test-Path -LiteralPath $buildResult.executable -PathType Leaf)) {
     throw 'Task launcher build did not produce an executable.'
 }
@@ -42,29 +42,39 @@ if ($buildResult.bytes -le 0 -or $buildResult.sha256 -notmatch '^[0-9a-f]{64}$')
     throw 'Task launcher build metadata is invalid.'
 }
 
-$assembly = [Reflection.Assembly]::LoadFile($buildResult.executable)
-$programType = $assembly.GetType(
-    'ResticBackuper.TaskLauncher.Program',
-    $true,
-    $false
-)
-$binding = [Reflection.BindingFlags]'Static,NonPublic'
-$activeEvent = $programType.GetField('activeCancellationEvent', $binding)
-$windowProcedure = $programType.GetMethod('CancellationWindowProcedure', $binding)
-if ($null -eq $activeEvent -or $null -eq $windowProcedure) {
-    throw 'The native WM_CLOSE cancellation contract could not be reflected.'
+# The launcher is native, so its decisions are called in the test library: the same source with them exported.
+$declarations = @'
+using System;
+using System.Runtime.InteropServices;
+public static class RewindleTaskLauncherTest
+{
+    private const string Library = @"__LIBRARY__";
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr TestWindowClose(IntPtr cancellationEvent);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+    public static extern int TestChildEnvironment(string eventName, string channelId, string channelFingerprint,
+        uint launcherPid, string launcherStartFileTime, [Out] char[] buffer, int capacity);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+    public static extern int TestGoogleDriveCheckEnvironment([Out] char[] buffer, int capacity);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+    public static extern int TestGoogleDriveCheckCommandLine(string powershell, string verifier, string config,
+        string cloudVerificationRoot, string expectedRepositoryId, [Out] char[] buffer, int capacity);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+    public static extern int TestIsRepositoryId(string value);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+    public static extern int TestRunGoogleDriveCheck(string runtime, string expectedRepositoryId);
 }
+'@
+Add-Type -TypeDefinition $declarations.Replace('__LIBRARY__', [string]$buildResult.test_library)
+$buffer = New-Object char[] 32768
+
 $fixtureEvent = [Threading.EventWaitHandle]::new(
     $false,
     [Threading.EventResetMode]::ManualReset
 )
 try {
-    $activeEvent.SetValue($null, $fixtureEvent.SafeWaitHandle.DangerousGetHandle())
-    $returnValue = $windowProcedure.Invoke(
-        $null,
-        @([IntPtr]::Zero, [uint32]0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
-    )
-    if ([IntPtr]$returnValue -ne [IntPtr]::Zero) {
+    $returnValue = [RewindleTaskLauncherTest]::TestWindowClose($fixtureEvent.SafeWaitHandle.DangerousGetHandle())
+    if ($returnValue -ne [IntPtr]::Zero) {
         throw 'WM_CLOSE was not consumed by the task launcher.'
     }
     if (-not $fixtureEvent.WaitOne(0)) {
@@ -72,7 +82,6 @@ try {
     }
 }
 finally {
-    $activeEvent.SetValue($null, [IntPtr]::Zero)
     $fixtureEvent.Dispose()
 }
 
@@ -102,54 +111,37 @@ $planted = [ordered]@{
     LOCALAPPDATA = 'C:\planted\AppData\Local'
     PROCESSOR_ARCHITECTURE = 'planted'
 }
-$channelType = $programType.GetNestedType('CancellationChannel', [Reflection.BindingFlags]'NonPublic')
-$channelConstructor = $channelType.GetConstructor(
-    [Reflection.BindingFlags]'Instance,NonPublic',
-    $null,
-    [Type[]]@([IntPtr], [string], [string], [string]),
-    $null
-)
-$buildEnvironment = $programType.GetMethod('BuildChildEnvironment', $binding)
-if ($null -eq $channelConstructor -or $null -eq $buildEnvironment) {
-    throw 'The task launcher child environment could not be reflected.'
-}
 $fixtureChannelId = 'ab' * 32
 $fixtureEventName = 'Local\ResticBackuper.Cancel.' + $fixtureChannelId
-$fixtureChannel = $channelConstructor.Invoke(
-    @([IntPtr]::Zero, $fixtureChannelId, $fixtureEventName, ('cd' * 32))
-)
+function Read-EnvironmentBlock {
+    param([int]$Length)
+
+    if ($Length -le 0) {
+        throw 'The task launcher built no environment block.'
+    }
+    $variables = [ordered]@{}
+    foreach ($entry in [string]::new($buffer, 0, $Length).Split([char]0)) {
+        if ($entry) {
+            $separator = $entry.IndexOf('=')
+            $variables[$entry.Substring(0, $separator)] = $entry.Substring($separator + 1)
+        }
+    }
+    return $variables
+}
 $saved = @{}
-$block = [IntPtr]::Zero
-$child = [ordered]@{}
+$child = $null
 try {
     foreach ($name in $planted.Keys) {
         $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
         [Environment]::SetEnvironmentVariable($name, $planted[$name], 'Process')
     }
-    $block = [IntPtr]$buildEnvironment.Invoke(
-        $null,
-        @($fixtureChannel, [uint32]4321, '1234567890')
-    )
+    $child = Read-EnvironmentBlock -Length ([RewindleTaskLauncherTest]::TestChildEnvironment(
+        $fixtureEventName, $fixtureChannelId, ('cd' * 32), [uint32]4321, '1234567890', $buffer, $buffer.Length))
 }
 finally {
     foreach ($name in $planted.Keys) {
         [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process')
     }
-}
-try {
-    $offset = 0
-    while ($true) {
-        $entry = [Runtime.InteropServices.Marshal]::PtrToStringUni([IntPtr]::Add($block, $offset))
-        if ([string]::IsNullOrEmpty($entry)) {
-            break
-        }
-        $separator = $entry.IndexOf('=')
-        $child[$entry.Substring(0, $separator)] = $entry.Substring($separator + 1)
-        $offset += ($entry.Length + 1) * 2
-    }
-}
-finally {
-    [Runtime.InteropServices.Marshal]::FreeHGlobal($block)
 }
 
 $expected = [ordered]@{
@@ -181,41 +173,20 @@ foreach ($name in $expected.Keys) {
 
 # The Google Drive check task starts the check's Windows PowerShell through the launcher too, so it never has a window.
 # Its environment is Windows' own as well: nothing planted reaches it, and it gets no cancellation identity.
-$buildCheckEnvironment = $programType.GetMethod('BuildGoogleDriveCheckEnvironment', $binding)
-$buildCheckCommandLine = $programType.GetMethod('BuildGoogleDriveCheckCommandLine', $binding)
-$isRepositoryId = $programType.GetMethod('IsRepositoryId', $binding)
-if ($null -eq $buildCheckEnvironment -or $null -eq $buildCheckCommandLine -or $null -eq $isRepositoryId) {
-    throw 'The task launcher has no Google Drive check mode.'
-}
 $saved = @{}
-$block = [IntPtr]::Zero
-$checkChild = [ordered]@{}
+$checkChild = $null
 try {
     foreach ($name in $planted.Keys) {
         $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
         [Environment]::SetEnvironmentVariable($name, $planted[$name], 'Process')
     }
-    $block = [IntPtr]$buildCheckEnvironment.Invoke($null, @())
+    $checkChild = Read-EnvironmentBlock -Length (
+        [RewindleTaskLauncherTest]::TestGoogleDriveCheckEnvironment($buffer, $buffer.Length))
 }
 finally {
     foreach ($name in $planted.Keys) {
         [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process')
     }
-}
-try {
-    $offset = 0
-    while ($true) {
-        $entry = [Runtime.InteropServices.Marshal]::PtrToStringUni([IntPtr]::Add($block, $offset))
-        if ([string]::IsNullOrEmpty($entry)) {
-            break
-        }
-        $separator = $entry.IndexOf('=')
-        $checkChild[$entry.Substring(0, $separator)] = $entry.Substring($separator + 1)
-        $offset += ($entry.Length + 1) * 2
-    }
-}
-finally {
-    [Runtime.InteropServices.Marshal]::FreeHGlobal($block)
 }
 $checkExpected = [ordered]@{
     ComSpec = (Join-Path $system 'cmd.exe')
@@ -242,16 +213,15 @@ foreach ($name in $checkExpected.Keys) {
 }
 
 $fixtureId = '0123456789abcdef' * 4
-$commandLine = [string]$buildCheckCommandLine.Invoke(
-    $null,
-    @(
-        'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe',
-        'C:\Program Files\ResticBackuper\verify_my_drive_cloud_repository.ps1',
-        'C:\Program Files\ResticBackuper\backup-config.json',
-        'C:\ProgramData\ResticBackuperCloudVerification',
-        $fixtureId
-    )
-)
+$length = [RewindleTaskLauncherTest]::TestGoogleDriveCheckCommandLine(
+    'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe',
+    'C:\Program Files\ResticBackuper\verify_my_drive_cloud_repository.ps1',
+    'C:\Program Files\ResticBackuper\backup-config.json',
+    'C:\ProgramData\ResticBackuperCloudVerification',
+    $fixtureId,
+    $buffer,
+    $buffer.Length)
+$commandLine = [string]::new($buffer, 0, $length)
 $expectedCommandLine = (
     '"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive ' +
     '-ExecutionPolicy Bypass -File "C:\Program Files\ResticBackuper\verify_my_drive_cloud_repository.ps1" ' +
@@ -270,22 +240,12 @@ foreach ($case in @(
     @(($fixtureId.Substring(1) + 'g'), $false),
     @('', $false)
 )) {
-    if ([bool]$isRepositoryId.Invoke($null, @([string]$case[0])) -ne [bool]$case[1]) {
+    if ([bool][RewindleTaskLauncherTest]::TestIsRepositoryId([string]$case[0]) -ne [bool]$case[1]) {
         throw "The launcher judged the repository ID '$($case[0])' wrongly."
     }
 }
-$refused = $false
-try {
-    [void]$buildCheckCommandLine.Invoke($null, @('a', 'b', 'c', 'd', ($fixtureId.Substring(1) + ' ')))
-}
-catch {
-    $inner = $_.Exception
-    while ($null -ne $inner -and $inner -isnot [ArgumentException]) {
-        $inner = $inner.InnerException
-    }
-    $refused = $null -ne $inner
-}
-if (-not $refused) {
+if ([RewindleTaskLauncherTest]::TestGoogleDriveCheckCommandLine(
+        'a', 'b', 'c', 'd', ($fixtureId.Substring(1) + ' '), $buffer, $buffer.Length) -ne 0) {
     throw 'The launcher built a Google Drive check command line around an invalid repository ID.'
 }
 
@@ -327,21 +287,16 @@ foreach ($case in @(
 
 # The whole start of a check, from a stand-in program folder: Windows PowerShell runs the stand-in verifier there, with
 # the check's arguments and the allow-listed environment, and its exit code becomes the launcher's.
-$runCheck = $programType.GetMethod('RunGoogleDriveCheck', $binding)
-if ($null -eq $runCheck) {
-    throw 'The task launcher cannot start a Google Drive check.'
+# An error on the way ends in an exit code: a program folder it cannot name holds no check to start.
+$guardedExit = [RewindleTaskLauncherTest]::TestRunGoogleDriveCheck('C:\no|such folder', $fixtureId)
+if ($guardedExit -ne 66) {
+    throw "The launcher returned $guardedExit, not 66, for a program folder it cannot name."
 }
-# An error on the way ends in an exit code, never an exception: the launcher has no window, and an exception left
-# unhandled could show an error window.
-$guardedExit = [int]$runCheck.Invoke($null, [object[]]@('C:\no|such folder', [string]$fixtureId))
-if ($guardedExit -ne 64) {
-    throw "The launcher returned $guardedExit, not 64, for a program folder it cannot name."
-}
-$runCheckStart = $source.IndexOf('private static int RunGoogleDriveCheck(')
-$runCheckEnd = $source.IndexOf('private static string BuildGoogleDriveCheckCommandLine(')
+$runCheckStart = $source.IndexOf('static int RunGoogleDriveCheck(')
+$runCheckEnd = $source.IndexOf('static std::wstring LowerHex(')
 if ($runCheckStart -lt 0 -or $runCheckEnd -le $runCheckStart -or
     $source.Substring($runCheckStart, $runCheckEnd - $runCheckStart) -notmatch
-        'catch \(ArgumentException\)[\s\S]+catch \(Exception\)\s*\{[^}]*return 74;') {
+        'catch \(\.\.\.\)\s*\{[^}]*return 74;') {
     throw 'Any other error starting a Google Drive check must end in exit code 74.'
 }
 # The program folder's name has a space, as Program Files does.
@@ -388,7 +343,7 @@ exit 7
             $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
             [Environment]::SetEnvironmentVariable($name, $plantedForCheck[$name], 'Process')
         }
-        $checkExit = [int]$runCheck.Invoke($null, [object[]]@([string]$standInRuntime, [string]$fixtureId))
+        $checkExit = [RewindleTaskLauncherTest]::TestRunGoogleDriveCheck([string]$standInRuntime, $fixtureId)
     }
     finally {
         foreach ($name in $plantedForCheck.Keys) {

@@ -646,9 +646,10 @@ no longer need the backups. Deleting the repository deletes your backups.
 
 ## Build from source
 
-You need 64-bit Windows with the .NET Framework 4.8 compiler, PowerShell 7
-(`pwsh`), Node.js 22.12 or newer (20.19+ also works) with npm, and internet
-access for the first build. Then, from the repository root:
+You need 64-bit Windows with the .NET Framework 4.8 compiler, the Visual C++ x64
+compiler and a Windows SDK (Visual Studio or Visual Studio Build Tools with
+"Desktop development with C++"), PowerShell 7 (`pwsh`), Node.js 22.12 or newer
+(20.19+ also works) with npm, and internet access for the first build. Then, from the repository root:
 
 ```powershell
 pwsh .\build\Build-Release.ps1
@@ -671,7 +672,7 @@ Its output goes to `src\dashboard\dist\`. To work on the interface without an
 installed engine, run it with invented sample data in a browser; see
 [src/dashboard/README.md](src/dashboard/README.md).
 
-The ZIP layout is normalized, but the .NET Framework compiler can produce
+The ZIP layout is normalized, but the compilers can produce
 different executable bytes from the same source, so a rebuild is not
 guaranteed to match a published checksum byte for byte. `VERSION` is the single
 source of the version number.

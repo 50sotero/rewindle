@@ -28,6 +28,18 @@ or backup repository.
   (see [Backups without a password](#backups-without-a-password)).
 - The scheduled task runs a manifest-hashed runtime from Program Files through
   a kill-on-close native supervisor.
+- The two tasks that run with the highest rights without a prompt, the backup
+  and the Google Drive check, start a native program, not a .NET one: .NET loads
+  whatever profiler DLL the user's environment variables name, and any program
+  running as you can set those. The programs it starts get an environment of
+  Windows' own values.
+- The protected actions you approve at a Windows prompt (and Setup) are Windows
+  PowerShell and .NET programs, and Windows builds their environment from your
+  profile. A program that is already running as you can set profiler variables
+  there (`COR_ENABLE_PROFILING`, `COR_PROFILER`, `COR_PROFILER_PATH`), so that
+  its code runs with administrator rights at your next approval. Rewindle
+  cannot prevent this; it takes a program already running as you, and your
+  approval.
 - VSS requires a Highest-level scheduled task. The installer therefore
   restricts the runtime and state trees against normal-user writes.
 - The limited dashboard never writes protected configuration directly. Source

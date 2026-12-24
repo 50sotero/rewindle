@@ -159,7 +159,11 @@ The scheduled task launches a small native supervisor from the protected
 installation directory. The supervisor starts the embedded Python interpreter
 in isolated mode and assigns it to a Windows job object. Closing the supervisor
 also terminates descendants, reducing the chance that an abandoned Restic
-process continues writing to the repository.
+process continues writing to the repository. The supervisor
+(`src/task_launcher/launcher.cpp`) is a native program linked to the static C
+runtime that loads Windows' own DLLs only, so nothing in its environment can
+make it load code before its own first line runs, as profiler variables can for
+a .NET program.
 
 Protected children never inherit an environment. The task and the elevated
 helpers get theirs from the user's profile (including `HKCU\Environment`),
@@ -519,8 +523,9 @@ file, and the release build refuses to package one that disagrees. The installer
 staged payload file against its own path, size, and SHA-256 manifest before
 copying it into the protected runtime.
 
-ZIP entry metadata is normalized, but the legacy .NET Framework C# compiler can
-emit nondeterministic executable bytes. Rebuilding the same source is therefore
+ZIP entry metadata is normalized, but the legacy .NET Framework C# compiler (and
+the Visual C++ compiler, as the task launcher is built) can emit nondeterministic
+executable bytes. Rebuilding the same source is therefore
 not guaranteed to reproduce the release ZIP byte for byte. The published
 SHA-256 identifies the exact frozen release artifact; it is an integrity value,
 not a reproducible-build claim.
