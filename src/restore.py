@@ -28,6 +28,7 @@ import ntpath
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -107,6 +108,23 @@ SYSTEM_KNOWN_FOLDERS = (
 KF_FLAG_DONT_VERIFY = 0x00004000
 PROFILE_LIST_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
 RESTORE_FOLDER_PREFIX = ".rewindle-restore-"
+# What a report keeps of the items Restic could not restore: how many, and the first of them.
+MAX_FAILED_ITEMS = 10
+MAX_FAILED_ITEM_CHARS = 300
+MAX_FAILED_ITEMS_COUNTED = 200_000
+# Why Restic could not restore items, recognised in its own error text. The dashboard puts each plainly.
+RESTORE_FAILURE_REASONS = (
+    ("disk_full", ("not enough space on the disk", "the disk is full", "no space left", "disk quota")),
+    ("antivirus", ("contains a virus", "potentially unwanted software")),
+    # Before the rest: a failure to read the backup says why in the same words as a failure to write.
+    ("backup_unreadable", ("ciphertext verification failed", "not found in index", "load(<", "streampack")),
+    ("access_denied", ("access is denied",)),
+    ("in_use", ("being used by another process",)),
+    ("drive_error", ("the device is not ready", "i/o device error", "device which does not exist")),
+)
+# A restore drive with less than this free after items failed has run out of room, whatever the errors say.
+FULL_DRIVE_FREE_BYTES = 16 * 1024 * 1024
+PROGRESS_INTERVAL_SECONDS = 2.0
 
 
 class ResticReadError(RuntimeError):
@@ -291,6 +309,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--tree-path",
         default=None,
         help="optional in-snapshot directory passed to Restic ls",
+    )
+    parser.add_argument(
+        "--repository-id",
+        help="with --list-tree-json: the repository ID an earlier listing reported, so it is not read again",
+    )
+    parser.add_argument(
+        "--progress",
+        action="store_true",
+        help="with --report: print the restore's progress as JSON lines (for the protected manager)",
     )
     parser.add_argument("--target", type=Path)
     parser.add_argument(
@@ -493,12 +520,25 @@ def windows_snapshot_path(path: Path) -> str:
     return "/" + "/".join([drive.rstrip(":"), *components])
 
 
+def comparable_path(path: Path | str) -> str:
+    """canonical_path for a folder that is only compared with, such as a source or a folder in the backup.
+
+    One that Windows cannot read (a locked, unformatted or failing drive) is compared as it is written: the folder
+    compared with it was checked and can be read, so it is not another name for it.
+    """
+    try:
+        return canonical_path(path)
+    except OSError:
+        return ntpath.normcase(ntpath.normpath(ntpath.abspath(str(path))))
+
+
 def select_configured_source(requested: Path, configured: list[str]) -> Path:
-    requested_text = canonical_path(requested)
+    # Recovering from a drive that is failing or locked is when a source cannot be read.
+    requested_text = comparable_path(requested)
     matches = [
         Path(source)
         for source in configured
-        if canonical_path(source) == requested_text
+        if comparable_path(source) == requested_text
     ]
     if len(matches) != 1:
         raise ValueError("--source must exactly match one source recorded in backup-config.json")
@@ -516,6 +556,16 @@ def is_within(candidate: Path | str, parent: Path | str) -> bool:
 
 def paths_overlap(first: Path | str, second: Path | str) -> bool:
     return is_within(first, second) or is_within(second, first)
+
+
+def overlaps_protected(target: Path | str, protected: Path | str) -> bool:
+    """paths_overlap for a restore target and a folder it must stay clear of, which may be unreadable."""
+    checked = canonical_path(target)
+    other = comparable_path(protected)
+    try:
+        return ntpath.commonpath([checked, other]) in (checked, other)
+    except ValueError:
+        return False
 
 
 def recovery_password(path: Path) -> str:
@@ -1148,6 +1198,18 @@ def query_recovery_drill_listing(
     return collected
 
 
+def restic_console_flags(interactive_password: bool) -> int:
+    """How to start a Restic whose words or password question must reach the person running restore.py.
+
+    A Restic started without a window writes to a console nobody sees, and waits there for a password nobody can
+    type. So it stays in this process's console when there is one (RECOVERY.md runs restore.py in one), and whenever it
+    will ask for the password. Without a console and nothing to ask, it gets no window of its own.
+    """
+    if interactive_password or (os.name == "nt" and ctypes.windll.kernel32.GetConsoleCP()):
+        return 0
+    return CREATE_NO_WINDOW
+
+
 def run_restic_capture(
     base_command: list[str],
     arguments: list[str],
@@ -1161,13 +1223,14 @@ def run_restic_capture(
         cwd=SCRIPT_DIRECTORY,
         stdin=None if interactive_password else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        # Restic asks for the password on stderr: with it piped away the question is never seen.
+        stderr=None if interactive_password else subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
         env=environment,
         shell=False,
-        creationflags=CREATE_NO_WINDOW,
+        creationflags=0 if interactive_password else CREATE_NO_WINDOW,
         check=False,
     )
     if completed.returncode != 0:
@@ -1278,6 +1341,40 @@ def snapshot_sort_key(snapshot: dict[str, Any]) -> tuple[datetime, str]:
     else:
         parsed = datetime.min.replace(tzinfo=timezone.utc)
     return parsed, str(snapshot.get("id", ""))
+
+
+def is_snapshot_record(entry: dict[str, Any]) -> bool:
+    """The record of the backup itself, which `restic ls --json` prints before the folder's items."""
+    return entry.get("struct_type") == "snapshot" or entry.get("message_type") == "snapshot"
+
+
+def listed_snapshot_record(entries: list[dict[str, Any]], snapshot_id: str) -> dict[str, Any] | None:
+    """The backup's record as `ls` printed it, when it says enough to be checked; otherwise None."""
+    if not entries or not is_snapshot_record(entries[0]):
+        return None
+    record = entries[0]
+    if (
+        str(record.get("id", "")).casefold() != snapshot_id.casefold()
+        or not isinstance(record.get("hostname"), str)
+        or not isinstance(record.get("paths"), list)
+    ):
+        return None
+    return record
+
+
+def require_bound_snapshot(
+    snapshot: dict[str, Any], config: dict[str, Any], allow_legacy_unbound: bool
+) -> None:
+    """resolve_snapshot's rule for one exact ID, for a record that did not come from its own query."""
+    if configured_plan(config) is None:
+        # public_snapshot refuses a backup that is not one of this configuration's.
+        return
+    if allow_legacy_unbound:
+        bound = snapshot_binding_state(snapshot, config) is not None
+    else:
+        bound = snapshot_matches_plan(snapshot, config)
+    if not bound:
+        raise RuntimeError("the requested snapshot selector did not match a snapshot")
 
 
 def resolve_snapshot(
@@ -1570,7 +1667,7 @@ def validate_restore_target(
     for forbidden in forbidden_restore_paths(
         config, config_path, repository, snapshot_paths
     ):
-        if paths_overlap(target, forbidden):
+        if overlaps_protected(target, forbidden):
             raise RuntimeError(
                 "restore target must not overlap the repository, a source, or protected backup state"
             )
@@ -1834,6 +1931,8 @@ class _Win32:
         self.descriptor_length.restype = dword
         self.from_sddl = advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
         self.from_sddl.argtypes = [wintypes.LPCWSTR, dword, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+        self.to_sddl = advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW
+        self.to_sddl.argtypes = [ctypes.c_void_p, dword, dword, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
         self.create_private = advapi32.CreatePrivateObjectSecurityEx
         self.create_private.argtypes = [
             ctypes.c_void_p,
@@ -2055,6 +2154,29 @@ def _security_from_sddl(text: str) -> ctypes.c_void_p:
     return pointer
 
 
+def _with_full_access(descriptor: Any, user_sid: str) -> ctypes.Array | None:
+    """`descriptor`'s permissions plus full control for the account, inherited below; None if nothing limits them."""
+
+    native = _win32()
+    text = ctypes.c_void_p()
+    if not native.to_sddl(descriptor, 1, _DACL_SECURITY_INFORMATION, ctypes.byref(text), None):
+        raise _last_error()
+    try:
+        current = ctypes.wstring_at(text.value)
+    finally:
+        native.local_free(text)
+    if not current.startswith("D:") or "NO_ACCESS_CONTROL" in current:
+        return None
+    pointer = _security_from_sddl(f"{current}(A;OICI;FA;;;{user_sid})")
+    try:
+        length = native.descriptor_length(pointer)
+        copy = ctypes.create_string_buffer(length)
+        ctypes.memmove(copy, pointer, length)
+        return copy
+    finally:
+        native.local_free(pointer)
+
+
 def _process_token_information(information_class: int) -> ctypes.Array:
     native = _win32()
     token = wintypes.HANDLE()
@@ -2152,7 +2274,7 @@ def _open_target(target: Path) -> int:
 
 
 def _hand_back_entry(
-    directory: int, parent: Any, name: str, attributes: int, file_id: int
+    directory: int, parent: Any, name: str, attributes: int, file_id: int, scaffold_user: str | None = None
 ) -> tuple[int, ctypes.Array] | None:
     """Give one restored file the permissions it inherits in the target, or work them out for a folder.
 
@@ -2163,6 +2285,10 @@ def _hand_back_entry(
     a folder the user owns, a program running as the user can move into it anything on the drive that it may delete.
     Such an item is handed back like a restored one; links, protected permissions and files with a second name are
     still left alone.
+
+    `scaffold_user` is given for a folder that was only recreated to hold what is restored (see scaffold_folders):
+    its own protected permissions are kept, with full control for that account added, so the copy can be moved and
+    deleted, and what inherits below it is handed back like anything else. Nobody else gains access.
     """
 
     if attributes & _FILE_ATTRIBUTE_REPARSE_POINT:
@@ -2196,11 +2322,16 @@ def _hand_back_entry(
         if not is_directory and information.nNumberOfLinks != 1:
             return None
         current = _read_security(handle)
-        # Restored with its own protected permissions: nothing changes here, and nothing below inherits from
-        # above.
-        if _dacl_protected(current):
+        if not _dacl_protected(current):
+            updated = _inherited_security(parent, current, is_directory)
+        elif is_directory and scaffold_user is not None:
+            updated = _with_full_access(current, scaffold_user)
+            if updated is None:
+                return None
+        else:
+            # Restored with its own protected permissions: nothing changes here, and nothing below inherits from
+            # above.
             return None
-        updated = _inherited_security(parent, current, is_directory)
         if is_directory:
             # The form it will be written in, so the items below inherit from exactly that.
             _mark_auto_inherited(updated)
@@ -2213,16 +2344,24 @@ def _hand_back_entry(
             _close(handle)
 
 
-def _hand_back_tree(directory: int, parent: Any) -> None:
+def _hand_back_tree(
+    directory: int,
+    parent: Any,
+    scaffold: frozenset[tuple[str, ...]] = frozenset(),
+    user_sid: str | None = None,
+) -> None:
     """Hand back everything below an open folder, one open folder per level, without following any link.
 
-    Each folder below gets its own permissions last, once everything inside it has been handed back.
+    Each folder below gets its own permissions last, once everything inside it has been handed back. `scaffold`
+    names the folders that only hold what is restored, which `user_sid` gets to manage.
     """
 
-    stack: list[tuple[int, Any, Any, bool]] = [(directory, parent, iter(_directory_entries(directory)), False)]
+    stack: list[tuple[int, Any, Any, bool, tuple[str, ...]]] = [
+        (directory, parent, iter(_directory_entries(directory)), False, ())
+    ]
     try:
         while stack:
-            handle, descriptor, entries, owned = stack[-1]
+            handle, descriptor, entries, owned, above = stack[-1]
             entry = next(entries, None)
             if entry is None:
                 stack.pop()
@@ -2232,7 +2371,8 @@ def _hand_back_tree(directory: int, parent: Any) -> None:
                     finally:
                         _close(handle)
                 continue
-            opened = _hand_back_entry(handle, descriptor, *entry)
+            path = (*above, entry[0].casefold())
+            opened = _hand_back_entry(handle, descriptor, *entry, user_sid if path in scaffold else None)
             if opened is None:
                 continue
             child, child_descriptor = opened
@@ -2241,9 +2381,9 @@ def _hand_back_tree(directory: int, parent: Any) -> None:
             except BaseException:
                 _close(child)
                 raise
-            stack.append((child, child_descriptor, listing, True))
+            stack.append((child, child_descriptor, listing, True, path))
     finally:
-        for handle, _descriptor, _entries, owned in stack:
+        for handle, _descriptor, _entries, owned, _above in stack:
             if owned:
                 _close(handle)
 
@@ -2279,6 +2419,8 @@ class RestoreFolder:
         self.permissions = True
         # True once an item stayed behind for a reason other than a name that appeared in the target meanwhile.
         self.left_in_use = False
+        # The folders that only hold what is restored (see scaffold_folders), set before the hand-over.
+        self.scaffold: frozenset[tuple[str, ...]] = frozenset()
 
     @classmethod
     def open(cls, target: Path) -> "RestoreFolder":
@@ -2347,7 +2489,12 @@ class RestoreFolder:
             if ntpath.normcase(_final_path(self.handle)) != ntpath.normcase(self.path):
                 raise RuntimeError("the restore folder changed during the restore")
             if self.permissions:
-                _hand_back_tree(self.handle, _read_security(self.target_handle))
+                _hand_back_tree(
+                    self.handle,
+                    _read_security(self.target_handle),
+                    self.scaffold,
+                    current_user_sid() if self.scaffold else None,
+                )
             left: list[str] = []
             deadline = time.monotonic() + _MOVE_RETRY_BUDGET
             for name, _attributes, _file_id in _directory_entries(self.handle):
@@ -2592,10 +2739,21 @@ def safe_report_error(error: BaseException) -> str:
     return "restore failed unexpectedly; see the protected console log"
 
 
-def atomic_write_report(path: Path, report: dict[str, Any]) -> None:
-    payload = json.dumps(
+def report_payload(report: dict[str, Any]) -> bytes:
+    return json.dumps(
         report, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
+
+
+def atomic_write_report(path: Path, report: dict[str, Any]) -> None:
+    payload = report_payload(report)
+    # A restore that ran keeps its report: the lists are what can grow, and nothing is bound to them.
+    for name in ("failed_items", "includes"):
+        if len(payload) <= MAX_REPORT_BYTES:
+            break
+        if report.get(name):
+            report = {**report, name: []}
+            payload = report_payload(report)
     if len(payload) > MAX_REPORT_BYTES:
         raise ValueError("restore report exceeds its size limit")
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
@@ -2648,6 +2806,236 @@ def base_report(args: argparse.Namespace) -> dict[str, Any]:
         "sample_paths_sha256": None,
         "error": None,
     }
+
+
+# ---- Running Restic's restore ------------------------------------------------------------------------------------------
+# For a report (the protected manager's restores), Restic runs with --json and restore.py reads what it prints, however
+# much that is: its progress is passed on, and of the items it could not restore the report keeps the number, the first
+# few and why. Run by a person, Restic writes to the console as it always has.
+
+
+def readable_restored_item(item: str, restore_folder: str, drive_letters: bool) -> str:
+    """One item Restic named, as a person writes it: C:\\Users\\you\\file for /C/Users/you/file."""
+    text = item.replace("/", "\\")
+    folder = restore_folder.rstrip("\\")
+    if folder and text.casefold().startswith(folder.casefold() + "\\"):
+        text = text[len(folder):]
+    parts = [part for part in text.split("\\") if part]
+    if drive_letters and len(parts) > 1 and len(parts[0]) == 1 and parts[0].isalpha():
+        text = parts[0].upper() + ":\\" + "\\".join(parts[1:])
+    else:
+        text = "\\".join(parts)
+    if len(text) > MAX_FAILED_ITEM_CHARS:
+        text = "..." + text[-(MAX_FAILED_ITEM_CHARS - 3):]
+    return text
+
+
+class RestoreFailures:
+    """What Restic said it could not restore, kept in a few lines however much it said."""
+
+    def __init__(self, restore_folder: str = "", drive_letters: bool = True) -> None:
+        self.restore_folder = restore_folder
+        self.drive_letters = drive_letters
+        self.count = 0
+        self.items: list[str] = []
+        self.reasons: dict[str, int] = {}
+        self.fatal = ""
+        self._seen: set[int] = set()
+
+    def add_line(self, raw: bytes) -> None:
+        """One line of what Restic wrote to its error output."""
+        text = raw.decode("utf-8", errors="replace").strip()
+        if not text:
+            return
+        record: Any = None
+        if text.startswith("{"):
+            try:
+                record = json.loads(text)
+            except (json.JSONDecodeError, RecursionError):
+                record = None
+        if not isinstance(record, dict):
+            self._note_reason(text)
+            self.fatal = text[:MAX_REPORT_STRING]
+            return
+        kind = record.get("message_type")
+        if kind == "exit_error":
+            self.fatal = str(record.get("message", ""))[:MAX_REPORT_STRING]
+            self._note_reason(self.fatal)
+        elif kind == "error":
+            error = record.get("error")
+            self._note_reason(str(error.get("message", "")) if isinstance(error, dict) else "")
+            item = record.get("item")
+            if not isinstance(item, str) or not item:
+                self.count += 1
+            elif hash(item) not in self._seen:
+                if len(self._seen) < MAX_FAILED_ITEMS_COUNTED:
+                    self._seen.add(hash(item))
+                self.count += 1
+                if len(self.items) < MAX_FAILED_ITEMS:
+                    self.items.append(readable_restored_item(item, self.restore_folder, self.drive_letters))
+
+    def _note_reason(self, message: str) -> None:
+        lowered = message.casefold()
+        for reason, markers in RESTORE_FAILURE_REASONS:
+            if any(marker in lowered for marker in markers):
+                self.reasons[reason] = self.reasons.get(reason, 0) + 1
+                return
+
+    def reason(self, target: Path) -> str | None:
+        if "disk_full" in self.reasons:
+            return "disk_full"
+        try:
+            if self.count and shutil.disk_usage(target).free < FULL_DRIVE_FREE_BYTES:
+                return "disk_full"
+        except OSError:
+            pass
+        return max(self.reasons, key=self.reasons.__getitem__) if self.reasons else None
+
+
+def add_restore_failures(report: dict[str, Any], failures: RestoreFailures | None, target: Path) -> None:
+    """What the report says about the items Restic could not restore, when it named any or said why."""
+    if failures is None:
+        return
+    reason = failures.reason(target)
+    if failures.count:
+        report["failed_item_count"] = failures.count
+        report["failed_items"] = failures.items
+    if reason:
+        report["failure_reason"] = reason
+
+
+def output_is_console() -> bool:
+    try:
+        return sys.stdout is not None and sys.stdout.isatty()
+    except (OSError, ValueError):
+        return False
+
+
+def restore_progress_line(record: dict[str, Any]) -> dict[str, Any] | None:
+    """What the protected manager is told for one of Restic's restore messages, or nothing."""
+    kind = record.get("message_type")
+    if kind == "summary":
+        # Restic reads back what it wrote (--verify) after this, without saying anything more.
+        return {"phase": "verifying"}
+    if kind != "status":
+        return None
+
+    def number(name: str) -> float:
+        value = record.get(name)
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 else 0
+
+    return {
+        "phase": "copying",
+        "percent": int(min(number("percent_done"), 1) * 100),
+        "items_done": int(number("files_restored") + number("files_skipped")),
+        "items_total": int(number("total_files")),
+        "bytes_done": int(number("bytes_restored") + number("bytes_skipped")),
+        "bytes_total": int(number("total_bytes")),
+    }
+
+
+def print_restore_progress(progress: dict[str, Any]) -> None:
+    print(json.dumps({"restore_progress": progress}, separators=(",", ":")), flush=True)
+
+
+def run_restic_restore(
+    command: list[str],
+    environment: dict[str, str],
+    interactive_password: bool,
+    failures: RestoreFailures | None,
+    report_progress: bool = False,
+) -> int:
+    """Run one `restic restore`; with `failures`, read its output instead of letting it through."""
+    if failures is None:
+        return subprocess.call(
+            command,
+            cwd=SCRIPT_DIRECTORY,
+            stdin=None if interactive_password else subprocess.DEVNULL,
+            env=environment,
+            shell=False,
+            creationflags=restic_console_flags(interactive_password),
+        )
+    assert_no_password_source_with_flag(command, environment)
+    process = subprocess.Popen(
+        [*command, "--json"],
+        cwd=SCRIPT_DIRECTORY,
+        stdin=None if interactive_password else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        # One status line a second says enough.
+        env={**environment, "RESTIC_PROGRESS_FPS": "1"},
+        shell=False,
+        creationflags=CREATE_NO_WINDOW,
+    )
+    if process.stdout is None or process.stderr is None:
+        process.kill()
+        raise RuntimeError("Restic output channels could not be opened")
+
+    def drain_errors() -> None:
+        for raw in iter(lambda: process.stderr.readline(64 * 1024), b""):
+            failures.add_line(raw)
+
+    drainer = threading.Thread(target=drain_errors, daemon=True)
+    drainer.start()
+    last = 0.0
+    try:
+        for raw in iter(lambda: process.stdout.readline(64 * 1024), b""):
+            if not report_progress:
+                continue
+            try:
+                record = json.loads(raw.decode("utf-8", errors="replace"))
+            except (json.JSONDecodeError, RecursionError):
+                continue
+            progress = restore_progress_line(record) if isinstance(record, dict) else None
+            if progress is None:
+                continue
+            now = time.monotonic()
+            if progress["phase"] == "verifying" or now - last >= PROGRESS_INTERVAL_SECONDS:
+                last = now
+                try:
+                    print_restore_progress(progress)
+                except OSError:
+                    # Nobody is listening any more; the restore goes on.
+                    report_progress = False
+        returncode = process.wait()
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.stdout.close()
+    drainer.join(timeout=30)
+    return returncode
+
+
+def keep_computer_awake(awake: bool) -> None:
+    """Ask Windows not to go to sleep by itself while a restore runs; the screen may still turn off."""
+    if os.name != "nt":
+        return
+    continuous, system_required = 0x80000000, 0x00000001
+    ctypes.windll.kernel32.SetThreadExecutionState(continuous | (system_required if awake else 0))
+
+
+def scaffold_folders(includes: list[str], sources: list[str]) -> frozenset[tuple[str, ...]]:
+    """The folders Restic recreates only to hold what is restored, as casefolded names from the top of the restore.
+
+    Those above each chosen item and above each backed-up folder (`sources`, for a restore of whole paths), and the
+    drive letters. They are not what the person asked for, so their own locked permissions (C:\\Users has them) must
+    not keep the person from moving or deleting the restored copy.
+    """
+    folders: set[tuple[str, ...]] = set()
+    paths = list(includes)
+    for source in sources:
+        try:
+            path = windows_snapshot_path(Path(source))
+        except ValueError:
+            continue
+        paths.append(path)
+        drive = path.split("/")[1:2]
+        if drive and len(drive[0]) == 1:
+            folders.add((drive[0].casefold(),))
+    for path in paths:
+        parts = tuple(part.casefold() for part in path.split("/") if part)
+        folders.update(parts[:length] for length in range(1, len(parts)))
+    return frozenset(folders)
 
 
 # ---- Find a file in every backup (--find-json) ------------------------------------------------------------------------
@@ -3265,6 +3653,12 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("drill canary proof fields require --recovery-drill")
     if args.no_restic_lock and args.target is not None:
         raise ValueError("--no-restic-lock is only valid for listings")
+    if args.repository_id is not None and (
+        not args.list_tree_json or not re.fullmatch(r"[0-9a-f]{16,128}", args.repository_id)
+    ):
+        raise ValueError("--repository-id takes a repository ID and is only valid with --list-tree-json")
+    if args.progress and args.report is None:
+        raise ValueError("--progress is only valid with --report")
     if args.cache_dir is not None:
         if args.recovery_drill:
             raise ValueError("a recovery drill reads the repository without a cache")
@@ -3293,6 +3687,8 @@ def main(argv: list[str] | None = None) -> int:
     report_path: Path | None = None
     restore_started = False
     restore_succeeded = False
+    target: Path | None = None
+    failures: RestoreFailures | None = None
     environment = restic_child_environment()
     try:
         config_path = args.config.resolve(strict=True)
@@ -3307,7 +3703,14 @@ def main(argv: list[str] | None = None) -> int:
         elif args.recovery_drill and args.recovery_key_file is None:
             raise ValueError(DRILL_ARGUMENTS_MESSAGE)
         configured_repository = Path(config["repository"])
-        repository = (args.repository or configured_repository).resolve(strict=True)
+        named_repository = args.repository or configured_repository
+        try:
+            repository = named_repository.resolve(strict=True)
+        except OSError as error:
+            # The dashboard looks for "the backup location could not be opened" to put this plainly.
+            raise FileNotFoundError(
+                f"the backup location could not be opened: {named_repository} ({error.strerror or error})"
+            ) from error
         if not (repository / "config").is_file():
             raise FileNotFoundError(f"not an initialized Restic repository: {repository}")
         if args.repository is None:
@@ -3381,7 +3784,7 @@ def main(argv: list[str] | None = None) -> int:
                 stdin=None if interactive_password else subprocess.DEVNULL,
                 env=environment,
                 shell=False,
-                creationflags=CREATE_NO_WINDOW,
+                creationflags=restic_console_flags(interactive_password),
             )
 
         if args.list_snapshots_json:
@@ -3415,34 +3818,47 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.list_tree_json:
-            repository_id = query_repository_id(command, environment, interactive_password)
-            snapshot, exact_selector = resolve_snapshot(
-                args.snapshot,
-                command,
-                environment,
-                interactive_password,
-                config,
-                allow_legacy_unbound=args.allow_legacy_unbound,
-            )
+            if args.tree_path is not None and (
+                "\x00" in args.tree_path or len(args.tree_path) > MAX_REPORT_STRING
+            ):
+                raise ValueError("tree path is invalid or too long")
+
+            def list_tree(selector: str) -> list[dict[str, Any]]:
+                arguments = ["ls", "--json", "--", selector]
+                if args.tree_path is not None:
+                    arguments.append(args.tree_path)
+                return parse_json_stream(
+                    run_restic_capture(command, arguments, environment, interactive_password, "tree query")
+                )
+
+            # `ls` prints the backup's own record before its folder. For one exact ID that record is all the
+            # checks need, so opening a folder starts Restic once, not three times.
+            requested = args.snapshot.strip()
+            snapshot = None
+            if re.fullmatch(r"[0-9a-fA-F]{64}", requested):
+                entries = list_tree(requested)
+                snapshot = listed_snapshot_record(entries, requested)
+            if snapshot is None:
+                repository_id = query_repository_id(command, environment, interactive_password)
+                snapshot, exact_selector = resolve_snapshot(
+                    args.snapshot,
+                    command,
+                    environment,
+                    interactive_password,
+                    config,
+                    allow_legacy_unbound=args.allow_legacy_unbound,
+                )
+                entries = list_tree(exact_selector)
+            else:
+                require_bound_snapshot(snapshot, config, args.allow_legacy_unbound)
+                repository_id = args.repository_id or query_repository_id(
+                    command, environment, interactive_password
+                )
             binding_state = snapshot_binding_state(snapshot, config)
             metadata = (
                 snapshot_plan_metadata(snapshot, config)
                 if binding_state == SNAPSHOT_BINDING_PLAN
                 else None
-            )
-            tree_arguments = ["ls", "--json", "--", exact_selector]
-            if args.tree_path is not None:
-                if "\x00" in args.tree_path or len(args.tree_path) > MAX_REPORT_STRING:
-                    raise ValueError("tree path is invalid or too long")
-                tree_arguments.append(args.tree_path)
-            entries = parse_json_stream(
-                run_restic_capture(
-                    command,
-                    tree_arguments,
-                    environment,
-                    interactive_password,
-                    "tree query",
-                )
             )
             emit_json(
                 {
@@ -3455,7 +3871,8 @@ def main(argv: list[str] | None = None) -> int:
                     "snapshot_generation": metadata[1] if metadata is not None else None,
                     "snapshot_binding": binding_state,
                     "tree_path": args.tree_path,
-                    "entries": entries,
+                    # The backup's own record is not an item in its folder.
+                    "entries": [entry for entry in entries if not is_snapshot_record(entry)],
                 }
             )
             return 0
@@ -3468,7 +3885,7 @@ def main(argv: list[str] | None = None) -> int:
                 stdin=None if interactive_password else subprocess.DEVNULL,
                 env=environment,
                 shell=False,
-                creationflags=CREATE_NO_WINDOW,
+                creationflags=restic_console_flags(interactive_password),
             )
 
         requested_snapshot = args.snapshot
@@ -3555,6 +3972,15 @@ def main(argv: list[str] | None = None) -> int:
         else:
             # Held open, with Restic's own protected folder inside it, until the restored files are handed over.
             restore_folder = RestoreFolder.open(target)
+            sources = snapshot.get("paths") if split_snapshot_selector(exact_selector)[1] is None else None
+            restore_folder.scaffold = scaffold_folders(includes, sources or [])
+        # A person at a console reads Restic itself; otherwise the report keeps what Restic could not restore.
+        if report is not None and not interactive_password and not output_is_console():
+            failures = RestoreFailures(
+                restore_folder.path if restore_folder is not None else "",
+                drive_letters=restore_folder is not None and split_snapshot_selector(exact_selector)[1] is None,
+            )
+        keep_computer_awake(True)
         drill_outputs: dict[str, Path] = {}
         if args.recovery_drill:
             returncode = 0
@@ -3577,14 +4003,7 @@ def main(argv: list[str] | None = None) -> int:
                 for item in group["items"]:
                     restore_command.extend(["--include", "/" + str(item["leaf"])])
                 restore_started = True
-                returncode = subprocess.call(
-                    restore_command,
-                    cwd=SCRIPT_DIRECTORY,
-                    stdin=None if interactive_password else subprocess.DEVNULL,
-                    env=environment,
-                    shell=False,
-                    creationflags=CREATE_NO_WINDOW,
-                )
+                returncode = run_restic_restore(restore_command, environment, interactive_password, failures)
                 if returncode != 0:
                     break
                 for item in group["items"]:
@@ -3605,13 +4024,8 @@ def main(argv: list[str] | None = None) -> int:
                 restore_command.extend(["--include", restic_literal_pattern(chosen)])
             restore_started = True
             try:
-                returncode = subprocess.call(
-                    restore_command,
-                    cwd=SCRIPT_DIRECTORY,
-                    stdin=None if interactive_password else subprocess.DEVNULL,
-                    env=environment,
-                    shell=False,
-                    creationflags=CREATE_NO_WINDOW,
+                returncode = run_restic_restore(
+                    restore_command, environment, interactive_password, failures, args.progress
                 )
             finally:
                 # Also after a failed restore, so a partial restore is still found in the chosen folder.
@@ -3691,6 +4105,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 report["result"] = "partial"
                 report["partial_target_retained"] = True
+                add_restore_failures(report, failures, target)
                 if access == "no_password" and returncode == RESTIC_WRONG_PASSWORD_EXIT:
                     # Restic opened these backups a moment ago (the queries above) and no longer does.
                     report["error"] = NOW_ASKS_FOR_A_PASSWORD_MESSAGE
@@ -3704,6 +4119,13 @@ def main(argv: list[str] | None = None) -> int:
                     if left_in_restore_folder:
                         report["error"] += "; " + restore_folder.left_message()
         if returncode != 0:
+            if failures is not None:
+                if failures.count:
+                    print(f"Restic could not restore {failures.count} item(s), among them:", file=sys.stderr)
+                for item in failures.items:
+                    print(f"  {item}", file=sys.stderr)
+                if failures.fatal:
+                    print(failures.fatal, file=sys.stderr)
             print(
                 f"RESTORE INCOMPLETE: Restic exited with {returncode}; "
                 f"the partial alternate target was retained at {target}",
@@ -3740,6 +4162,8 @@ def main(argv: list[str] | None = None) -> int:
                     "restore or its independent validation failed; "
                     "the alternate target was retained for inspection"
                 )
+                if target is not None:
+                    add_restore_failures(report, failures, target)
             else:
                 report["error"] = safe_report_error(error)
         if restore_started:
@@ -3752,6 +4176,8 @@ def main(argv: list[str] | None = None) -> int:
         raise
     finally:
         environment.pop("RESTIC_PASSWORD", None)
+        if restore_started:
+            keep_computer_awake(False)
 
 
 if __name__ == "__main__":
