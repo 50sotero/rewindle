@@ -120,6 +120,13 @@ MAX_CONFIG_GENERATION = 2**63 - 1
 CHILD_TEMP_DIRECTORY_NAME = "temp"
 CHILD_PATHEXT = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC"
 CHILD_PROCESSOR_ARCHITECTURES = frozenset({"AMD64", "x86", "ARM64"})
+# Restic's exit code when it can't lock the repository: another Restic holds a lock that is in the way, or one that was cut
+# off left its lock behind.
+RESTIC_EXIT_LOCKED = 11
+# The file name of a Restic lock in the repository's locks folder.
+RESTIC_LOCK_NAME = re.compile(r"^[0-9a-f]{64}$")
+# What the pinned Restic (0.19.1) prints when the password command fails: it exits 1, not 12.
+RESTIC_PASSWORD_UNREADABLE = "Resolving password failed"
 
 
 @dataclass(frozen=True)
@@ -166,6 +173,18 @@ class RepositoryAccessMismatch(EngineFailure):
     """Backups set up without a password now ask for one (changed outside Rewindle, or replaced by other backups)."""
 
     failure_code = "repository_access_mismatch"
+
+
+class SavedPasswordFailed(EngineFailure):
+    """The saved password did not open the backups: Restic refused it, or the password command could not read it."""
+
+    failure_code = "repository_authentication_failed"
+
+
+class RepositoryLocked(EngineFailure):
+    """Restic could not lock the backups: another task holds them, or one that was cut off left its lock behind."""
+
+    failure_code = "repository_locked"
 
 
 def utc_now() -> str:
@@ -2547,6 +2566,93 @@ def windows_directory() -> Path:
     if length == 0 or length >= len(buffer):
         raise ctypes.WinError(ctypes.get_last_error())
     return Path(buffer.value)
+
+
+def running_restic_processes(
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> list[int]:
+    """The IDs of every restic.exe that Windows says is running on this computer; raises when it can't be asked."""
+    # An elevated caller's SystemRoot comes from the user's profile; the Windows API names the real system folder.
+    tasklist = windows_directory() / "System32" / "tasklist.exe"
+    result = runner(
+        [str(tasklist), "/FI", "IMAGENAME eq restic.exe", "/FO", "CSV", "/NH"],
+        check=False,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        shell=False,
+        creationflags=CREATE_NO_WINDOW,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("Windows process inspection failed, so no repository lock was removed.")
+    processes: list[int] = []
+    for line in result.stdout.splitlines():
+        if not line.strip() or line.lstrip().startswith("INFO:"):
+            continue
+        try:
+            row = next(csv.reader([line]))
+        except (csv.Error, StopIteration) as error:
+            raise RuntimeError("Windows returned invalid process metadata.") from error
+        if len(row) < 2 or row[0].casefold() != "restic.exe":
+            continue
+        try:
+            processes.append(int(row[1].replace(",", "")))
+        except ValueError as error:
+            raise RuntimeError("Windows returned an invalid Restic process ID.") from error
+    return processes
+
+
+def repository_lock_files(repository: Path) -> int | None:
+    """How many Restic lock files the repository holds, or None when its locks folder can't be listed."""
+    try:
+        with os.scandir(Path(repository) / "locks") as entries:
+            return sum(1 for entry in entries if RESTIC_LOCK_NAME.fullmatch(entry.name))
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        return None
+
+
+def remove_stale_locks(
+    repository: Path,
+    unlock_command: list[str],
+    run: Callable[[list[str]], subprocess.CompletedProcess[str]],
+    *,
+    process_reader: Callable[[], list[int]] | None = None,
+) -> dict[str, Any] | None:
+    """Clear the locks that a Restic which was cut off (a power cut, a forced stop, a pulled drive) left behind.
+
+    Only a caller that holds run.lock calls this, before its first Restic command that needs a lock. `unlock_command` is
+    `restic ... unlock` without --remove-all, so Restic removes only the locks it judges stale itself: those older than 30
+    minutes, or made on this computer by a process that no longer runs. It runs only when a lock is there, and not while
+    any Restic process runs on this computer: a restore someone started by hand can look stale after a long sleep.
+
+    Returns what happened, for the caller's log, or None when the repository holds no lock. Nothing here fails the run: a
+    lock that stays is met by the next command, which says so.
+    """
+    found = repository_lock_files(repository)
+    if found == 0:
+        return None
+    event: dict[str, Any] = {"locks_found": found}
+    try:
+        running = (process_reader or running_restic_processes)()
+    except (OSError, RuntimeError) as error:
+        return {**event, "outcome": "not_attempted", "reason": str(error)}
+    if running:
+        return {**event, "outcome": "not_attempted", "reason": "a Restic process is running on this computer"}
+    try:
+        result = run(unlock_command)
+    except OSError as error:
+        return {**event, "outcome": "failed", "reason": str(error)}
+    return {
+        **event,
+        "outcome": "unlocked" if result.returncode == 0 else "failed",
+        "restic_exit_code": result.returncode,
+        "locks_left": repository_lock_files(repository),
+    }
 
 
 def _prepare_restic_temp_directory(command: list[str] | None) -> Path | None:
