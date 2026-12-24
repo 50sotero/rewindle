@@ -64,6 +64,10 @@ namespace ResticBackuper.Dashboard
         public long PreviousConfigGeneration { get; private set; }
         public long ConfigGeneration { get; private set; }
         public string ErrorMessage { get; private set; }
+        // The backup folder was found on its own drive under a new letter, so nothing was copied.
+        public bool Reconnected { get; internal set; }
+        // Where a repair may have left part of a copy, because the drive the move wrote to is not connected.
+        public string LeftoverPath { get; internal set; }
 
         internal static RepositoryManagerResult Success(
             bool changed,
@@ -988,7 +992,7 @@ namespace ResticBackuper.Dashboard
                 PathEquals(reportedNewRepository, newRepository) &&
                 planTransitionMatches)
             {
-                return RepositoryManagerResult.Success(
+                RepositoryManagerResult success = RepositoryManagerResult.Success(
                     changed,
                     oldRepository,
                     reportedNewRepository,
@@ -996,6 +1000,10 @@ namespace ResticBackuper.Dashboard
                     reportedPlanId,
                     reportedPreviousGeneration.Value,
                     reportedGeneration.Value);
+                object reconnected;
+                success.Reconnected = document.TryGetValue("reconnected", out reconnected) &&
+                    reconnected is bool && (bool)reconnected;
+                return success;
             }
             if (!ok && exitCode != 0)
             {
@@ -1141,7 +1149,7 @@ namespace ResticBackuper.Dashboard
                 PathEquals(repository, oldRepository) &&
                 !PathEquals(newRepository, oldRepository) && validPlanTransition)
             {
-                return RepositoryManagerResult.Success(
+                RepositoryManagerResult success = RepositoryManagerResult.Success(
                     changed,
                     oldRepository,
                     newRepository,
@@ -1149,6 +1157,8 @@ namespace ResticBackuper.Dashboard
                     planId,
                     previousGeneration.Value,
                     generation.Value);
+                success.LeftoverPath = ReadOptionalString(document, "leftover_path");
+                return success;
             }
             return RepositoryManagerResult.Failure(
                 "The protected repository-recovery result disagreed with the process result or retention policy.",
@@ -1183,9 +1193,14 @@ namespace ResticBackuper.Dashboard
                 {
                     return;
                 }
+                // Read without locking the file against the manager, which replaces it as the work goes on.
+                string json = TryReadSharedText(progressPath);
+                if (json == null)
+                {
+                    return;
+                }
                 IDictionary<string, object> document =
-                    new JavaScriptSerializer().DeserializeObject(
-                        File.ReadAllText(progressPath, Encoding.UTF8)) as IDictionary<string, object>;
+                    new JavaScriptSerializer().DeserializeObject(json) as IDictionary<string, object>;
                 if (document == null ||
                     ReadInteger(document, "schema_version") != 1 ||
                     !ElevatedRequestSecurity.FixedEquals(ReadString(document, "request_nonce"), nonce) ||
@@ -1258,9 +1273,14 @@ namespace ResticBackuper.Dashboard
                 {
                     return;
                 }
+                // Read without locking the file against the manager, which replaces it as the work goes on.
+                string json = TryReadSharedText(progressPath);
+                if (json == null)
+                {
+                    return;
+                }
                 IDictionary<string, object> document =
-                    new JavaScriptSerializer().DeserializeObject(
-                        File.ReadAllText(progressPath, Encoding.UTF8)) as IDictionary<string, object>;
+                    new JavaScriptSerializer().DeserializeObject(json) as IDictionary<string, object>;
                 if (document == null)
                 {
                     return;

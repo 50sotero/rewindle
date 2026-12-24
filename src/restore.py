@@ -172,10 +172,16 @@ def validate_repository_storage_config(config: dict[str, Any]) -> str:
     repository = config.get("repository")
     if not isinstance(repository, str) or not repository.strip():
         raise ValueError("restore configuration repository must be a non-empty path")
-    repository_drive, _ = ntpath.splitdrive(ntpath.abspath(repository))
-    if repository_drive.casefold() == "g:" and mode != GOOGLE_DRIVEFS_MODE:
+    # As restic_common.repository_storage_mode: only Google Drive's My Drive folder needs the Google Drive mode, not
+    # every drive that happens to be lettered G:. The letter is compared first, so that a restore from another drive
+    # never looks at G:.
+    if (
+        mode != GOOGLE_DRIVEFS_MODE
+        and ntpath.splitdrive(ntpath.abspath(repository))[0].casefold() == "g:"
+        and _is_within_windows_path(ntpath.abspath(repository), EXPECTED_DRIVEFS_MY_DRIVE_ROOT)
+    ):
         raise ValueError(
-            "a repository on G: requires explicit google_drivefs_stream mode"
+            r"a repository in G:\My Drive requires explicit google_drivefs_stream mode"
         )
     role_paths = {"repository": repository}
     for name in ("state_directory", "recovery_tools_directory"):

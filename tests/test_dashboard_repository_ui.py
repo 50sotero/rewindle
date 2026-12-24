@@ -64,10 +64,10 @@ class DashboardRepositoryUiTests(unittest.TestCase):
         ):
             self.assertIn(f"RepositoryLocationStage.{stage}", self.dialog)
         for copy in (
-            "The repository is copied, verified, and only then activated.",
-            "The old repository is kept untouched for recovery.",
+            "Your backups are copied, checked, and only then used.",
+            "The current location is kept as it is.",
             "This does not start a backup.",
-            "Repository size:",
+            "Backup size:",
             "Free at destination:",
         ):
             self.assertIn(copy, self.dialog)

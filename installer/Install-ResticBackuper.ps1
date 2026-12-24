@@ -1301,11 +1301,16 @@ function Assert-RecoveryToolsCompatible {
     $utf8 = [Text.UTF8Encoding]::new($false)
     $manifest = [IO.File]::ReadAllText((Join-Path $Path 'recovery-manifest.json'), $utf8) | ConvertFrom-Json
     $recoveryConfig = [IO.File]::ReadAllText((Join-Path $Path 'backup-config.json'), $utf8) | ConvertFrom-Json
-    if (
-        $manifest.schema_version -ne 1 -or
-        (Get-NormalizedPath ([string]$manifest.repository)) -ne (Get-NormalizedPath $RepositoryPath) -or
-        (Get-NormalizedPath ([string]$recoveryConfig.repository)) -ne (Get-NormalizedPath $RepositoryPath)
-    ) {
+    $named = Get-NormalizedPath ([string]$recoveryConfig.repository)
+    $chosen = Get-NormalizedPath $RepositoryPath
+    $valid = $manifest.schema_version -eq 1 -and (Get-NormalizedPath ([string]$manifest.repository)) -eq $named
+    # The same backup folder after Windows gave its drive a new letter: the same path after the letter, on the drive with
+    # the serial number these tools were made for.
+    $serial = $recoveryConfig.PSObject.Properties['repository_volume_serial']
+    $relettered = $valid -and $named -ne $chosen -and $named.Length -gt 2 -and $chosen.Length -gt 2 -and
+        $named.Substring(1) -eq $chosen.Substring(1) -and $null -ne $serial -and
+        [string]$serial.Value -eq (Get-RepositoryVolume -Path $RepositoryPath).serial
+    if (-not $valid -or ($named -ne $chosen -and -not $relettered)) {
         Stop-InstallValidation -Code 'recovery_tools_conflict' -Field 'repository' -Message $friendly `
             -Console 'RecoveryTools belongs to another repository or has invalid metadata.' -Path $Path
     }

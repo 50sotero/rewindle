@@ -27,7 +27,9 @@ export function heroConcern(state: DashboardState): HeroConcern | null {
     // Google Drive for desktop's drive is not unplugged: it answers "not ready" when the app is not running or not signed in.
     if (repository.space?.kind === 'googleDrive') return { tone: 'danger', text: 'Google Drive for desktop isn’t running, so the next backup can’t run. Start it and sign in.' };
     const drive = driveOf(repository.path);
-    return { tone: 'danger', text: `The backup drive${drive ? ` (${drive})` : ''} isn’t connected, so the next backup can’t run. Plug it back in.` };
+    // Windows may only have given the drive another letter, which Change location can follow (not in the earlier edition).
+    const relettered = state.setup?.engineProfile === 'legacy' ? '' : ' If it has a new letter, choose Change location and pick your backup folder on it.';
+    return { tone: 'danger', text: `The backup drive${drive ? ` (${drive})` : ''} isn’t connected, so the next backup can’t run. Plug it back in.${relettered}` };
   }
   // Too little space for the next backup comes right after the drive itself; space that is running low comes last.
   const space = spaceConcern(repository);

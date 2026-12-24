@@ -446,17 +446,24 @@ local fixed/removable NTFS drive-letter path. The explicit
 cache. Both modes record the volume serial. DriveFS additionally requires the
 provider process, fixed FAT32 mount and remote-storage capability, at least
 10 GiB of cache headroom, an atomic provider transaction, and repository
-objects strictly smaller than 4 GiB.
+objects strictly smaller than 4 GiB. Only a location inside `G:\My Drive`
+needs that mode: an ordinary drive that happens to be lettered G: is a
+`local_ntfs` location like any other, in the managers, Setup, the engine and
+the recovery tools alike.
 
 The repository must not overlap a source. Relocation copies only Restic's own
 files (`config` and the 64-hex files in `keys`, `index`, `snapshots` and
 `data\<two hex>`; never `locks` or anything else) into a nonce-bound sibling
 stage and records an exact path/byte/SHA-256 commit-manifest digest in the
-protected journal. It verifies that inventory before and after copy, verifies
-repository ID, snapshot history, and structure, and only then renames the stage
-within its parent, through its own handle, and switches protected metadata
-atomically. A DriveFS destination must be absent, not merely empty, so rollback
-never depends on synthetic FAT32 ACL restoration. The old repository is
+protected journal. After the copy it reads the stage and then the source once
+more against that inventory, verifies repository ID, snapshot history, and
+structure, and only then renames the stage within its parent, through its own
+handle, and switches protected metadata atomically. A DriveFS destination must
+be absent, not merely empty, so rollback never depends on synthetic FAT32 ACL
+restoration; the folder picker can only return existing folders, so the
+dashboard proposes a new one (`Rewindle`, `Rewindle 2`, ...) inside the chosen
+folder and shows it for review. The dashboard runs the manager's read-only
+destination checks before it asks Windows for approval. The old repository is
 retained. No automatic `forget`, `prune`, or repository deletion occurs.
 
 ### Recovery material
@@ -475,6 +482,13 @@ A backup without a password has no key: its bundle carries the same files, its
 `recovery-manifest.json` and `backup-config.json` name `repository_access`, and
 `RECOVERY.md`'s first paragraph tells a person on another PC which kind of
 backup the bundle belongs to.
+
+A move to DriveFS finds the ProgramData bundle of an earlier DriveFS location
+still there. When it is Rewindle's own (protected ACL, the seven files, matching
+manifest, a location inside My Drive), the manager renames it to
+`ResticBackuperRecoveryTools.retired-<request nonce>` just before the new one
+takes its name, gives the name back if the move is undone, and keeps it after
+the move. Anything else there refuses the move.
 
 For a backup with a password, the DPAPI envelope is convenient for unattended
 use on the current Windows profile. It is not a substitute for the recovery key:
@@ -719,7 +733,8 @@ reports which folders were not added or removed, and what was not left out or
 included again, and changes nothing else. While a key change is unfinished, the
 manager refuses to change folders or what is left out of them, and the
 Protection page points to Recovery readiness. A move of the backup location
-waits for an unfinished folder change. A folder change's journal left in kept
+waits for an unfinished folder change, because it would rewrite the settings
+that change has to put back. A folder change's journal left in kept
 state belongs to a configuration that is gone: Setup removes the part-written
 copies the change left and sets the journal aside with any other unfinished
 change.
@@ -748,9 +763,12 @@ because rollback and recovery would need them too.
 DriveFS repository stages instead use an exact nonce path, ownership marker,
 and commit-manifest digest because its synthetic FAT32 ACL cannot carry that
 policy; the recovery stage still uses protected NTFS. The manager copies
-without deleting the old tree, checks every path/size/hash plus repository
-identity/history/structure, and revalidates final trees immediately before
-publishing configuration and manifest metadata. Restic runs with an argument
+without deleting the old tree and checks every path/size/hash plus repository
+identity/history/structure once, after the copy. Reading a large backup takes
+hours on some drives, so it does not read it again: immediately before
+publishing configuration and manifest metadata it revalidates the final trees
+by their names and sizes, the folders it has held since they were made, and
+repository identity and history. Each full read reports its progress. Restic runs with an argument
 string built by the Windows quoting rules and an allow-listed environment
 (`SystemRoot`, `windir`, `SystemDrive`, `ComSpec`, `PATH`, `PATHEXT`, `OS`,
 `NUMBER_OF_PROCESSORS` and `PROCESSOR_ARCHITECTURE` taken from Windows itself,
@@ -766,12 +784,33 @@ destination ownership, every publication phase, the original record and the
 hash of its rewrite, and the process ID and creation time of the manager running
 the move. If the process stops, the manager can return to the exact pre-change
 metadata, record included, while removing only a destination it proves through
-the journal, marker, and manifest. The journal exists for the whole move, so its
-presence alone keeps every other protected change blocked, but the dashboard
+the journal, marker, and manifest. Before anything is removed, the journal
+moves to the state `discarding` with each folder's volume serial and file ID, so
+a removal that a locked file or a restart stops part-way is finished by the next
+Repair; only the folders recorded are removed, and a picked folder put back
+empty is left alone. When the destination drive has gone (or another one has its
+letter), nothing on it is touched: the old location is restored, the journal is
+deleted and the result names where part of a copy may remain. The journal
+exists for the whole move, so its presence alone keeps every other protected
+change blocked, but the dashboard
 calls the move interrupted, and offers Repair, only once the move has stopped:
 while it waits for the manager it started, or while the recorded process is
 still that same running process (checked with `OpenProcess` and
 `GetProcessTimes`, never through `run.lock`), it says the move is running.
+
+A backup drive that Windows gives another letter is not copied anywhere. When
+the chosen folder has the configured repository's path under another letter, the
+configured volume serial number answers at the new letter and not at the old
+one, the manager validates the configuration, recovery tools and repository ID
+where they are now, then points the configuration, runtime manifest, the
+recovery tools' copy of the configuration, `repository.json` and the recovery
+key's `Repository` line at the new letter under a journal in the state
+`rebinding`. It starts a new plan
+generation. Repair of an unfinished one restores the old letter everywhere,
+the recovery tools' copy included, so it needs the backup drive, under any
+letter: without it nothing is changed and the journal, which alone holds the
+originals, is kept. Setup accepts the recovery tools beside such a folder the
+same way (same path after the letter, same volume serial).
 
 Restore requests are reviewed in the limited dashboard and executed through a
 separate elevated manager. Snapshot browsing returns bounded JSON. Plan-bound
@@ -848,8 +887,8 @@ latest record, and the anomaly acknowledgement and its history) both as they
 wrote them and with the folder's inherited permissions, under which only
 Administrators and SYSTEM can change them.
 
-The recovery key names the repository folder. A move of the backup location
-rewrites that line in the current key, and in retained previous keys that named
+The recovery key names the repository folder. A move of the backup location,
+a change of its drive letter included, rewrites that line in the current key, and in retained previous keys that named
 the same folder, and puts it back if the move is undone. For a move made before
 this, readiness warns and **Update recovery key** rewrites the line, after the
 elevated helper has proved the key opens the backups. The rotation rollback
@@ -945,7 +984,8 @@ engine profile have no clean-up. The requests, records and checks are in
   dashboard offers that as its own action.
 - Pending source-update, repository-relocation, plan-migration, or
   credential-rotation journals block other protected mutations. Recovery is an
-  explicit state, not a best-effort background cleanup.
+  explicit state, not a best-effort background cleanup. Only Setup, installing
+  after Rewindle has been removed, renames one aside, and says so.
 - Restic retries repository locks for a bounded period. A lock that a cut-off
   backup, check or clean-up left behind is removed by the next backup, clean-up
   removal, in-app restore or Setup reinstall, under the run lock, before it

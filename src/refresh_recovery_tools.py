@@ -198,10 +198,13 @@ def validate_storage_config(config: dict[str, Any], label: str) -> dict[str, str
     mode = config.get("repository_storage_mode", LOCAL_NTFS_MODE)
     if not isinstance(mode, str) or mode not in STORAGE_MODES:
         raise RuntimeError(f"{label} repository_storage_mode is invalid")
-    repository_drive, _ = ntpath.splitdrive(canonical_repository)
-    if repository_drive.casefold() == "g:" and mode != GOOGLE_DRIVEFS_MODE:
+    # As restic_common.repository_storage_mode: only Google Drive's My Drive folder needs the Google Drive mode, not
+    # every drive that happens to be lettered G:.
+    if mode != GOOGLE_DRIVEFS_MODE and is_within(
+        canonical_repository, EXPECTED_DRIVEFS_MY_DRIVE_ROOT
+    ):
         raise RuntimeError(
-            f"{label} repository on G: requires google_drivefs_stream"
+            rf"{label} repository in G:\My Drive requires google_drivefs_stream"
         )
 
     root = config.get("drivefs_my_drive_root")

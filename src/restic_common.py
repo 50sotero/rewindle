@@ -383,15 +383,18 @@ def repository_storage_mode(config: dict[str, Any]) -> str:
             "repository_storage_mode must be one of: "
             + ", ".join(sorted(REPOSITORY_STORAGE_MODES))
         )
-    repository_drive, _tail = ntpath.splitdrive(
-        ntpath.abspath(str(config.get("repository", "")))
-    )
+    # Only the My Drive folder of Google Drive for desktop needs the Google Drive mode. Any other folder on a drive
+    # lettered G: is an ordinary one: an external disk often gets that letter, and Setup and Change location accept it.
+    # The letter is compared first: _is_within looks both paths up on disk, and a locked or unformatted drive at G:
+    # must not stop backups that are kept on another drive.
+    repository = str(config.get("repository", ""))
     if (
-        repository_drive.casefold() == "g:"
-        and mode != "google_drivefs_stream"
+        mode != "google_drivefs_stream"
+        and ntpath.splitdrive(ntpath.abspath(repository))[0].casefold() == "g:"
+        and _is_within(repository, EXPECTED_DRIVEFS_MY_DRIVE_ROOT)
     ):
         raise ValueError(
-            "a repository on G: requires explicit google_drivefs_stream mode"
+            r"a repository in G:\My Drive requires explicit google_drivefs_stream mode"
         )
     return str(mode)
 
