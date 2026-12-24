@@ -1142,7 +1142,7 @@ export default function App() {
     const reason = (key: string) => offline ? 'Rewindle has stopped updating, so this is turned off for now. Try again in a moment.'
       : unreadable && !needsNoStatus.has(key) ? 'Backup status cannot be read right now. Try again once the message above clears.'
       : rawState.demo ? 'Sample data is read-only.' : 'Stop the animation preview before using this action.';
-    return { ...dated, sources: dated.sources.map(source => ({ ...source, canRemove: false })), actions: Object.fromEntries(Object.entries(dated.actions).map(([key, value]) => [key, value && locked(key) ? { ...value, enabled: false, help: reason(key) } : value])) };
+    return { ...dated, sources: dated.sources.map(source => ({ ...source, canRemove: false, canLeaveOut: false })), actions: Object.fromEntries(Object.entries(dated.actions).map(([key, value]) => [key, value && locked(key) ? { ...value, enabled: false, help: reason(key) } : value])) };
   }, [rawState, connected]);
   const spoken = useAnnouncements(state, connected);
   const [page, setPage] = useState<DashboardPage>('Protection');

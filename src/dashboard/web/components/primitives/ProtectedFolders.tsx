@@ -1,10 +1,10 @@
-import { useId } from 'react';
+import { useId, useState } from 'react';
 import { motion } from 'motion/react';
 import { Check, CircleAlert, CircleCheck, Folder, FolderPlus, Info, LockKeyhole, Search, TriangleAlert, X } from 'lucide-react';
 import { Button } from '@/components/atoms/Button';
 import { ValuePill } from '@/components/atoms/ValuePill';
 import LoadingState from '@/components/primitives/LoadingState';
-import type { CommandName, DashboardState } from '@/src/native-types';
+import type { CommandName, DashboardState, SourceState } from '@/src/native-types';
 import { reinstallAdvice } from '@/src/protectionTone';
 import { usePendingCommand } from '@/src/pendingCommands';
 
@@ -15,6 +15,35 @@ const noticeIcons = { info: Info, success: CircleCheck, warning: TriangleAlert, 
 
 // A handful of folders is read at a glance. Past this many the list gets a search box and the Unavailable filter.
 const TOOLBAR_FROM_FOLDERS = 8;
+
+// What is left out of one folder, and the way to leave something else out. The list shows whenever it has anything in it, so
+// nothing is left out of the backups without its folder saying so.
+function LeftOut({ source, send }: { source: SourceState; send: Send }) {
+  const [choosing, setChoosing] = useState(false);
+  const pending = usePendingCommand();
+  const leftOut = source.leftOut ?? [];
+  const enabled = !!source.canLeaveOut && !pending('leaveOut') && !pending('includeAgain');
+  const choose = (kind: 'folder' | 'file') => { setChoosing(false); send('leaveOut', { path: source.path, kind }); };
+  return <div className="left-out">
+    {leftOut.length > 0 && <>
+      <small className="left-out-title">Left out of future backups</small>
+      <ul aria-label={`Left out of ${source.name}`}>{leftOut.map(item => <li key={item.path}>
+        <span title={item.path}>{item.relative}</span>
+        <Button size="xs" variant="quiet" disabled={!enabled} aria-label={`Include ${item.relative} again`} title="Back this up again, starting with your next backup."
+          onClick={() => send('includeAgain', { path: item.path })}>Include again</Button>
+      </li>)}</ul>
+    </>}
+    {/* A folder that cannot be found has nothing to choose from; its list above can still be changed. */}
+    {source.exists && <div className="left-out-add">
+      <Button size="xs" variant="quiet" disabled={!enabled} aria-expanded={choosing && enabled} aria-label={`Leave something out of ${source.name}`}
+        title="Choose a folder or file in here that you don’t want backed up." onClick={() => setChoosing(!choosing)}>Leave something out…</Button>
+      {choosing && enabled && <>
+        <Button size="xs" onClick={() => choose('folder')}>Choose a folder…</Button>
+        <Button size="xs" onClick={() => choose('file')}>Choose a file…</Button>
+      </>}
+    </div>}
+  </div>;
+}
 
 // `lockReason` is the page-level sentence that already explains why changes are paused (a running
 // backup, a repair, the sample data). When it is set, the folder controls keep their own reason for
@@ -50,7 +79,7 @@ export default function ProtectedFolders({ state, send, view, setView, lockReaso
     || (operation.active ? 'Another folder change is in progress.' : 'Folder changes are unavailable right now.');
   return <section className="protected-folders" aria-labelledby="protected-folders-title">
     <div className="section-toolbar"><div><h2 className="section-title" id="protected-folders-title">Protected folders <span className="count-badge">{state.sources.length} {state.sources.length === 1 ? 'folder' : 'folders'}</span></h2>
-      <p className="muted-copy" style={{ margin: '5px 0 0' }}>Each location includes its files and subfolders. Add more at any time.</p></div>
+      <p className="muted-copy" style={{ margin: '5px 0 0' }}>Each location includes its files and subfolders, except what you leave out. Add more at any time.</p></div>
       <span title={lockText || undefined}><Button size="md" disabled={!addEnabled || pending('addSource')} aria-describedby={lockText ? noteId : undefined} title={state.actions.addSource?.help} onClick={() => send('addSource')}><FolderPlus size={15} />Add folder</Button></span>
     </div>
     {lockText && <p id={noteId} className={lockReason ? 'sr-only' : 'muted-copy folder-lock-note'}>{lockText}</p>}
@@ -81,7 +110,7 @@ export default function ProtectedFolders({ state, send, view, setView, lockReaso
     {sources.length ? <div className="surface protected-folder-list" role="list" aria-label="Protected folder locations">{sources.map((source, i) => <motion.div role="listitem" className="protected-folder-row" key={source.path}
       initial={{ opacity: 0, y: state.reducedMotion ? 0 : 5 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: state.reducedMotion ? 0 : .2, delay: state.reducedMotion ? 0 : Math.min(i * .02, .16) }}>
       <span className={`protected-folder-icon ${!source.exists ? 'is-unavailable' : ''}`}>{source.isCanary ? <LockKeyhole size={18} /> : <Folder size={19} />}</span>
-      <div className="protected-folder-copy"><strong>{source.name}</strong><span title={source.path}>{source.path}</span>{source.isCanary && <small>Rewindle restores a small test file from this folder after every backup to prove recovery works. It can’t be removed.</small>}</div>
+      <div className="protected-folder-copy"><strong>{source.name}</strong><span title={source.path}>{source.path}</span>{source.isCanary && <small>Rewindle restores a small test file from this folder after every backup to prove recovery works. It can’t be removed.</small>}{!source.isCanary && <LeftOut source={source} send={send} />}</div>
       {/* Only exceptions get a pill. Every folder in this list is included, so saying so on each row was noise. */}
       {!source.exists ? <ValuePill tone="orange">Unavailable</ValuePill> : source.isCanary ? <ValuePill tone="accent">Required</ValuePill> : null}
       {source.isCanary ? <span className="folder-row-lock" title="This folder holds the restore test file, so it can’t be removed"><LockKeyhole size={14} /></span>
@@ -94,6 +123,6 @@ export default function ProtectedFolders({ state, send, view, setView, lockReaso
       <p>{!state.sources.length ? (unreadable ? 'Your folders appear here as soon as Rewindle can read the backup configuration.' : state.sourceStatus || 'Add the folders you want Rewindle to protect.') : view.unavailable && !view.query.trim() ? 'The Unavailable filter is on. Switch to All folders to see your backup scope.' : 'Try another folder name or clear your filters.'}</p>
       {!state.sources.length ? <span title={lockText || undefined}><Button size="sm" disabled={!addEnabled || pending('addSource')} aria-describedby={lockText ? noteId : undefined} onClick={() => send('addSource')}><FolderPlus size={13} />Add folder</Button></span> : <Button size="sm" onClick={() => setView({ query: '', unavailable: false })}>Show all folders</Button>}
     </div>}
-    <p className="folder-list-footnote"><LockKeyhole size={12} />Adding or removing a folder asks Windows for approval. Neither starts a backup. Removing a folder never deletes your files.</p>
+    <p className="folder-list-footnote"><LockKeyhole size={12} />Changing what is backed up asks Windows for approval and doesn’t start a backup. Removing or leaving out a folder never deletes your files.</p>
   </section>;
 }

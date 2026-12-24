@@ -1042,50 +1042,7 @@ namespace ResticBackuper.Dashboard
                     dialog.SetOptions(options);
                     dialog.SetTitle(title);
                     dialog.SetOkButtonLabel(okButtonLabel);
-                    int result = dialog.Show(owner);
-                    if (result == HResult.Cancelled)
-                    {
-                        return string.Empty;
-                    }
-                    if (result < 0)
-                    {
-                        Marshal.ThrowExceptionForHR(result);
-                    }
-                    IShellItem item;
-                    int getResult = dialog.GetResult(out item);
-                    if (getResult < 0)
-                    {
-                        Marshal.ThrowExceptionForHR(getResult);
-                    }
-                    try
-                    {
-                        IntPtr displayName;
-                        int displayResult = item.GetDisplayName(
-                            ShellItemDisplayName.DesktopAbsoluteParsing,
-                            out displayName);
-                        if (displayResult < 0)
-                        {
-                            Marshal.ThrowExceptionForHR(displayResult);
-                        }
-                        try
-                        {
-                            return Marshal.PtrToStringUni(displayName);
-                        }
-                        finally
-                        {
-                            if (displayName != IntPtr.Zero)
-                            {
-                                Marshal.FreeCoTaskMem(displayName);
-                            }
-                        }
-                    }
-                    finally
-                    {
-                        if (item != null && Marshal.IsComObject(item))
-                        {
-                            Marshal.FinalReleaseComObject(item);
-                        }
-                    }
+                    return ShowAndReadPath(dialog, owner);
                 }
                 finally
                 {
@@ -1103,6 +1060,240 @@ namespace ResticBackuper.Dashboard
             {
                 return ShowLegacyFolderPicker(owner, legacyDescription);
             }
+        }
+
+        // Shows the dialog and reads the chosen path; empty when the person cancelled.
+        private static string ShowAndReadPath(IFileOpenDialog dialog, IntPtr owner)
+        {
+            int result = dialog.Show(owner);
+            if (result == HResult.Cancelled)
+            {
+                return string.Empty;
+            }
+            if (result < 0)
+            {
+                Marshal.ThrowExceptionForHR(result);
+            }
+            IShellItem item;
+            int getResult = dialog.GetResult(out item);
+            if (getResult < 0)
+            {
+                Marshal.ThrowExceptionForHR(getResult);
+            }
+            try
+            {
+                IntPtr displayName;
+                int displayResult = item.GetDisplayName(
+                    ShellItemDisplayName.DesktopAbsoluteParsing,
+                    out displayName);
+                if (displayResult < 0)
+                {
+                    Marshal.ThrowExceptionForHR(displayResult);
+                }
+                try
+                {
+                    return Marshal.PtrToStringUni(displayName);
+                }
+                finally
+                {
+                    if (displayName != IntPtr.Zero)
+                    {
+                        Marshal.FreeCoTaskMem(displayName);
+                    }
+                }
+            }
+            finally
+            {
+                if (item != null && Marshal.IsComObject(item))
+                {
+                    Marshal.FinalReleaseComObject(item);
+                }
+            }
+        }
+
+        // The picker for a folder or file to leave out, opened inside the protected folder it belongs to. Hidden items are
+        // shown, since the large ones (application data, caches) often are. Empty when the person cancelled.
+        private string PickItemToLeaveOut(string startFolder, bool file)
+        {
+            IntPtr owner = new WindowInteropHelper(this).Handle;
+            string title = file ? "Choose a file to leave out" : "Choose a folder to leave out";
+            try
+            {
+                IFileOpenDialog dialog = CreateFileOpenDialog();
+                try
+                {
+                    uint options;
+                    if (dialog.GetOptions(out options) < 0)
+                    {
+                        options = 0;
+                    }
+                    options |= (file ? FileOpenDialogOptions.FileMustExist : FileOpenDialogOptions.PickFolders) |
+                        FileOpenDialogOptions.ForceFileSystem |
+                        FileOpenDialogOptions.PathMustExist |
+                        FileOpenDialogOptions.NoChangeDirectory |
+                        FileOpenDialogOptions.NoDereferenceLinks |
+                        FileOpenDialogOptions.ForceShowHidden;
+                    dialog.SetOptions(options);
+                    dialog.SetTitle(title);
+                    dialog.SetOkButtonLabel("Leave out");
+                    IShellItem start;
+                    Guid shellItem = typeof(IShellItem).GUID;
+                    if (SHCreateItemFromParsingName(startFolder, IntPtr.Zero, ref shellItem, out start) >= 0 && start != null)
+                    {
+                        try
+                        {
+                            dialog.SetFolder(start);
+                        }
+                        finally
+                        {
+                            Marshal.FinalReleaseComObject(start);
+                        }
+                    }
+                    return ShowAndReadPath(dialog, owner);
+                }
+                finally
+                {
+                    if (Marshal.IsComObject(dialog))
+                    {
+                        Marshal.FinalReleaseComObject(dialog);
+                    }
+                }
+            }
+            catch (COMException)
+            {
+                return ShowLegacyLeaveOutPicker(owner, title, startFolder, file);
+            }
+            catch (InvalidCastException)
+            {
+                return ShowLegacyLeaveOutPicker(owner, title, startFolder, file);
+            }
+        }
+
+        private static string ShowLegacyLeaveOutPicker(IntPtr owner, string title, string startFolder, bool file)
+        {
+            if (file)
+            {
+                using (OpenFileDialog picker = new OpenFileDialog())
+                {
+                    picker.Title = title;
+                    picker.InitialDirectory = startFolder;
+                    picker.DereferenceLinks = false;
+                    picker.RestoreDirectory = true;
+                    return picker.ShowDialog(new NativeWindowHandle(owner)) == System.Windows.Forms.DialogResult.OK
+                        ? picker.FileName
+                        : string.Empty;
+                }
+            }
+            using (FolderBrowserDialog picker = new FolderBrowserDialog())
+            {
+                picker.Description = title;
+                picker.RootFolder = Environment.SpecialFolder.MyComputer;
+                picker.SelectedPath = startFolder;
+                picker.ShowNewFolderButton = false;
+                return picker.ShowDialog(new NativeWindowHandle(owner)) == System.Windows.Forms.DialogResult.OK
+                    ? picker.SelectedPath
+                    : string.Empty;
+            }
+        }
+
+        private BackupSourceView FindProtectedSource(string path)
+        {
+            if (currentSourceConfiguration == null || string.IsNullOrWhiteSpace(path))
+            {
+                return null;
+            }
+            return currentSourceConfiguration.Sources.FirstOrDefault(
+                source => !source.IsProtectedCanary &&
+                    string.Equals(source.SourcePath, path, StringComparison.OrdinalIgnoreCase));
+        }
+
+        // Why this choice can't be left out of this folder, or empty. The protected folder tool checks these again, and more.
+        private static string DescribeLeaveOutProblem(BackupSourceView source, string chosen)
+        {
+            string normalized;
+            try
+            {
+                normalized = SourceConfiguration.NormalizePath(chosen);
+            }
+            catch (Exception)
+            {
+                return "That folder or file can't be left out: its path is not one Rewindle can use.";
+            }
+            if (string.Equals(normalized, source.SourcePath, StringComparison.OrdinalIgnoreCase))
+            {
+                return "That's the whole folder. To stop backing it up, choose Stop backing up instead.";
+            }
+            if (!IsWithinPath(normalized, source.SourcePath))
+            {
+                return "Choose a folder or file inside " + source.DisplayName + ".";
+            }
+            foreach (string item in source.LeftOut)
+            {
+                if (IsWithinPath(normalized, item))
+                {
+                    return "That is already left out.";
+                }
+                if (IsWithinPath(item, normalized))
+                {
+                    return "Something inside it is already left out (" + item + "). Include that again first.";
+                }
+            }
+            return string.Empty;
+        }
+
+        // Leave a folder or file out of one protected folder: choose it, confirm, then the protected folder tool records it
+        // after its own checks. Nothing changes here.
+        private async void LeaveOutFromSource(BackupSourceView source, bool file)
+        {
+            string chosen;
+            try
+            {
+                chosen = PickItemToLeaveOut(source.SourcePath, file);
+            }
+            catch (Exception)
+            {
+                SetSourceNotice("Windows' file browser couldn't open. Nothing was changed.", Amber, 10);
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(chosen))
+            {
+                return;
+            }
+            // The picker was open for a while: judge the choice against the settings as they are now.
+            BackupSourceView current = FindProtectedSource(source.SourcePath);
+            string problem = current == null
+                ? "That folder is no longer backed up, so nothing was changed."
+                : DescribeLeaveOutProblem(current, chosen);
+            if (problem.Length > 0)
+            {
+                SetSourceNotice(problem, Amber, 12);
+                return;
+            }
+            string path = SourceConfiguration.NormalizePath(chosen);
+            if (!ConfirmFolderChange(
+                    "Leave this out of future backups?",
+                    "Rewindle will stop backing up this " + (file ? "file" : "folder and everything in it") +
+                        ". Backups you've already made are kept, and you can still restore it from them. " +
+                        "You can include it again at any time. Windows will ask for your permission.",
+                    new BackupSourceView(path, false).DisplayName,
+                    path,
+                    "Keep backing it up",
+                    "Leave out"))
+            {
+                return;
+            }
+            string blocked = SourceChangeBlockedReason();
+            if (blocked.Length > 0)
+            {
+                SetSourceNotice(blocked + " Try the folder change again afterward.", Amber, 10);
+                return;
+            }
+            await ApplySourceChange("Exclude", path);
+        }
+
+        private async void IncludeAgain(string path)
+        {
+            await ApplySourceChange("Include", path);
         }
 
         private string ShowLegacyFolderPicker()
@@ -1142,6 +1333,9 @@ namespace ResticBackuper.Dashboard
             internal const uint PathMustExist = 0x00000800;
             internal const uint ForceFileSystem = 0x00000040;
             internal const uint PickFolders = 0x00000020;
+            internal const uint FileMustExist = 0x00001000;
+            internal const uint NoDereferenceLinks = 0x00100000;
+            internal const uint ForceShowHidden = 0x10000000;
         }
 
         private static class ShellItemDisplayName
@@ -1203,6 +1397,13 @@ namespace ResticBackuper.Dashboard
             [PreserveSig] int GetAttributes(uint attributes, out uint result);
             [PreserveSig] int Compare(IShellItem item, uint hint, out int result);
         }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int SHCreateItemFromParsingName(
+            string path,
+            IntPtr bindContext,
+            ref Guid iid,
+            out IShellItem item);
 
         [DllImport("ole32.dll", ExactSpelling = true)]
         private static extern int CoCreateInstance(

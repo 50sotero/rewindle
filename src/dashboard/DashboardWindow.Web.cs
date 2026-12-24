@@ -1013,6 +1013,8 @@ namespace ResticBackuper.Dashboard
                  string.Equals(command, "cancelBackup", StringComparison.Ordinal) ||
                  string.Equals(command, "togglePreview", StringComparison.Ordinal) ||
                  string.Equals(command, "removeSource", StringComparison.Ordinal) ||
+                 string.Equals(command, "leaveOut", StringComparison.Ordinal) ||
+                 string.Equals(command, "includeAgain", StringComparison.Ordinal) ||
                  string.Equals(command, "editSchedule", StringComparison.Ordinal) ||
                  string.Equals(command, "changeRepository", StringComparison.Ordinal) ||
                  string.Equals(command, "repairRepository", StringComparison.Ordinal) ||
@@ -1205,6 +1207,33 @@ namespace ResticBackuper.Dashboard
                 Button remove = FindRemoveSourceButton(path);
                 if (!CheckWebAction(remove, out error)) return false;
                 OnRemoveSourceClick(remove, new RoutedEventArgs());
+                return true;
+            }
+            // The add button is off for exactly as long as any change to the protected folders has to wait, so it gates these two.
+            if (string.Equals(command, "leaveOut", StringComparison.Ordinal))
+            {
+                if (!CheckWebAction(addSourceButton, out error)) return false;
+                BackupSourceView source = FindProtectedSource(WebReadString(payload, "path", 4096));
+                string kind = WebReadString(payload, "kind", 16);
+                if (source == null || (kind != "folder" && kind != "file"))
+                {
+                    error = "That folder is not one of your protected folders.";
+                    return false;
+                }
+                LeaveOutFromSource(source, kind == "file");
+                return true;
+            }
+            if (string.Equals(command, "includeAgain", StringComparison.Ordinal))
+            {
+                if (!CheckWebAction(addSourceButton, out error)) return false;
+                string path = WebReadString(payload, "path", 4096);
+                if (string.IsNullOrWhiteSpace(path) || currentSourceConfiguration == null ||
+                    !currentSourceConfiguration.IsLeftOut(path))
+                {
+                    error = "That is not in the list of folders and files left out.";
+                    return false;
+                }
+                IncludeAgain(SourceConfiguration.NormalizePath(path));
                 return true;
             }
             if (string.Equals(command, "retrySourceChange", StringComparison.Ordinal))
@@ -1991,6 +2020,15 @@ namespace ResticBackuper.Dashboard
                     FindRemoveSourceButton(source.SourcePath) != null &&
                     FindRemoveSourceButton(source.SourcePath).IsEnabled;
                 item["detail"] = source.RoleLabel + "  •  " + source.ShortPath;
+                // What the person left out of this folder, each with its path inside it, and whether that list can be changed now.
+                int prefix = (source.SourcePath ?? string.Empty).TrimEnd(Path.DirectorySeparatorChar).Length + 1;
+                item["leftOut"] = source.LeftOut.Select(path => new Dictionary<string, object>
+                {
+                    { "path", path },
+                    { "relative", path.Substring(prefix) }
+                }).ToList();
+                item["canLeaveOut"] = !source.IsProtectedCanary &&
+                    addSourceButton != null && addSourceButton.IsEnabled;
                 result.Add(item);
             }
             return result;
