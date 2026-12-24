@@ -24,7 +24,8 @@ function SizeLine({ size, exists, locale, compact }: { size?: FolderSize; exists
   );
 }
 
-function FolderCard({ folder, size, onToggle, locale }: { folder: FolderChoice; size?: FolderSize; onToggle: () => void; locale?: string }) {
+/** `note`, when given, says why the folder is not protected, in the place of its size. */
+function FolderCard({ folder, size, note, onToggle, locale }: { folder: FolderChoice; size?: FolderSize; note?: string; onToggle: () => void; locale?: string }) {
   const Icon = folder.key ? ICONS[folder.key] : Folder;
   const name = folder.key ?? folderName(folder.path);
   const sizeId = useId();
@@ -35,7 +36,7 @@ function FolderCard({ folder, size, onToggle, locale }: { folder: FolderChoice; 
       <span className="folder-card-icon"><Icon size={18} aria-hidden={true} /></span>
       <span className="folder-card-text">
         <strong>{name}</strong>
-        <span id={sizeId}><SizeLine size={size} exists={folder.exists} locale={locale} compact /></span>
+        <span id={sizeId}>{note ? <span className="size-line is-muted">{note}</span> : <SizeLine size={size} exists={folder.exists} locale={locale} compact />}</span>
       </span>
       <span className="check-box" aria-hidden="true">{folder.selected && <Check size={13} strokeWidth={3} />}</span>
     </button>
@@ -64,14 +65,22 @@ export function Folders({ wizard }: { wizard: Wizard }) {
   const onlineFiles = placeholders.reduce((sum, folder) => sum + (sizeOf(folder)?.placeholderFiles ?? 0), 0);
   const onlineBytes = placeholders.reduce((sum, folder) => sum + (sizeOf(folder)?.placeholderBytes ?? 0), 0);
   const selectedCount = choices.folders.filter(folder => folder.selected && folder.exists).length;
+  // Folders OneDrive keeps are not among what Setup chooses, since Rewindle can't back them up: said first, and on their cards.
+  const oneDrive = warnings.find(issue => issue.code === 'onedrive_folders_left_out');
+  const keptByOneDrive = (folder: FolderChoice) => !!oneDrive && folder.exists && !folder.selected
+    && !!wizard.base?.environment.knownFolders.some(item => item.key === folder.key && !item.defaultSelected);
 
   return (
     <div className="screen-stack">
+      {oneDrive && (
+        <Callout tone="warning" icon={<CloudOff size={16} aria-hidden="true" />} title="Not all your folders will be backed up">{oneDrive.message}</Callout>
+      )}
       <section aria-labelledby="known-heading">
         <h2 id="known-heading" className="section-label">Your folders</h2>
         <div className="folder-grid">
           {known.map(folder => (
-            <FolderCard key={folder.path} folder={folder} size={sizeOf(folder)} locale={locale} onToggle={() => wizard.actions.toggleFolder(folder.path)} />
+            <FolderCard key={folder.path} folder={folder} size={sizeOf(folder)} note={keptByOneDrive(folder) ? 'In OneDrive, not backed up' : undefined}
+              locale={locale} onToggle={() => wizard.actions.toggleFolder(folder.path)} />
           ))}
         </div>
       </section>
@@ -87,7 +96,7 @@ export function Folders({ wizard }: { wizard: Wizard }) {
             <ul className="custom-list">
               {custom.map(folder => (
                 <li key={folder.path} className="custom-row" data-selected={folder.selected}>
-                  <button type="button" role="checkbox" aria-checked={folder.selected} className="custom-toggle"
+                  <button type="button" role="checkbox" aria-checked={folder.selected} disabled={!folder.exists} className="custom-toggle"
                     onClick={() => wizard.actions.toggleFolder(folder.path)} aria-label={`Protect ${folderName(folder.path)}`}>
                     <span className="check-box" aria-hidden="true">{folder.selected && <Check size={13} strokeWidth={3} />}</span>
                   </button>
@@ -95,6 +104,7 @@ export function Folders({ wizard }: { wizard: Wizard }) {
                   <span className="custom-text">
                     <strong>{folderName(folder.path)}</strong>
                     <span className="custom-path" title={folder.path}>{folder.path}</span>
+                    {!folder.exists && <span className="custom-hint">If its drive isn’t connected, connect it, then choose Add a folder… to protect it again.</span>}
                   </span>
                   <SizeLine size={sizeOf(folder)} exists={folder.exists} locale={locale} />
                   <Button size="icon-sm" variant="quiet" aria-label={`Remove ${folderName(folder.path)}`} title="Remove" onClick={() => wizard.actions.removeFolder(folder.path)}>
@@ -153,7 +163,7 @@ export function Folders({ wizard }: { wizard: Wizard }) {
         </p>
       )}
 
-      <IssueList errors={errors} warnings={warnings.filter(warning => !(placeholders.length > 0 && warning.code.includes('placeholder')))}
+      <IssueList errors={errors} warnings={warnings.filter(warning => warning !== oneDrive && !(placeholders.length > 0 && warning.code.includes('placeholder')))}
         action={issue => {
           // A finding about one folder comes with the way out: take that folder off the list (or, for a Windows folder, untick it).
           const folder = issue.path ? choices.folders.find(item => samePath(item.path, issue.path as string)) : undefined;

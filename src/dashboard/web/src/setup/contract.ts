@@ -89,6 +89,8 @@ export interface InstallPlan {
     vss: boolean;
     minimumFreeBytes: number;
     estimatedSourceBytes: number | null;
+    /** The folders and files a continued backup plan goes on leaving out; the host skips them when it measures. */
+    leftOut: string[];
   };
   defaults: { repository: string | null; storageMode: StorageMode; sources: string[]; schedule: string };
   environment: PlanEnvironment;
@@ -346,6 +348,7 @@ export function parsePlan(raw: unknown): InstallPlan {
       vss: bool(resolved.vss, true),
       minimumFreeBytes: count(resolved.minimum_free_bytes),
       estimatedSourceBytes: countOrNull(resolved.estimated_source_bytes),
+      leftOut: texts(resolved.left_out),
     },
     defaults: {
       repository: textOrNull(defaults.repository),
@@ -588,6 +591,18 @@ export function refusedAsLink(errors: PlanIssue[]): string[] {
 const EXPECTED_WHILE_INSTALLED = ['already_installed', 'stale_registration', 'start_menu_shortcut_exists', 'task_name_in_use'];
 
 /**
+ * What a plan made for the folder an earlier copy kept its backups in says became of them: 'full' when it holds none and its
+ * drive has no room to start new ones, 'empty' when it holds none although the drive has (moved, deleted, or another drive has
+ * the letter now), and null when they are there or the installer couldn't look (it refused the folder or its drive, and says why).
+ */
+export function keptGone(plan: InstallPlan): 'full' | 'empty' | null {
+  if (plan.errors.some(issue => issue.code === 'repository_low_space')) return 'full';
+  const unread = plan.errors.some(issue => issue.field === 'repository' || issue.field === 'storage_mode' || issue.code.startsWith('protected_path'));
+  return !unread && plan.resolved.repository !== null && plan.resolved.existingRepositoryAccess === null
+    && !plan.warnings.some(issue => issue.code === 'repository_exists') ? 'empty' : null;
+}
+
+/**
  * Why setting Rewindle up again would stop, from a plan of it made while the installed copy is still there, or null. Problems
  * with a folder or the time don't count: those are chosen after the removal. So is the location when none is kept
  * (`keptChecked` false): the plan was then only about setup's own suggestion.
@@ -595,7 +610,10 @@ const EXPECTED_WHILE_INSTALLED = ['already_installed', 'stale_registration', 'st
 export function reinstallProblem(plan: InstallPlan, keptChecked: boolean): string | null {
   const chosenLater: IssueField[] = keptChecked ? ['sources', 'schedule'] : ['sources', 'schedule', 'repository', 'storage_mode'];
   const stops = plan.errors.filter(issue => !EXPECTED_WHILE_INSTALLED.includes(issue.code) && !chosenLater.includes(issue.field));
-  return stops.length > 0 ? stops.map(issue => issue.message).join(' ') : null;
+  if (stops.length > 0) return stops.map(issue => issue.message).join(' ');
+  return keptChecked && keptGone(plan) === 'empty'
+    ? `Your backups aren’t in ${plan.resolved.repository} any more. If they are on a drive that isn’t connected, connect it and try again. To start new backups without them, choose Uninstall, then run Setup again.`
+    : null;
 }
 
 export function welcomeIssues(plan: InstallPlan | null) {

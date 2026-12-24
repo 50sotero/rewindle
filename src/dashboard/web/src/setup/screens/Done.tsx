@@ -72,7 +72,7 @@ export function Done({ wizard, recovery }: { wizard: Wizard; recovery: RecoveryS
           <span className="point-icon">{started ? <PlayCircle size={18} aria-hidden="true" /> : <CalendarClock size={18} aria-hidden="true" />}</span>
           <span>
             {started ? <><strong>Your first backup has started.</strong> It copies everything once{total.measuring ? '' : ` (${formatBytes(total.bytes, locale)})`}, so a large library can take hours. You can keep using your PC, and closing this window doesn’t stop it. Open Rewindle to watch its progress.</>
-              : full ? <><strong>Backups start once there is more free space on the backup drive.</strong> Make room there, then open Rewindle and choose Back up now, or wait for the run {when}.</>
+              : full ? <><strong>Backups start once there is more free space on the backup drive.</strong> Make room there by removing other files (never anything inside the backup folder), then open Rewindle and choose Back up now, or wait for the run {when}.</>
               : choices.startBackup ? <><strong>Your first backup didn’t start on its own.</strong> It will run {when}, or open Rewindle and choose Back up now.</>
                 : <><strong>Your first backup runs {when}.</strong> If your PC is off or asleep then, it runs when you next sign in. To start sooner, open Rewindle and choose Back up now.</>}
           </span>

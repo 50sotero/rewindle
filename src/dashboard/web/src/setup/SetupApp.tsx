@@ -51,12 +51,14 @@ function headerFor(wizard: Wizard): Header {
   // Numbered from the same steps as the rail (Welcome is the first of them and has no number of its own).
   const step = wizard.screen !== 'welcome' && CHOICE_STEPS.includes(wizard.screen) ? stepNumber(wizard.steps, wizard.screen) : undefined;
   const eyebrow = step ? `Step ${step} of ${wizard.steps.length}` : undefined;
+  // Folders OneDrive keeps are not chosen, so the first two pages don't say that everything usual already is.
+  const oneDrive = issuesFor(wizard.validation.plan, 'sources').warnings.some(issue => issue.code === 'onedrive_folders_left_out');
   switch (wizard.screen) {
     case 'hostError': return { title: 'Setup couldn’t start' };
     case 'unsupported': return { title: 'Rewindle can’t be installed on this PC', lead: 'This PC doesn’t meet Rewindle’s requirements.' };
     case 'maintenance': return { eyebrow: 'Rewindle Setup', title: 'Rewindle is already on this PC', lead: 'Open it, set it up again, or remove it.' };
-    case 'welcome': return { eyebrow: 'Rewindle Setup', title: 'Backup you can verify', lead: 'Set up daily backups of your files in a few minutes. An external USB drive is the best place to keep them. The suggestions on each page suit most people, so you can just choose Next.' };
-    case 'folders': return { eyebrow, title: 'What should Rewindle protect?', lead: 'Your main folders are already chosen. Add anything else you’d hate to lose.' };
+    case 'welcome': return { eyebrow: 'Rewindle Setup', title: 'Backup you can verify', lead: `Set up daily backups of your files in a few minutes. An external USB drive is the best place to keep them. ${oneDrive ? 'OneDrive keeps some of your folders, so check which ones are ticked on the next page.' : 'The suggestions on each page suit most people, so you can just choose Next.'}` };
+    case 'folders': return { eyebrow, title: 'What should Rewindle protect?', lead: oneDrive ? 'OneDrive keeps some of your main folders, so they aren’t chosen. Add anything else you’d hate to lose.' : 'Your main folders are already chosen. Add anything else you’d hate to lose.' };
     case 'location': return { eyebrow, title: 'Where should backups be kept?', lead: 'Choose a drive. A separate drive, like an external USB drive, keeps your files safest.' };
     case 'password': return passwordHeader(wizard, eyebrow);
     case 'schedule': return { eyebrow, title: 'When should Rewindle back up?', lead: 'Rewindle backs up once a day and copies only what changed since the last time.' };

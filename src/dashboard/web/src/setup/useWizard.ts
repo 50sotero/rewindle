@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ContractError, INSTALL_PHASES, NO_PASSWORD_PHASE_TITLES, UNINSTALL_PHASES, accessToSend, asksForRecoveryKey, installAccess, isUnsupported,
-  keptEntriesOf, locationMayHaveChanged, lowOnSpace, parsePlan, parseProgressLine, passwordPageFor, planFor, plannedAccess, recoveryNeededFor,
+  keptEntriesOf, keptGone, locationMayHaveChanged, lowOnSpace, parsePlan, parseProgressLine, passwordPageFor, planFor, plannedAccess, recoveryNeededFor,
   reinstallProblem, reviewIssues,
   type InstallPlan, type InstallResult, type KnownFolderKey, type PasswordPage, type PlanInputs, type PlanVolume, type ProgressPhase,
   type RepositoryAccess, type StorageMode,
@@ -313,10 +313,10 @@ export function useWizard() {
   // the one the installer found in the state an uninstall keeps. Location says when that drive is not there, or when another
   // place is chosen.
   const [keptRepository, setKeptRepository] = useState<string | null>(null);
-  // True once the installer, asked about that folder, found no backups in it and too little room for new ones: the folder is gone,
-  // or another drive has that letter now. Setup then treats those backups as missing. The ref is true while that folder is chosen
+  // Set once the installer, asked about that folder, found no backups in it (see keptGone): the folder is gone or emptied, or
+  // another drive has that letter now. Setup then treats those backups as missing. The ref is true while that folder is chosen
   // only because Setup preselected it, until the installer has answered for it.
-  const [keptAbsent, setKeptAbsent] = useState(false);
+  const [keptAbsent, setKeptAbsent] = useState<ReturnType<typeof keptGone>>(null);
   const keptPreselected = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshNote, setRefreshNote] = useState<string | null>(null);
@@ -458,6 +458,10 @@ export function useWizard() {
     }
   }, []);
 
+  // The host skips what the installer's latest plans say stays left out of a continued backup plan. A folder measured before
+  // a plan named one of those inside it (a plan covers the chosen folders only) is measured again.
+  const leftOut = useRef<string[]>([]);
+
   const startRef = useRef<(preferredRepository?: string) => Promise<void>>(async () => undefined);
   const start = useCallback(async (preferredRepository?: string) => {
     setHostError(null);
@@ -478,13 +482,14 @@ export function useWizard() {
       activeMeasures.current.clear();
       latestMeasure.current.clear();
       measured.current.clear();
+      leftOut.current = plan.resolved.leftOut;
       setSizes({});
       setChoices(initial);
       // The plan above was asked about no choices, so it describes the installer's own suggestion, not the folder chosen here. The
       // choices may be the same as before (Try again, or a reinstall that keeps its folder), and then nothing else would ask about them.
       setRevalidation(count => count + 1);
       setKeptRepository(kept ?? null);
-      setKeptAbsent(false);
+      setKeptAbsent(null);
       keptPreselected.current = !!kept && samePath(initial.repository, kept);
       setValidation({ plan, checking: false, error: null, blocked: false });
       setScreen(firstScreen(plan));
@@ -550,6 +555,15 @@ export function useWizard() {
     });
   }, []);
 
+  useEffect(() => {
+    const added = (validation.plan?.resolved.leftOut ?? []).filter(path => !leftOut.current.some(known => samePath(known, path)));
+    if (added.length === 0) return;
+    leftOut.current = [...leftOut.current, ...added];
+    const again = Array.from(measured.current).filter(folder => added.some(path => isWithin(path, folder)));
+    forgetMeasurement(again);
+    measure(again);
+  }, [forgetMeasurement, measure, validation.plan]);
+
   const update = useCallback((change: (current: Choices) => Choices) => setChoices(current => current ? change(current) : current), []);
 
   // A location the person moves to is theirs: Setup moves nobody off it, even back on the kept folder.
@@ -561,10 +575,11 @@ export function useWizard() {
   useEffect(() => {
     const answer = keptRepository ? planFor(validation.plan, keptRepository) : null;
     if (!keptRepository || !answer) return;
-    const absent = answer.errors.some(issue => issue.code === 'repository_low_space');
+    const absent = keptGone(answer);
     setKeptAbsent(absent);
-    // As when its drive isn't there at all, a drive with room is preselected instead (the Location page says why).
-    const drive = absent && keptPreselected.current && base ? initialDrive(base) : undefined;
+    // As when its drive isn't there at all, a drive with room is preselected instead when this one can't start new backups (the
+    // Location page says why). Where it can, the folder stays chosen.
+    const drive = absent === 'full' && keptPreselected.current && base ? initialDrive(base) : undefined;
     keptPreselected.current = false;
     if (drive) update(current => ({ ...current, storageMode: 'local_ntfs', driveRoot: drive.root, repository: defaultRepositoryFor(drive.root, base), customRepository: false }));
   }, [base, keptRepository, update, validation.plan]);
@@ -643,7 +658,7 @@ export function useWizard() {
         setBase(plan);
         setRevalidation(count => count + 1);
         // The drive with the earlier backups may be connected now; they are asked about again when their folder is next chosen.
-        if (keptRepository && choices && !samePath(choices.repository, keptRepository)) setKeptAbsent(false);
+        if (keptRepository && choices && !samePath(choices.repository, keptRepository)) setKeptAbsent(null);
         // Unless the person chose a folder themselves, a drive that is now better than the one chosen (a separate one, not Windows') is taken.
         update(current => {
           if (current.storageMode !== 'local_ntfs' || current.customRepository) return current;

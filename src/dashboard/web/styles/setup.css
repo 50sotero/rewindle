@@ -143,6 +143,8 @@ button.rail-link:hover .rail-label { color: var(--ink); text-decoration: underli
 .custom-row { display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 12px; }
 .custom-row + .custom-row { border-top: 1px solid var(--line-soft); }
 .custom-toggle { display: grid; place-items: center; padding: 4px; margin: -4px; border: 0; background: none; border-radius: var(--r-chip); }
+.custom-toggle:disabled { opacity: .45; cursor: default; }
+.custom-hint { font-size: var(--type-xs); color: var(--ink-2); }
 .custom-icon { flex-shrink: 0; color: var(--ink-3); }
 .custom-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .custom-text strong { font-size: var(--type-md); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -345,7 +347,7 @@ button.rail-link:hover .rail-label { color: var(--ink); text-decoration: underli
 .bg-ink .shield-edge { stroke: rgb(255 255 255 / .35); }
 
 /* ── dialog ───────────────────────────────────────────── */
-.setup-dialog { width: min(460px, calc(100vw - 32px)); padding: 24px; border: 0; border-radius: var(--r-panel); background: var(--surface); color: var(--ink); box-shadow: var(--dialog-shadow); }
+.setup-dialog { width: min(460px, calc(100vw - 32px)); margin: auto; padding: 24px; border: 0; border-radius: var(--r-panel); background: var(--surface); color: var(--ink); box-shadow: var(--dialog-shadow); }
 .setup-dialog::backdrop { background: var(--dialog-backdrop); }
 .setup-dialog-title { margin: 0 0 10px; font-size: var(--type-xl); font-weight: 600; letter-spacing: -.4px; }
 .setup-dialog-body { display: flex; flex-direction: column; gap: 8px; color: var(--ink-2); font-size: var(--type-md); line-height: 1.6; }
@@ -408,6 +410,8 @@ button.rail-link:hover .rail-label { color: var(--ink); text-decoration: underli
 @media (forced-colors: active) {
   .folder-card, .drive-card, .review-card, .custom-list, .phase-list, .time-card, .stage-card, .key-file, .ack, .choice, .installed-card, .callout, .destination-row, .preset, .setup-dialog { border: 1px solid CanvasText; }
   .folder-card[data-selected="true"], .drive-card[data-selected="true"], .preset[aria-pressed="true"], .ack:has(input:checked) { outline: 3px solid Highlight; outline-offset: -1px; }
+  /* These fields draw their edge with a shadow, which forced colors removes. */
+  .key-input, .time-input { border: 1px solid CanvasText; }
   .check-box, .radio-dot, .ack-box { forced-color-adjust: none; border: 1.5px solid CanvasText; background: Canvas; color: Canvas; }
   [data-selected="true"] > .check-box, [aria-checked="true"] > .check-box, .drive-card[data-selected="true"] .radio-dot, .ack:has(input:checked) .ack-box { background: Highlight; color: HighlightText; border-color: Highlight; }
   .switch { forced-color-adjust: none; background: Canvas; border: 1.5px solid CanvasText; }
