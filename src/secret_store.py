@@ -142,6 +142,13 @@ def _atomic_create(path: Path, data: bytes, *, replace: bool = False) -> None:
             temporary.unlink()
 
 
+def replace_with_private_copy(path: Path, data: bytes) -> None:
+    """Puts `data`, the bytes just read from `path`, there again as a new file with the private access list. A new file
+    rather than a changed list: an elevated caller changing the list of a file in the person's own folder could be led,
+    through a link put there meanwhile, to another file."""
+    _atomic_create(path, data, replace=True)
+
+
 def _current_user_sid() -> str:
     result = subprocess.run(
         ["whoami.exe", "/user", "/fo", "csv", "/nh"],

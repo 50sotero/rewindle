@@ -505,7 +505,8 @@ transactionally. The tools intentionally do not contain the password. For a
 backup with a password, the user must copy the key to separate, secure storage
 and leave the original in place: the dashboard's restore operations require it
 at `recovery_key_file`, with the protected permissions Setup gave it, so a copy
-put back by hand is refused too.
+put back by hand is refused too, until Setup, carrying on with those backups,
+gives it those permissions again.
 A backup without a password has no key: its bundle carries the same files, its
 `recovery-manifest.json` and `backup-config.json` name `repository_access`, and
 `RECOVERY.md`'s first paragraph tells a person on another PC which kind of
