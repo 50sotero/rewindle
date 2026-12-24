@@ -2364,6 +2364,8 @@ namespace ResticBackuper.Dashboard
                     return "Rewindle couldn\u2019t reach the backup location. Check that the backup drive is plugged in, then try again.";
                 case "source_preflight_failed":
                     return "One of the protected folders couldn\u2019t be opened. Check that each protected folder still exists.";
+                case "source_folder_is_link":
+                    return "A protected folder, or a folder above it, is now a link to another place, so nothing was backed up. Rewindle doesn\u2019t back up through links.";
                 case "repository_authentication_failed":
                     if (!string.Equals(repositoryAccess, "password", StringComparison.Ordinal))
                         return "Rewindle couldn\u2019t open your backups, so the backup stopped before it began. Check that the backup drive or Google Drive folder is connected, then try again. Your earlier backups are not affected.";

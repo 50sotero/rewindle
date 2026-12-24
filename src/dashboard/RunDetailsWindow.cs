@@ -440,6 +440,8 @@ namespace ResticBackuper.Dashboard
             {
                 case "source_preflight_failed":
                     return "Plug in the drive that holds these folders and make sure you can open them, then choose Back up now.";
+                case "source_folder_is_link":
+                    return "A folder listed below was replaced by a link (a junction or symbolic link). Either put the real folder back there, or add the folder the link points to under Protected folders and then remove the old one.";
                 case "volume_identity_mismatch":
                     return "Reconnect the original drive. Rewindle stopped because the drive using this letter looks like a different one; don't carry on until you're sure it's the right drive.";
                 case "repository_low_space":

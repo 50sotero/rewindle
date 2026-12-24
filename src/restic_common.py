@@ -88,6 +88,13 @@ DRIVE_REMOVABLE = 2
 FILE_SUPPORTS_REMOTE_STORAGE = 0x00000100
 FILE_ATTRIBUTE_DIRECTORY = 0x00000010
 FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
+# Set in the reparse tag of everything that stands for another place (IsReparseTagNameSurrogate): junctions, volume
+# mount points and symbolic links. Cloud-file placeholders (OneDrive) and the other tags do not carry it.
+REPARSE_TAG_NAME_SURROGATE = 0x20000000
+FILE_SUPPORTS_REPARSE_POINTS = 0x00000080
+# How long to wait for another program to let go of a protected folder it has open in a way that would let it be
+# renamed during the backup.
+SOURCE_HOLD_RETRY_DELAYS = (0.5, 1.0, 2.0)
 FILE_ATTRIBUTE_OFFLINE = 0x00001000
 FILE_ATTRIBUTE_RECALL_ON_OPEN = 0x00040000
 FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS = 0x00400000
@@ -160,6 +167,12 @@ class SourcePreflightFailed(EngineFailure):
     """A protected folder is missing, unreadable or on another drive."""
 
     failure_code = "source_preflight_failed"
+
+
+class SourceFolderLinked(SourcePreflightFailed):
+    """A protected folder, or a folder above it, is now a junction or a symbolic link."""
+
+    failure_code = "source_folder_is_link"
 
 
 class RepositoryAccessMismatch(EngineFailure):
@@ -1229,13 +1242,163 @@ def scan_cloud_placeholders(
     return result
 
 
+def _is_link(metadata: Any) -> bool:
+    """Whether a folder's own metadata (lstat) says it stands for another place."""
+    return stat.S_ISLNK(metadata.st_mode) or bool(
+        getattr(metadata, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT
+        and getattr(metadata, "st_reparse_tag", 0) & REPARSE_TAG_NAME_SURROGATE
+    )
+
+
+def first_link_in_path(path: str) -> str | None:
+    """The topmost folder from the drive root down to ``path`` that is a junction or a symbolic link, or None.
+
+    ``path`` is a canonical drive-letter path. Nothing is followed to get there: each folder is looked at only once
+    every folder above it is known to be an ordinary one. Raises OSError as os.lstat does.
+    """
+    drive, tail = ntpath.splitdrive(path)
+    prefix = "\\\\?\\" if re.fullmatch(r"[A-Za-z]:", drive) else ""
+    current = drive + "\\"
+    for part in (part for part in tail.split("\\") if part):
+        current = ntpath.join(current, part)
+        if _is_link(os.lstat(prefix + current)):
+            return current
+    return None
+
+
+def _source_folder_api():
+    import ctypes
+    from ctypes import wintypes
+    from types import SimpleNamespace
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel32.CreateFileW
+    create.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    create.restype = wintypes.HANDLE
+    close = kernel32.CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    final_path = kernel32.GetFinalPathNameByHandleW
+    final_path.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+    final_path.restype = wintypes.DWORD
+    volume = kernel32.GetVolumeInformationByHandleW
+    volume.argtypes = [
+        wintypes.HANDLE,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.DWORD),
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+    ]
+    volume.restype = wintypes.BOOL
+    return SimpleNamespace(create=create, close=close, final_path=final_path, volume=volume)
+
+
+class HeldSources(AbstractContextManager["HeldSources"]):
+    """The protected folders, held open without delete sharing until Restic has read them.
+
+    Windows then refuses to rename or delete a held folder or any folder above it, and a folder that holds something
+    cannot be turned into a junction, so nothing on the way to a held folder can be swapped for a link between the
+    check and the end of the backup. Programs can still read, write, add, rename and delete everything inside.
+    """
+
+    def __init__(self) -> None:
+        self._handles: list[tuple[int, Any]] = []
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
+        self.close()
+
+    def close(self) -> None:
+        while self._handles:
+            handle, api = self._handles.pop()
+            api.close(handle)
+
+    def _open(self, api: Any, path: str) -> int:
+        import ctypes
+
+        delays = iter(SOURCE_HOLD_RETRY_DELAYS)
+        while True:
+            handle = api.create(
+                "\\\\?\\" + path,
+                0x0001 | 0x0080,  # FILE_LIST_DIRECTORY (share modes are only enforced with it), FILE_READ_ATTRIBUTES
+                0x0001 | 0x0002,  # FILE_SHARE_READ | FILE_SHARE_WRITE, never FILE_SHARE_DELETE
+                None,
+                3,  # OPEN_EXISTING
+                0x02000000,  # FILE_FLAG_BACKUP_SEMANTICS
+                None,
+            )
+            if handle != ctypes.c_void_p(-1).value:
+                return handle
+            error = ctypes.get_last_error()
+            delay = next(delays, None) if error == 32 else None  # ERROR_SHARING_VIOLATION
+            if delay is None:
+                raise ctypes.WinError(error)
+            time.sleep(delay)
+
+    def _final_path(self, api: Any, handle: int) -> str:
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = api.final_path(handle, buffer, len(buffer), 0)
+        if not 0 < length < len(buffer):
+            raise ctypes.WinError(ctypes.get_last_error())
+        value = buffer.value
+        return ntpath.normcase(ntpath.normpath(value[4:] if value.startswith("\\\\?\\") else value))
+
+    def hold(self, path: str) -> None:
+        """Hold the folder at the canonical drive-letter path ``path``; anything else (never a protected folder
+        Rewindle accepts) is left alone.
+
+        Raises SourceFolderLinked when what opens there is not the folder the path names (something on the way became
+        a link after it was checked), and OSError when the folder cannot be held.
+        """
+        import ctypes
+        from ctypes import wintypes
+
+        drive, tail = ntpath.splitdrive(path)
+        if os.name != "nt" or not re.fullmatch(r"[A-Za-z]:", drive):
+            return
+        api = _source_folder_api()
+        handle = self._open(api, path)
+        self._handles.append((handle, api))
+        # The configured drive, not what was opened on it, which a link may have taken elsewhere.
+        root = self._open(api, drive + "\\")
+        try:
+            flags = wintypes.DWORD()
+            if not api.volume(root, None, 0, None, None, ctypes.byref(flags), None, 0):
+                raise ctypes.WinError(ctypes.get_last_error())
+            # A file system without reparse points (FAT32, exFAT) cannot hold a junction or a symbolic link.
+            if not flags.value & FILE_SUPPORTS_REPARSE_POINTS:
+                return
+            # The drive letter's own final path, so that a letter that stands for a folder compares correctly.
+            expected = ntpath.join(self._final_path(api, root), tail.lstrip("\\"))
+        finally:
+            api.close(root)
+        if self._final_path(api, handle) != ntpath.normcase(ntpath.normpath(expected)):
+            raise SourceFolderLinked(f"source is reached through a link (junction or symbolic link): {path}")
+
+
 def preflight_sources(
     config: dict[str, Any],
     *,
     volume_serial_reader: Callable[[Path], str] | None = None,
     placeholder_scanner: Callable[[Path], dict[str, Any]] | None = None,
+    held: HeldSources | None = None,
 ) -> dict[str, Any]:
     """Return complete per-source readiness records without invoking Restic.
+
+    A source that is itself a junction or a symbolic link, or lies below one, fails with its "link_path": Restic
+    would follow a link above the folder and store a link at the folder as an empty entry. With ``held``, each source
+    is also held open (see HeldSources) so that stays true until the caller closes it.
 
     "unarchivable_links" lists, for each scanned source, the WSL special files
     the backup leaves out of this run and those it cannot (see
@@ -1276,8 +1439,12 @@ def preflight_sources(
             "overall_status": "pending",
         }
         source_path = Path(canonical)
+        link = None
+        source_stat = None
         try:
-            source_stat = os.stat(source_path, follow_symlinks=False)
+            link = first_link_in_path(canonical)
+            if link is None:
+                source_stat = os.stat(source_path, follow_symlinks=False)
         except FileNotFoundError:
             record["readiness"] = "missing"
             record["overall_status"] = "missing"
@@ -1292,6 +1459,36 @@ def preflight_sources(
                 "errno": getattr(error, "errno", None),
             }
             failures.append(f"source is inaccessible: {canonical}")
+            records.append(record)
+            continue
+        if held is not None and source_stat is not None and stat.S_ISDIR(source_stat.st_mode):
+            try:
+                held.hold(canonical)
+            except SourceFolderLinked:
+                link = canonical
+            except OSError as error:
+                record["readiness"] = "inaccessible"
+                record["overall_status"] = "inaccessible"
+                record["access_error"] = {
+                    "winerror": getattr(error, "winerror", None),
+                    "errno": getattr(error, "errno", None),
+                }
+                failures.append(
+                    f"source is in use by another program and could not be held open: {canonical}"
+                    if getattr(error, "winerror", None) == 32
+                    else f"source could not be held open: {canonical}"
+                )
+                records.append(record)
+                continue
+        if link is not None:
+            record["readiness"] = "linked"
+            record["overall_status"] = "link"
+            record["link_path"] = link
+            failures.append(
+                f"source folder is now a link (junction or symbolic link): {canonical}"
+                if ntpath.normcase(link) == ntpath.normcase(canonical)
+                else f"source is below a link (junction or symbolic link): {canonical} (the link is {link})"
+            )
             records.append(record)
             continue
         if not stat.S_ISDIR(source_stat.st_mode):

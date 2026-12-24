@@ -33,6 +33,12 @@ or backup repository.
 - The limited dashboard never writes protected configuration directly. Source
   changes require same-user UAC elevation, the shared backup lock, and strict
   path/overlap validation.
+- Every backup checks each protected folder again before Restic reads it. A
+  folder that is, or lies below, a junction or symbolic link stops the run, and
+  each folder is held open without delete sharing until Restic has finished,
+  so neither it nor a folder above it can be swapped for a link meanwhile.
+  This does not cover a folder deeper inside a protected folder that changes
+  while Restic walks it.
 - The shared backup lock (`run.lock` in the state folder) can be opened only
   by Administrators and SYSTEM, so a program running with standard rights
   cannot hold it to stop backups and protected changes. The dashboard never

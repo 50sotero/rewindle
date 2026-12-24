@@ -738,6 +738,10 @@ an installed copy. CI runs most of them on every pull request; see
   reparse points, short-name (8.3) aliases expanded before comparison, no
   overlap between sources, repository and protected folders, and restore
   targets that must be new or empty and are never overwritten.
+- Every backup checks the protected folders again. If one of them, or a folder
+  above it, has since become a junction or symbolic link, nothing is backed up
+  and the run says which. The folders cannot be renamed or deleted while they
+  are being read.
 - Nothing is deleted from the repository automatically.
 
 Report vulnerabilities privately; see [SECURITY.md](SECURITY.md). The

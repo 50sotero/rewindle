@@ -141,6 +141,18 @@ function Assert-NormalDirectoryChain {
     }
 }
 
+# Whether the folder, or one above it, is now a link.
+function Test-DirectoryChainHasLink {
+    param([string]$Directory)
+    $current = Get-Item -LiteralPath $Directory -Force
+    while ($null -ne $current) {
+        if ($current.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $true }
+        if ($null -eq $current.Parent) { break }
+        $current = Get-Item -LiteralPath $current.Parent.FullName -Force
+    }
+    return $false
+}
+
 function Assert-NormalFile {
     param([string]$File)
     if (-not (Test-Path -LiteralPath $File -PathType Leaf)) {
@@ -1530,7 +1542,11 @@ function Get-ValidatedConfiguration {
         if (-not $sourceIsOnline -and ($isCanarySource -or -not $AllowOfflineNonCanary)) {
             throw "Configured source directory does not exist or is offline: $source"
         }
-        if ($sourceIsOnline) {
+        # A configured folder since replaced by a link stops the backup. Like an offline one, it must not stand in the
+        # way of adding the folder it points to, or of removing it; nothing is read through it here.
+        $linkedLeftover = $sourceIsOnline -and -not $isCanarySource -and $AllowOfflineNonCanary -and
+            (Test-DirectoryChainHasLink -Directory $source)
+        if ($sourceIsOnline -and -not $linkedLeftover) {
             Assert-NormalDirectoryChain -Directory $source
             Assert-SourceDrive -Directory $source -UseVss ([bool]$configuration.use_vss)
         }
