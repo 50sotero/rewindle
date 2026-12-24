@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ContractError, INSTALL_PHASES, NO_PASSWORD_PHASE_TITLES, UNINSTALL_PHASES, accessToSend, installAccess, isUnsupported, keptEntriesOf,
-  locationMayHaveChanged, parsePlan, parseProgressLine, passwordPageFor, plannedAccess, recoveryNeededFor, reviewIssues,
+  locationMayHaveChanged, parsePlan, parseProgressLine, passwordPageFor, plannedAccess, recoveryNeededFor, reinstallProblem, reviewIssues,
   type InstallPlan, type InstallResult, type KnownFolderKey, type PasswordPage, type PlanInputs, type PlanVolume, type ProgressPhase,
   type RepositoryAccess, type StorageMode,
 } from './contract';
@@ -174,12 +174,15 @@ function initialDrive(plan: InstallPlan): PlanVolume | undefined {
 
 function initialChoices(plan: InstallPlan, preferredRepository?: string): Choices {
   const defaults = plan.defaults.sources;
+  // Setting Rewindle up again starts from what it backed up before, not from the suggestions.
+  const previous = plan.environment.existingInstall.previousChoices;
+  const backedUp = (path: string) => !!previous && previous.folders.some(folder => samePath(folder.path, path));
   const folders: FolderChoice[] = plan.environment.knownFolders.map(folder => ({
     path: folder.path, key: folder.key, exists: folder.exists, custom: false,
-    selected: folder.exists && (folder.defaultSelected || defaults.some(path => samePath(path, folder.path))),
+    selected: folder.exists && (previous ? backedUp(folder.path) : folder.defaultSelected || defaults.some(path => samePath(path, folder.path))),
   }));
-  for (const path of defaults) {
-    if (!folders.some(folder => samePath(folder.path, path))) folders.push({ path, key: null, exists: true, custom: true, selected: true });
+  for (const { path, exists } of previous?.folders ?? defaults.map(path => ({ path, exists: true }))) {
+    if (!folders.some(folder => samePath(folder.path, path))) folders.push({ path, key: null, exists, custom: true, selected: exists });
   }
   // A reinstall carries on with the backups an earlier copy kept, when the drive that holds them is there.
   const keptLocation = preferredRepository ? keptPlace(plan, preferredRepository) : null;
@@ -187,7 +190,20 @@ function initialChoices(plan: InstallPlan, preferredRepository?: string): Choice
   const location: LocationChoice = keptLocation ?? {
     storageMode: 'local_ntfs', driveRoot: drive?.root ?? '', repository: drive ? defaultRepositoryFor(drive.root, plan) : '', customRepository: false,
   };
-  return { folders: folders.slice(0, MAX_SOURCES), ...location, schedule: plan.defaults.schedule, vss: true, startBackup: true, repositoryAccess: 'password' };
+  return {
+    folders: folders.slice(0, MAX_SOURCES), ...location,
+    schedule: previous?.schedule ?? plan.defaults.schedule, vss: previous?.vss ?? true, startBackup: true, repositoryAccess: 'password',
+  };
+}
+
+/** What a reinstall is checked with before anything is removed: what setup would propose, at the kept backup location. */
+function reinstallInputs(plan: InstallPlan): PlanInputs {
+  const kept = plan.environment.existingInstall.keptRepository ?? undefined;
+  const inputs = inputsOf(initialChoices(plan, kept), plan);
+  if (!kept || keptPlace(plan, kept)) return inputs;
+  // The kept location is checked also when its drive isn't here, where setup would propose another.
+  const myDrive = /^[A-Za-z]:\\My Drive(?=\\)/i.exec(kept)?.[0];
+  return { ...inputs, repository: kept, ...(myDrive ? { storageMode: 'google_drivefs_stream' as const, driveFsMyDriveRoot: myDrive } : {}) };
 }
 
 function firstScreen(plan: InstallPlan): Screen {
@@ -290,6 +306,9 @@ export function useWizard() {
   const latestMeasure = useRef(new Map<string, string>());
   // Set when the uninstall under way is the first half of a reinstall (read in the host's events, so a ref).
   const reinstalling = useRef(false);
+  // True from a reinstall's removal until an install succeeds: backups are off meanwhile.
+  const [removed, setRemoved] = useState(false);
+  const [checkingReinstall, setCheckingReinstall] = useState(false);
 
   const setScreen = useCallback((next: Screen) => {
     setScreenState(next);
@@ -356,6 +375,7 @@ export function useWizard() {
       } else if (finished.outcome === 'succeeded' && finished.operation === 'uninstall') {
         const parsed = finished.result ? parseProgressLine(finished.result) : null;
         const removal = parsed?.kind === 'result' ? parsed.result : null;
+        if (reinstalling.current) setRemoved(true);
         if (reinstalling.current && keptEntriesOf(removal).length > 0) {
           // The uninstaller kept a Start menu shortcut or Installed apps entry that wasn't provably Rewindle's, and a new setup
           // won't run over it: stop on the removal's page, which names what was kept and what to do about it.
@@ -371,6 +391,8 @@ export function useWizard() {
         }
       } else if (finished.operation === 'uninstall') {
         reinstalling.current = false;
+      } else if (finished.outcome === 'succeeded') {
+        setRemoved(false);
       }
     }
   }), [setScreen]);
@@ -647,6 +669,9 @@ export function useWizard() {
         await bridge.request('install', {
           choices: { ...inputsOf(choices, base), ...(repositoryAccess ? { repositoryAccess } : {}), startBackup: choices.startBackup },
         });
+      } else if (reinstalling.current) {
+        // The host asks before it is closed while Rewindle is removed and not yet set up again.
+        await bridge.request('uninstall', { reinstall: true });
       } else {
         await bridge.request('uninstall');
       }
@@ -657,6 +682,25 @@ export function useWizard() {
       } : current);
     }
   }, [base, choices, validation.plan]);
+
+  // A reinstall removes the installed copy first, so it is planned before anything is removed.
+  const reinstall = useCallback(async () => {
+    if (base?.errors.some(issue => issue.code === 'already_installed')) {
+      setNotice(null);
+      setOperation(null);
+      setScreen('maintenance');
+      setCheckingReinstall(true);
+      let problem: string | null;
+      try {
+        problem = reinstallProblem(parsePlan(await bridge.request('getPlan', { inputs: reinstallInputs(base) })));
+      } catch (error) {
+        problem = messageOf(error);
+      }
+      setCheckingReinstall(false);
+      if (problem) { setNotice({ screen: 'maintenance', text: problem }); return; }
+    }
+    await runOperation('uninstall', { reinstall: true });
+  }, [base, runOperation, setScreen]);
 
   // The Password page, the steps and the Recovery key step all follow the same facts: what the installer found at the chosen folder,
   // the person's pick, and, once an install runs, what that install reports.
@@ -741,7 +785,11 @@ export function useWizard() {
     checkingBeforeInstall: finalCheck !== null,
     uninstall: () => runOperation('uninstall'),
     /** Removes the installed copy (keeping backups and the recovery key), then goes through the setup steps again. */
-    reinstall: () => runOperation('uninstall', { reinstall: true }),
+    reinstall,
+    /** True while that check runs, before anything is removed. */
+    checkingReinstall,
+    /** True between a reinstall's removal and a successful install. */
+    removed,
     cancelOperation,
     clearOperation: () => setOperation(null),
     request: bridge.request.bind(bridge),

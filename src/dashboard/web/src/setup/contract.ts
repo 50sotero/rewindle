@@ -44,6 +44,12 @@ export interface KnownFolder { key: KnownFolderKey; path: string; exists: boolea
 /** What an existing Rewindle installation reported about itself. Every field is optional: the contract only promises null or an object. */
 export interface ExistingRewindle { version: string | null; installRoot: string | null }
 
+/** What an earlier installation backed up and when (`previous_choices`), which setting Rewindle up again starts from. */
+export interface PreviousChoices { folders: { path: string; exists: boolean }[]; schedule: string | null; vss: boolean | null }
+
+/** A change the installed Rewindle started and has not finished (`unfinished_change`): backups wait for it. */
+export type UnfinishedChange = 'folders' | 'move' | 'keys' | 'settings';
+
 export interface PlanEnvironment {
   version: string;
   os: { caption: string; build: string; x64: boolean; supported: boolean };
@@ -56,7 +62,10 @@ export interface PlanEnvironment {
    * (null when there are none, or this account can't read them). It is a suggestion: the installer still checks the folder.
    * `keptRepositoryAccess` is the mode those same records name for it (null whenever `keptRepository` is null, or the record names none).
    */
-  existingInstall: { rewindle: ExistingRewindle | null; legacyPersonalEdition: boolean; keptRepository: string | null; keptRepositoryAccess: RepositoryAccess | null };
+  existingInstall: {
+    rewindle: ExistingRewindle | null; legacyPersonalEdition: boolean; keptRepository: string | null; keptRepositoryAccess: RepositoryAccess | null;
+    previousChoices: PreviousChoices | null; unfinishedChange: UnfinishedChange | null;
+  };
   volumes: PlanVolume[];
   drivefs: { detected: boolean; myDriveRoot: string | null };
   knownFolders: KnownFolder[];
@@ -282,6 +291,21 @@ function drivePathOrNull(value: unknown): string | null {
   return typeof value === 'string' && /^[A-Za-z]:\\[^\\]/.test(value) && !/["\u0000-\u001f]/.test(value) && value.length <= 1024 ? value : null;
 }
 
+function previousChoices(value: unknown): PreviousChoices | null {
+  if (!isObject(value)) return null;
+  const folders = list(value.folders).filter(isObject).flatMap(item =>
+    typeof item.path === 'string' && /^[A-Za-z]:\\/.test(item.path) && !/["\u0000-\u001f]/.test(item.path) && item.path.length <= 1024
+      ? [{ path: item.path, exists: bool(item.exists) }] : []);
+  if (folders.length === 0) return null;
+  return {
+    folders,
+    schedule: typeof value.schedule === 'string' && SCHEDULE_PATTERN.test(value.schedule) ? value.schedule : null,
+    vss: typeof value.vss === 'boolean' ? value.vss : null,
+  };
+}
+
+const UNFINISHED_CHANGES: readonly UnfinishedChange[] = ['folders', 'move', 'keys', 'settings'];
+
 function existingRewindle(value: unknown): ExistingRewindle | null {
   if (value === null || value === undefined || value === false) return null;
   // `true`, or an object without details, still means "installed".
@@ -337,6 +361,8 @@ export function parsePlan(raw: unknown): InstallPlan {
         legacyPersonalEdition: bool(existing.legacy_personal_edition),
         keptRepository,
         keptRepositoryAccess: keptRepository === null ? null : access(existing.kept_repository_access),
+        previousChoices: previousChoices(existing.previous_choices),
+        unfinishedChange: UNFINISHED_CHANGES.find(change => change === existing.unfinished_change) ?? null,
       },
       volumes: volumes(environment.volumes),
       drivefs: { detected: bool(drivefs.detected), myDriveRoot: textOrNull(drivefs.my_drive_root) },
@@ -515,6 +541,18 @@ export function passwordFindingsApply(plan: InstallPlan | null, repository: stri
  * The environment findings that keep the first page from going on: all but the ones that depend on the password, which is chosen
  * later (they count where Install is, see installIssues). A problem with the PC itself stops the person at once.
  */
+// What a plan made before a reinstall says only because Rewindle is still installed.
+const EXPECTED_WHILE_INSTALLED = ['already_installed', 'stale_registration', 'start_menu_shortcut_exists', 'task_name_in_use'];
+
+/**
+ * Why setting Rewindle up again would stop, from a plan of it made while the installed copy is still there, or null. Problems
+ * with a folder or the time don't count: those are chosen after the removal.
+ */
+export function reinstallProblem(plan: InstallPlan): string | null {
+  const stops = plan.errors.filter(issue => !EXPECTED_WHILE_INSTALLED.includes(issue.code) && issue.field !== 'sources' && issue.field !== 'schedule');
+  return stops.length > 0 ? stops.map(issue => issue.message).join(' ') : null;
+}
+
 export function welcomeIssues(plan: InstallPlan | null) {
   const { errors, warnings } = issuesFor(plan, 'environment');
   return { errors: errors.filter(issue => !dependsOnPassword(issue)), warnings: warnings.filter(issue => !dependsOnPassword(issue)) };

@@ -278,7 +278,8 @@ export default function SetupApp() {
     const finished = operation.finished;
     if (finished) {
       const text = finished.outcome === 'succeeded' ? (operation.operation === 'install' ? 'Rewindle is installed.' : 'Rewindle was removed.')
-        : finished.outcome === 'cancelled' ? 'Nothing was changed.' : `Setup couldn’t finish. ${operation.result?.error?.message ?? finished.message}`;
+        : finished.outcome === 'cancelled' ? (wizard.removed ? 'Rewindle is not installed, so backups are off.' : 'Nothing was changed.')
+          : `Setup couldn’t finish. ${operation.result?.error?.message ?? finished.message}`;
       setSpoken(finished.outcome === 'failed' ? { polite: '', assertive: text } : { polite: text, assertive: '' });
       return;
     }
@@ -387,6 +388,9 @@ export default function SetupApp() {
                   <h1 id="screen-title" ref={titleRef} tabIndex={-1} className="screen-title">{header.title}</h1>
                   {header.lead && <p className="screen-lead">{header.lead}</p>}
                 </header>
+                {wizard.removed && CHOICE_STEPS.includes(screen) && (
+                  <p className="callout is-info" role="status"><span>Rewindle was removed, so backups are off until you finish Setup.</span></p>
+                )}
                 {body}
                 {openError && (screen === 'done' || screen === 'maintenance') && <p className="callout is-error" role="alert"><span>{openError}</span></p>}
               </motion.main>
@@ -422,7 +426,9 @@ export default function SetupApp() {
         <ConfirmDialog open={confirmReinstall} title="Set up Rewindle again?" confirm="Remove and set up again" cancel="Keep Rewindle" confirmIcon={<ShieldIcon size={15} />}
           onCancel={() => setConfirmReinstall(false)} onConfirm={() => { setConfirmReinstall(false); void wizard.reinstall(); }}>
           <p>Setup removes the Rewindle app and its scheduled backups first, then takes you through the setup steps again. Windows asks for your permission again when the new install starts.</p>
-          <p><strong>{keptWords(keptAccess)}.</strong> Setup picks your existing backup location again if its drive is connected. Your folders and schedule start from the suggestions, so check them as you go.</p>
+          <p><strong>{keptWords(keptAccess)}.</strong> Setup picks your existing backup location again if its drive is connected. {wizard.base?.environment.existingInstall.previousChoices
+            ? 'Your folders and schedule are filled in as they are now.'
+            : 'Your folders and schedule start from the suggestions, so check them as you go.'}</p>
         </ConfirmDialog>
         <ConfirmDialog open={confirmSkip} title="Skip saving your recovery key?" confirm="Skip for now" cancel="Go back"
           onCancel={() => setConfirmSkip(false)} onConfirm={() => { setConfirmSkip(false); wizard.goTo('done'); }}>
