@@ -520,7 +520,9 @@ every other gate still applies. A backup that Restic stops part-way, on a drive 
 (or than 512 MiB), is recorded as `repository_low_space` too. The dashboard's own live check lets the same latest failure code
 through.
 
-A list is stale for the dashboard once `last-success.json` changes; the card then offers Check now. The
+A list is stale for the dashboard once `last-success.json` changes; the card then offers Check now. A run that stops for
+lack of space changes nothing there, so on a full drive the card also offers Check now under a list refused as
+`last_backup_not_verified`, after asking for Back up now. The
 manager refuses `preview`, `apply` and turning clean-up on with `backup_location_unavailable` before anything runs when the
 backup location's folder or its `config` file is not there (an unplugged drive).
 
@@ -536,7 +538,8 @@ Restic's exclusive lock, and only this approved step runs them. If the list cann
 is `partial` with `removal_unverified` and nothing more runs. A batch that fails, or that cannot be started or logged (a
 full disk), stops the removal; the fresh list then says what earlier batches removed, and that is recorded. A `check` that
 exits 11 after the space was freed ends as `check_failed` with `check_unfinished`; after a `partial` removal the state stays
-`partial`, without that mark.
+`partial`, without that mark. A `check` that fails any other way found a problem and ends as `check_failed` after a `partial`
+removal too, with the smaller `removed_count`.
 
 Before the first batch, `apply-forget` writes a history entry under the request's nonce (`partial`, `removal_unverified`,
 `removed_count` 0, no `free_bytes_after`) and deletes the list; if that entry cannot be written, nothing is removed.
@@ -576,7 +579,8 @@ changes and the oldest date, and the list names every date it was given.
 
 **Dashboard behaviour.** The page gets counts, month totals and one page of 100 rows of the list, never the whole list. The
 clean-up dialogs are drawn by the app beside its other dialogs, not by the Settings card, so a list the host opens shows on
-whatever page is up; a notice (a refusal above all) is shown inside the open dialog, and Remove is turned off with the reason
+whatever page is up (it doesn't open by itself over run details, which couldn't then be closed; the card says how many can
+go); a notice (a refusal above all) is shown inside the open dialog, and Remove is turned off with the reason
 while a backup is running. While
 the list is open no other command runs; while a step runs, the protected actions are turned off with the reason and refused
 before any other routing. Remove sends the count the person saw and both confirmations; the host re-reads the preview file

@@ -85,7 +85,11 @@ def _verify_backup_evidence_acl(path: Path) -> None:
     except RuntimeError:
         pass
     for target, label in ((path, "file"), (path.parent, "folder")):
-        problem = admin_only_writable_problem(_security_sddl(target, include_owner=True))
+        # Where Windows makes the creator a file's owner, the backup's files belong to the user; the folder's OWNER RIGHTS
+        # entry still keeps them from being changed (see admin_only_writable_problem).
+        problem = admin_only_writable_problem(
+            _security_sddl(target, include_owner=True), owner_limited_by_owner_rights=True
+        )
         if problem:
             raise RuntimeError(f"The backup's evidence {label} is not protected ({problem}): {target}")
 
@@ -174,7 +178,8 @@ def approve(
         if "anomaly_review.py" not in names:
             raise RuntimeError("The protected runtime manifest does not authorize anomaly review.")
 
-    config, run_lock = load_config_under_lock(config_path)
+    # Only records in the state folder are read, so the person can confirm with the backup drive or Google Drive away.
+    config, run_lock = load_config_under_lock(config_path, require_repository=False)
     try:
         if sha256_file(config_path) != expected_config_sha256:
             raise RuntimeError("The protected configuration changed while waiting for anomaly review.")

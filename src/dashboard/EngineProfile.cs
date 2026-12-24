@@ -28,6 +28,9 @@ namespace ResticBackuper.Dashboard
         public string ButtonHelp;
         public string ConfirmQuestion;
         public string ConfirmEffects;
+        // For a backup before the latest one, or null when ConfirmEffects holds for it too: nothing holds clean-up back for an
+        // earlier backup, its list asks about it instead.
+        public string EarlierConfirmEffects;
         public string RecordingLabel;
         public string RecordingName;
         public string CancelledMessage;
@@ -647,6 +650,12 @@ namespace ResticBackuper.Dashboard
                     "\u2022 Rewindle records that you reviewed this backup\n" +
                     "\u2022 nothing in your backups is changed or deleted\n" +
                     "\u2022 Rewindle keeps holding back clean-up of old backups for now\n" +
+                    "\u2022 uploads of your backups carry on as normal",
+                EarlierConfirmEffects =
+                    "If you continue:\n" +
+                    "\u2022 Rewindle records that you reviewed this backup\n" +
+                    "\u2022 nothing in your backups is changed or deleted\n" +
+                    "\u2022 clean-up asks about your files separately before it removes old backups\n" +
                     "\u2022 uploads of your backups carry on as normal",
                 RecordingLabel = "Saving your confirmation...",
                 RecordingName = "Saving your confirmation",

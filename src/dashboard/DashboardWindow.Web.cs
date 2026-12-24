@@ -1007,7 +1007,8 @@ namespace ResticBackuper.Dashboard
                 }
                 return ExecuteRestoreFlowCommand(command, payload, out error);
             }
-            if (webRunDetails != null && command != "refresh")
+            // Closing the list of old backups always gets through: run details can't be closed while that list is open.
+            if (webRunDetails != null && command != "refresh" && command != "retentionCloseReview")
             {
                 error = "Close run details before using other dashboard controls.";
                 return false;
