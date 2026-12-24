@@ -191,6 +191,8 @@ namespace ResticBackuper.Dashboard
         public int ExitCode { get; private set; }
         public string ErrorMessage { get; private set; }
         public IList<RestoreSnapshot> Snapshots { get; private set; }
+        // How many backups a list of backups leaves out, because their records cannot be read.
+        public long UnreadableBackups { get; private set; }
         public IList<RestoreTreeEntry> Entries { get; private set; }
         public ProtectedRestoreReport Report { get; private set; }
         public bool? HistoryRecorded { get; private set; }
@@ -202,13 +204,14 @@ namespace ResticBackuper.Dashboard
             return new RestoreManagerResult { Succeeded = true, ExitCode = 0, FileSearch = page };
         }
 
-        internal static RestoreManagerResult SuccessSnapshots(IList<RestoreSnapshot> snapshots)
+        internal static RestoreManagerResult SuccessSnapshots(IList<RestoreSnapshot> snapshots, long unreadableBackups)
         {
             return new RestoreManagerResult
             {
                 Succeeded = true,
                 ExitCode = 0,
-                Snapshots = snapshots ?? new List<RestoreSnapshot>()
+                Snapshots = snapshots ?? new List<RestoreSnapshot>(),
+                UnreadableBackups = unreadableBackups
             };
         }
 
@@ -955,7 +958,9 @@ namespace ResticBackuper.Dashboard
             string historyError = ReadOptionalString(document, "history_error");
             if (action == "list_snapshots" && ok && exitCode == 0 && backendExitCode == 0)
             {
-                return RestoreManagerResult.SuccessSnapshots(ParseSnapshots(payload, planId));
+                return RestoreManagerResult.SuccessSnapshots(
+                    ParseSnapshots(payload, planId),
+                    ReadOptionalLong(payload, "unreadable_backups") ?? 0);
             }
             if (action == "list_tree" && ok && exitCode == 0 && backendExitCode == 0)
             {

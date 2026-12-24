@@ -22,12 +22,14 @@ from restic_common import (
     CancellationToken,
     DEFAULT_CONFIG,
     EngineFailure,
+    HeldSources,
     RESTIC_EXIT_LOCKED,
     RESTIC_PASSWORD_UNREADABLE,
     RepositoryAccessMismatch,
     RepositoryLocked,
     SavedPasswordFailed,
     RunLockUnavailable,
+    SourceFolderLinked,
     SourcePreflightFailed,
     SourceUpdateJournalPresent,
     UNARCHIVABLE_REPARSE_TAGS,
@@ -759,6 +761,7 @@ def collect_affected_paths(status: dict[str, Any]) -> list[str]:
             candidates.append(
                 source.get("canonical_path") or source.get("configured_path")
             )
+            candidates.append(source.get("link_path"))
 
     paths: list[str] = []
     seen: set[str] = set()
@@ -1072,6 +1075,8 @@ def _run_locked(
         "failure_code": None,
         "verification": {},
     }
+    # The protected folders stay held from the preflight until Restic has read them.
+    held_sources = HeldSources()
     try:
         atomic_write_json(status_path, status)
         with log_path.open(
@@ -1128,7 +1133,7 @@ def _run_locked(
 
             status["state"] = "preflighting_sources"
             atomic_write_json(status_path, status)
-            source_preflight = preflight_sources(config)
+            source_preflight = preflight_sources(config, held=held_sources)
             # Up to a thousand paths: kept out of status.json, which records
             # their count and a sample instead.
             found_links = source_preflight.pop("unarchivable_links", None)
@@ -1142,7 +1147,11 @@ def _run_locked(
             status["affected_paths"] = collect_affected_paths(status)
             atomic_write_json(status_path, status)
             if source_preflight["status"] != "ready":
-                raise SourcePreflightFailed(
+                linked = any(
+                    record.get("link_path")
+                    for record in source_preflight.get("sources") or []
+                )
+                raise (SourceFolderLinked if linked else SourcePreflightFailed)(
                     "source preflight failed: "
                     + "; ".join(source_preflight["failures"])
                 )
@@ -1410,6 +1419,7 @@ def _run_locked(
                 cancellation=cancellation,
                 on_cancellation=on_cancellation,
             )
+            held_sources.close()
             status["backup_exit_code"] = backup_return_code
             if backup_return_code == 3:
                 if (
@@ -1804,6 +1814,8 @@ def _run_locked(
         except (AttributeError, OSError):
             pass
         return int(status["exit_code"] or 1)
+    finally:
+        held_sources.close()
 
 
 def run(argv: list[str] | None = None) -> int:

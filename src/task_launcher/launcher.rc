@@ -1,0 +1,35 @@
+// Version resource of ResticBackuperTaskLauncher.exe. The versions are not here: build.ps1 generates obj\version.h from
+// the repository's VERSION file.
+#pragma code_page(65001)
+#include <winres.h>
+#include "version.h"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION REWINDLE_FILE_VERSION
+ PRODUCTVERSION REWINDLE_FILE_VERSION
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "000004b0"
+        BEGIN
+            VALUE "Comments", "Hidden cooperative-cancellation supervisor for the scheduled Restic backup"
+            VALUE "CompanyName", "Victor Sotero"
+            VALUE "FileDescription", "Rewindle Task Launcher"
+            VALUE "FileVersion", REWINDLE_FILE_VERSION_TEXT
+            VALUE "InternalName", "ResticBackuperTaskLauncher.exe"
+            VALUE "LegalCopyright", "Copyright (c) 2026 Victor Sotero"
+            VALUE "OriginalFilename", "ResticBackuperTaskLauncher.exe"
+            VALUE "ProductName", "Rewindle"
+            VALUE "ProductVersion", REWINDLE_VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0, 1200
+    END
+END

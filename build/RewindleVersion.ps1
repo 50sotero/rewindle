@@ -54,6 +54,28 @@ function Write-RewindleVersionSource {
     return $Path
 }
 
+# Writes a C header with the same versions, for a native program's version resource (the task launcher).
+function Write-RewindleVersionHeader {
+    param(
+        [Parameter(Mandatory = $true)]$Version,
+        [Parameter(Mandatory = $true)][string]$Path
+    )
+
+    $folder = Split-Path -Parent $Path
+    if (-not (Test-Path -LiteralPath $folder)) {
+        New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    }
+    $text = @(
+        '// Generated from the repository''s VERSION file by build\RewindleVersion.ps1. Do not edit; change VERSION instead.',
+        ('#define REWINDLE_FILE_VERSION {0}' -f $Version.FileVersion.Replace('.', ',')),
+        ('#define REWINDLE_FILE_VERSION_TEXT "{0}"' -f $Version.FileVersion),
+        ('#define REWINDLE_VERSION_TEXT "{0}"' -f $Version.Text),
+        ''
+    ) -join "`n"
+    [IO.File]::WriteAllText($Path, $text, [Text.UTF8Encoding]::new($false))
+    return $Path
+}
+
 # Writes a copy of an application manifest whose assembly identity carries the version.
 function Write-RewindleVersionedManifest {
     param(

@@ -2164,17 +2164,30 @@ function Get-ResticIdentity {
     if ($null -eq $resticConfig -or $resticConfig.id -isnot [string] -or [string]::IsNullOrWhiteSpace([string]$resticConfig.id)) {
         throw 'Restic did not return a valid repository ID.'
     }
-    $snapshotText = Invoke-ResticCapture -Validated $Validated -Repository $Repository -CommandArguments @('snapshots', '--json')
-    $snapshots = $snapshotText | ConvertFrom-Json
     $idList = [Collections.Generic.List[string]]::new()
-    foreach ($snapshot in $snapshots) {
-        $idProperty = $snapshot.PSObject.Properties['id']
-        $id = if ($null -eq $idProperty) { '' } else { [string]$idProperty.Value }
-        if ([string]::IsNullOrWhiteSpace($id)) { throw 'Restic returned an invalid snapshot ID.' }
-        $idList.Add($id)
+    $recordsReadable = $true
+    try {
+        $snapshotText = Invoke-ResticCapture -Validated $Validated -Repository $Repository -CommandArguments @('snapshots', '--json')
+        $snapshots = $snapshotText | ConvertFrom-Json
+        foreach ($snapshot in $snapshots) {
+            $idProperty = $snapshot.PSObject.Properties['id']
+            $id = if ($null -eq $idProperty) { '' } else { [string]$idProperty.Value }
+            if ([string]::IsNullOrWhiteSpace($id)) { throw 'Restic returned an invalid snapshot ID.' }
+            $idList.Add($id)
+        }
+    }
+    catch {
+        # Restic 0.20.0 fails the whole listing over one record it cannot load. The names of the records still say which
+        # backups there are, so an unfinished move can still be repaired.
+        if ($_.Exception.Message -notlike '*failed to load snapshot*') { throw }
+        $recordsReadable = $false
+        $listText = Invoke-ResticCapture -Validated $Validated -Repository $Repository -CommandArguments @('list', 'snapshots')
+        foreach ($line in ($listText -split '\r?\n')) {
+            if ($line -cmatch '^[0-9a-f]{64}$') { $idList.Add($line) }
+        }
     }
     $ids = @($idList | Sort-Object -Unique)
-    return [pscustomobject]@{ RepositoryId = [string]$resticConfig.id; SnapshotIds = $ids }
+    return [pscustomobject]@{ RepositoryId = [string]$resticConfig.id; SnapshotIds = $ids; RecordsReadable = $recordsReadable }
 }
 
 function Assert-ResticIdentityEqual {
@@ -3067,6 +3080,10 @@ try {
     }
     Write-Journal -State copying
     $sourceIdentity = Get-ResticIdentity -Validated $validated -Repository $validated.Repository
+    # A copy would fail its check, after everything had been copied.
+    if (-not $sourceIdentity.RecordsReadable) {
+        throw 'Nothing was moved. The record of at least one backup in this folder cannot be read, so it may be damaged, and a copy could not be checked. You can still restore your other backups under Restore.'
+    }
     if ($null -ne $repositoryRecord -and
         -not [string]::Equals($repositoryRecord.RepositoryId, $sourceIdentity.RepositoryId, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'The record of the current backup location belongs to a different backup, so nothing was moved. Run Rewindle Setup and choose reinstall or repair, then try again.'

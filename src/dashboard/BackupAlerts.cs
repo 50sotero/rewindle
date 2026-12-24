@@ -80,7 +80,7 @@ namespace ResticBackuper.Dashboard
         internal static readonly TimeSpan AttemptTolerance = TimeSpan.FromMinutes(2);
         internal static readonly TimeSpan EpisodeMemory = TimeSpan.FromDays(30);
 
-        // The task launcher's own exit codes (src/task_launcher/Program.cs). 64, 65 and 66 mean the program itself is not as
+        // The task launcher's own exit codes (src/task_launcher/launcher.cpp). 64, 65 and 66 mean the program itself is not as
         // installed (arguments, location, missing files); the others mean it could not start or watch the backup. 75 is the busy
         // code, which backup.py also returns (another protected job holds the run, or a folder change has not finished).
         internal static readonly int[] LauncherProgramCodes = { 64, 65, 66 };

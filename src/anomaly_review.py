@@ -23,9 +23,9 @@ from restic_common import atomic_write_json, load_config_under_lock
 from secret_store import (
     _current_user_sid,
     _security_sddl,
-    restrict_acl,
+    restrict_record_acl,
+    verify_record_acl,
     verify_restricted_acl,
-    verify_state_record_acl,
 )
 # The admin-only check lives in secret_store, so retention.py can use it without importing this module (and what it
 # imports). The names stay importable from here for the code and tests that use them.
@@ -86,7 +86,7 @@ def _read_protected_object(path: Path, *, backup_evidence: bool = False) -> dict
     if backup_evidence:
         _verify_backup_evidence_acl(path)
     else:
-        verify_state_record_acl(path, verify_restricted_acl)
+        verify_record_acl(path)
     value = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(value, dict):
         raise RuntimeError(f"Protected review evidence is not one JSON object: {path.name}")
@@ -95,8 +95,7 @@ def _read_protected_object(path: Path, *, backup_evidence: bool = False) -> dict
 
 def _write_protected(path: Path, value: Any) -> None:
     atomic_write_json(path, value)
-    restrict_acl(path)
-    verify_restricted_acl(path)
+    restrict_record_acl(path)
 
 
 def _anomaly_sha256(anomaly: dict[str, Any]) -> str:
@@ -232,6 +231,8 @@ def approve(
                 "anomaly_sha256",
             )
             if all(existing.get(name) == acknowledgement.get(name) for name in identity_fields):
+                # An older version left the record for the user to change, which the dashboard no longer believes.
+                restrict_record_acl(acknowledgement_path)
                 result = dict(existing)
                 result["state"] = "already_approved"
                 return result

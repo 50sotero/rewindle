@@ -148,6 +148,8 @@ namespace ResticBackuper.Dashboard
         // so with it the card shows only what the dashboard reads itself (free space, the drive's size and the engine's reserve) and
         // says that the forecast isn't available with that backup program.
         public bool ForecastsBackupSpace { get; private set; }
+        // The Rewindle engine writes its records of reviewed changes so that only Administrators can change them.
+        public bool ProtectsAcknowledgements { get; private set; }
 
         internal static EngineProfile Rewindle
         {
@@ -591,6 +593,7 @@ namespace ResticBackuper.Dashboard
             });
             profile.CloudProofRequiresAssetBinding = true;
             profile.ForecastsBackupSpace = true;
+            profile.ProtectsAcknowledgements = true;
             profile.AnomalyReview = new AnomalyReviewWording
             {
                 ButtonHelp = "Far more changed in this backup than usual. If that's expected, confirm it here. This doesn't delete or change any backup.",
@@ -639,6 +642,7 @@ namespace ResticBackuper.Dashboard
             profile.AnomalyReviewScopes = Array.AsReadOnly(new[] { "offsite_promotion" });
             profile.CloudProofRequiresAssetBinding = false;
             profile.ForecastsBackupSpace = false;
+            profile.ProtectsAcknowledgements = false;
             profile.AnomalyReview = new AnomalyReviewWording
             {
                 ButtonHelp = "Far more changed in this backup than usual, so sending it to your off-site copy is on hold. If that's expected, approve it here. Nothing is deleted.",

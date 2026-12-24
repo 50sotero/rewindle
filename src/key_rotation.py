@@ -41,9 +41,9 @@ from secret_store import (
     _current_user_sid,
     load_secret,
     replace_secret,
-    restrict_acl,
+    restrict_record_acl,
+    verify_record_acl,
     verify_restricted_acl,
-    verify_state_record_acl,
     write_recovery_key,
 )
 
@@ -73,8 +73,7 @@ def is_administrator() -> bool:
 
 def _write_protected_json(path: Path, value: Any) -> None:
     atomic_write_json(path, value)
-    restrict_acl(path)
-    verify_restricted_acl(path)
+    restrict_record_acl(path)
 
 
 def _normal_file(path: Path) -> bool:
@@ -86,7 +85,7 @@ def _normal_file(path: Path) -> bool:
 def _read_json(path: Path) -> Any:
     if not _normal_file(path) or path.stat().st_size > MAX_JSON_BYTES:
         raise RuntimeError(f"Protected rotation record is missing or unsafe: {path.name}")
-    verify_state_record_acl(path, verify_restricted_acl)
+    verify_record_acl(path)
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
@@ -162,13 +161,13 @@ def _temporary_password_file(state: Path, rotation_id: str, password: str) -> Pa
     path = state / f".rotation-{rotation_id}.new-key.tmp"
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        restrict_acl(path)
+        restrict_record_acl(path)
         with os.fdopen(descriptor, "wb") as handle:
             descriptor = -1
             handle.write(password.encode("ascii") + b"\n")
             handle.flush()
             os.fsync(handle.fileno())
-        verify_restricted_acl(path)
+        verify_record_acl(path)
         return path
     except BaseException:
         if descriptor >= 0:

@@ -199,6 +199,84 @@ def restrict_acl(path: Path, *, directory: bool = False) -> None:
     verify_restricted_acl(path, user_sid)
 
 
+def is_administrator() -> bool:
+    return os.name == "nt" and bool(ctypes.windll.shell32.IsUserAnAdmin())
+
+
+def _set_owner_and_dacl(path: Path, sddl: str) -> None:
+    """Give a file exactly the owner and the protected access list that sddl names."""
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    convert = advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+    convert.restype = wintypes.BOOL
+    get_owner = advapi32.GetSecurityDescriptorOwner
+    get_owner.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
+    get_owner.restype = wintypes.BOOL
+    get_dacl = advapi32.GetSecurityDescriptorDacl
+    get_dacl.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.BOOL),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.BOOL),
+    ]
+    get_dacl.restype = wintypes.BOOL
+    set_named = advapi32.SetNamedSecurityInfoW
+    set_named.argtypes = [
+        wintypes.LPWSTR,
+        ctypes.c_int,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    set_named.restype = wintypes.DWORD
+    descriptor = ctypes.c_void_p()
+    if not convert(sddl, 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        owner = ctypes.c_void_p()
+        dacl = ctypes.c_void_p()
+        present = wintypes.BOOL()
+        defaulted = wintypes.BOOL()
+        if not get_owner(descriptor, ctypes.byref(owner), ctypes.byref(defaulted)) or not get_dacl(
+            descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        # SE_FILE_OBJECT; owner, access list, and no inheritance from the folder.
+        error = set_named(str(path), 1, 0x1 | 0x4 | 0x80000000, owner, None, dacl, None)
+        if error:
+            raise ctypes.WinError(error)
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def restrict_record_acl(path: Path) -> None:
+    """Let only Administrators and SYSTEM change a record in the protected state folder; the person may read it.
+
+    The elevated helpers write these records, and the dashboard believes some of them, so a program running as the person
+    must not be able to rewrite one. An unelevated run (tests and their fixtures) cannot make Administrators the owner and
+    could not write the file again, so it keeps the user-restricted form, as run.lock does.
+    """
+    if not is_administrator():
+        restrict_acl(path)
+        return
+    user_sid = _current_user_sid()
+    _set_owner_and_dacl(
+        path, f"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;{user_sid})(A;;0x1200a9;;;OW)"
+    )
+    _verify_admin_only_file(path)
+
+
+def _verify_admin_only_file(path: Path) -> None:
+    problem = admin_only_writable_problem(_security_sddl(path, include_owner=True), owner_limited_by_owner_rights=True)
+    if problem:
+        raise RuntimeError(f"The record is not protected ({problem}): {path}")
+
+
 def _security_sddl(path: Path, *, include_owner: bool = False) -> str:
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -425,8 +503,30 @@ def admin_only_writable_problem(sddl: str, *, owner_limited_by_owner_rights: boo
     return None
 
 
-def _has_administrator_token() -> bool:
-    return os.name == "nt" and bool(ctypes.windll.shell32.IsUserAnAdmin())
+def verify_admin_only_record(path: Path) -> None:
+    """Refuse a record, or the folder that holds it, that anyone but Administrators or SYSTEM can change.
+
+    Entries inherited from the protected state folder count: an update or reinstall resets every record to those.
+    """
+    for target, label in ((path, "file"), (path.parent, "folder")):
+        problem = admin_only_writable_problem(
+            _security_sddl(target, include_owner=True), owner_limited_by_owner_rights=True
+        )
+        if problem:
+            raise RuntimeError(f"The record's {label} is not protected ({problem}): {target}")
+
+
+def verify_record_acl(path: Path, verify: Callable[[Path], None] = verify_restricted_acl) -> None:
+    """Accept a record in the protected state folder as it was written, or as installing Rewindle again left it.
+
+    verify checks the permissions of its own that a record is written with (the user-restricted form older versions wrote
+    passes the default too). Setup resets everything in the state folder it keeps to the folder's inherited permissions,
+    under which only Administrators and SYSTEM can change a record, so a record and folder like that pass as well.
+    """
+    try:
+        verify(path)
+    except RuntimeError:
+        verify_admin_only_record(path)
 
 
 def _icacls(path: Path, *arguments: str) -> None:
@@ -451,7 +551,7 @@ def secure_directory(path: Path) -> None:
     administrator rights (tests and other disposable runs) the folder is the current user's own.
     """
     path.mkdir(parents=True, exist_ok=True)
-    if not _has_administrator_token():
+    if not is_administrator():
         restrict_acl(path, directory=True)
         return
     _icacls(
@@ -467,22 +567,6 @@ def secure_directory(path: Path) -> None:
     problem = admin_only_writable_problem(_security_sddl(path, include_owner=True))
     if problem:
         raise RuntimeError(f"could not protect {path}: {problem}")
-
-
-def verify_state_record_acl(path: Path, verify: Callable[[Path], None] = verify_restricted_acl) -> None:
-    """Accept a record in the protected state folder as the engine wrote it, or as installing Rewindle again left it.
-
-    The engine gives these records permissions of their own, which is what verify checks. Setup resets everything in the
-    state folder it keeps to the folder's inherited permissions, under which only Administrators and SYSTEM can change a
-    record. That is stricter still, so it passes too.
-    """
-    try:
-        verify(path)
-        return
-    except RuntimeError as error:
-        for target in (path, path.parent):
-            if admin_only_writable_problem(_security_sddl(target, include_owner=True)):
-                raise error
 
 
 def create_secret(path: Path) -> str:
@@ -537,7 +621,7 @@ def replace_secret(path: Path, password: str) -> None:
     descriptor: int | None = None
     try:
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        restrict_acl(temporary)
+        restrict_record_acl(temporary)
         with os.fdopen(descriptor, "wb") as handle:
             descriptor = None
             handle.write(data)
@@ -547,7 +631,7 @@ def replace_secret(path: Path, password: str) -> None:
             raise RuntimeError("staged DPAPI secret did not round-trip")
         os.replace(temporary, path)
         published = True
-        verify_restricted_acl(path)
+        verify_record_acl(path)
         if load_secret(path) != password:
             raise RuntimeError("published DPAPI secret did not round-trip")
     except BaseException as error:
@@ -564,7 +648,7 @@ def replace_secret(path: Path, password: str) -> None:
                         rollback, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
                     )
                     try:
-                        restrict_acl(rollback)
+                        restrict_record_acl(rollback)
                         with os.fdopen(rollback_descriptor, "wb") as handle:
                             rollback_descriptor = -1
                             handle.write(original)

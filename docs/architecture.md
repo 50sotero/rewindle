@@ -159,7 +159,11 @@ The scheduled task launches a small native supervisor from the protected
 installation directory. The supervisor starts the embedded Python interpreter
 in isolated mode and assigns it to a Windows job object. Closing the supervisor
 also terminates descendants, reducing the chance that an abandoned Restic
-process continues writing to the repository.
+process continues writing to the repository. The supervisor
+(`src/task_launcher/launcher.cpp`) is a native program linked to the static C
+runtime that loads Windows' own DLLs only, so nothing in its environment can
+make it load code before its own first line runs, as profiler variables can for
+a .NET program.
 
 Protected children never inherit an environment. The task and the elevated
 helpers get theirs from the user's profile (including `HKCU\Environment`),
@@ -530,7 +534,7 @@ The public Windows alpha is distributed as both a transparent ZIP and a
 Rewindle setup executable. The setup executable embeds the same ZIP and
 launches the existing reviewed PowerShell installer; it does not introduce a
 second installer implementation. Both paths embed pinned Windows x64 releases
-of Python 3.14.6 and Restic 0.19.1, so installation does not execute an
+of Python 3.14.6 and Restic 0.20.0, so installation does not execute an
 unpinned Restic or Python download. If WebView2 is missing, the setup flow
 downloads Microsoft's signed WebView2 bootstrapper into a new folder that only
 Administrators and SYSTEM can change, holds the file open from its signature
@@ -553,8 +557,9 @@ file, and the release build refuses to package one that disagrees. The installer
 staged payload file against its own path, size, and SHA-256 manifest before
 copying it into the protected runtime.
 
-ZIP entry metadata is normalized, but the legacy .NET Framework C# compiler can
-emit nondeterministic executable bytes. Rebuilding the same source is therefore
+ZIP entry metadata is normalized, but the legacy .NET Framework C# compiler (and
+the Visual C++ compiler, as the task launcher is built) can emit nondeterministic
+executable bytes. Rebuilding the same source is therefore
 not guaranteed to reproduce the release ZIP byte for byte. The published
 SHA-256 identifies the exact frozen release artifact; it is an integrity value,
 not a reproducible-build claim.
@@ -646,6 +651,24 @@ offline source, a mismatched volume, nested/overlapping source topology, and by
 default a cloud placeholder that is not locally materialized. These checks
 prevent a reused drive letter or stale approval from silently changing scope.
 
+Links are refused when a folder is added, and again by every backup. The
+preflight looks at each source and at every folder above it: a junction, volume
+mount point or symbolic link (a reparse point with the name-surrogate tag bit,
+which cloud-file placeholders do not carry) fails the run with `failure_code`
+`source_folder_is_link`, naming the source and the link. Restic would otherwise
+follow a link above a source and save whatever it points to, or save a link at
+the source itself as an empty entry, and the run would still succeed. Each
+source is then held open with list access and without delete sharing until
+Restic's backup has exited (`HeldSources` in `restic_common.py`), and the
+folder that opened is compared with the configured path. Windows refuses to
+rename or delete a held folder or any folder above it, and a folder that holds
+something cannot be turned into a junction, so the path cannot be swapped
+between the check and the read; everything inside a source stays free to
+change. A program that holds a source open with delete access makes the run
+wait a few seconds and then fail. To put a replaced folder right, the source
+manager lets the real folder be added, or the linked entry removed, while the
+linked entry is still configured.
+
 A folder change, a change to what is left out of one, and a move of the backup
 location start the next generation. A reinstall over the state an uninstall keeps continues the plan, and keeps its
 generation when the latest verified backup is of the highest generation on
@@ -663,10 +686,11 @@ Restic. Otherwise the reinstall starts the next generation.
 A reinstall also resets the permissions of everything in the kept state folder
 to the folder's own. Setup then removes the managers' short-lived result
 folders, which the managers make again, and protects `restore-history.json`
-again, because the managers and the readiness check refuse either without
-permissions of its own. The key-change and review records keep the folder's
-permissions: the engine accepts a record there that only Administrators and
-SYSTEM can change.
+again, because the managers refuse either without permissions of its own. The
+key-change and review records keep the folder's permissions: the engine accepts
+a record that only Administrators and SYSTEM can change, in a folder that only
+they can change, and recovery readiness reads the drill record on the same
+terms.
 
 Cloud-placeholder classification uses per-call Win32 extended-length paths, so
 included names beyond `MAX_PATH` remain classifiable without changing the
@@ -761,6 +785,14 @@ last, once everything inside it has them) and is moved into it by handle,
 never replacing a name that appeared there in the meantime. Windows, both
 Program Files folders and ProgramData are never taken from environment
 variables, which the requesting user can set for the elevated process.
+
+What Restic restores can lead outside that folder too. It writes files first and
+links afterwards, and takes two names that differ only in capital letters for two
+items, while Windows takes them for one; a folder Windows treats as case
+sensitive can hold both. So before anything is written, `restore.py` lists what
+is about to be restored and refuses it when a link and another item share a path
+apart from capital letters, or a name holds a colon. Restic refuses a folder
+listing with two identical names itself (from 0.20.0).
 
 Recovery Readiness authenticates the active DPAPI credential and separately
 parses and authenticates the configured recovery key (a backup without a

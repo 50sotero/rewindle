@@ -132,8 +132,9 @@ jobs:
           cache-dependency-path: src/dashboard/web/package-lock.json
 
       # Installs the locked web dependencies, type-checks and bundles the dashboard interface, downloads
-      # and verifies the pinned WebView2 SDK, compiles the dashboard host and the task launcher with the
-      # .NET Framework compiler, and assembles the checksum-pinned payload and setup executable.
+      # and verifies the pinned WebView2 SDK, compiles the dashboard host with the .NET Framework compiler
+      # and the task launcher with the Visual C++ compiler, and assembles the checksum-pinned payload and
+      # setup executable.
       - name: Build checksum-pinned Windows release
         id: build
         shell: pwsh

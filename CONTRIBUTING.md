@@ -19,6 +19,8 @@ installer and the release build. There is no macOS host or website here.
 - Windows PowerShell 5.1 (built in) and PowerShell 7 (`pwsh`).
 - .NET Framework 4.8 with its C# compiler
   (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`).
+- The Visual C++ x64 compiler and a Windows SDK (Visual Studio or Visual Studio
+  Build Tools with "Desktop development with C++"), for the task launcher.
 - Node.js 22.12 or newer (20.19 and later 20.x also work) with npm on `PATH`.
   `.node-version` names the release CI uses.
 - Python 3.14, available as `py -3.14`, for the tests.

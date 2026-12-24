@@ -32,7 +32,6 @@ class SingleVersionSourceTests(unittest.TestCase):
     def test_binaries_take_their_version_from_the_build(self) -> None:
         for path in (
             DASHBOARD / "AssemblyInfo.cs",
-            PROJECT / "src" / "task_launcher" / "AssemblyInfo.cs",
             PROJECT / "installer" / "setup" / "AssemblyInfo.cs",
         ):
             with self.subTest(path=path.name):
@@ -41,6 +40,11 @@ class SingleVersionSourceTests(unittest.TestCase):
                 self.assertIn('AssemblyCompany("Victor Sotero")', text)
                 self.assertIn('AssemblyCopyright("Copyright (c) 2026 Victor Sotero")', text)
                 self.assertNotIn("-personal", text.lower())
+        launcher = read(PROJECT / "src" / "task_launcher" / "launcher.rc")
+        self.assertNotRegex(launcher, r'(?m)^\s*(FILEVERSION|PRODUCTVERSION|VALUE "(File|Product)Version",)\s*"?\d')
+        self.assertIn('VALUE "CompanyName", "Victor Sotero"', launcher)
+        self.assertIn('VALUE "LegalCopyright", "Copyright (c) 2026 Victor Sotero"', launcher)
+        self.assertNotIn("-personal", launcher.lower())
         self.assertIn('assemblyIdentity version="0.0.0.0"', read(DASHBOARD / "app.manifest"))
         helper = read(PROJECT / "build" / "RewindleVersion.ps1")
         self.assertIn("AssemblyInformationalVersion", helper)

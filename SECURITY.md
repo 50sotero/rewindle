@@ -2,8 +2,13 @@
 
 ## Supported versions
 
-This project is currently an alpha. Security fixes are applied to the newest
-published release only.
+This project is currently an alpha. Only the newest published release is
+supported, and security fixes reach it with the next release.
+
+The newest one, 0.2.0-alpha.2 (8 October 2026), does not yet have the security
+fixes listed under [Unreleased in CHANGELOG.md](CHANGELOG.md#unreleased), and
+this page describes the current source code, not that release. To have the
+fixes before the next release, [build from source](README.md#build-from-source).
 
 ## Reporting a vulnerability
 
@@ -28,11 +33,29 @@ or backup repository.
   (see [Backups without a password](#backups-without-a-password)).
 - The scheduled task runs a manifest-hashed runtime from Program Files through
   a kill-on-close native supervisor.
+- The two tasks that run with the highest rights without a prompt, the backup
+  and the Google Drive check, start a native program, not a .NET one: .NET loads
+  whatever profiler DLL the user's environment variables name, and any program
+  running as you can set those. The programs it starts get an environment of
+  Windows' own values.
+- The protected actions you approve at a Windows prompt (and Setup) are Windows
+  PowerShell and .NET programs, and Windows builds their environment from your
+  profile. A program that is already running as you can set profiler variables
+  there (`COR_ENABLE_PROFILING`, `COR_PROFILER`, `COR_PROFILER_PATH`), so that
+  its code runs with administrator rights at your next approval. Rewindle
+  cannot prevent this; it takes a program already running as you, and your
+  approval.
 - VSS requires a Highest-level scheduled task. The installer therefore
   restricts the runtime and state trees against normal-user writes.
 - The limited dashboard never writes protected configuration directly. Source
   changes require same-user UAC elevation, the shared backup lock, and strict
   path/overlap validation.
+- Every backup checks each protected folder again before Restic reads it. A
+  folder that is, or lies below, a junction or symbolic link stops the run, and
+  each folder is held open without delete sharing until Restic has finished,
+  so neither it nor a folder above it can be swapped for a link meanwhile.
+  This does not cover a folder deeper inside a protected folder that changes
+  while Restic walks it.
 - The shared backup lock (`run.lock` in the state folder) can be opened only
   by Administrators and SYSTEM, so a program running with standard rights
   cannot hold it to stop backups and protected changes. The dashboard never
@@ -55,6 +78,10 @@ or backup repository.
   which `gh attestation verify <file> --repo 50sotero/rewindle` checks (the
   README's "Download and verify" also limits it to release tag builds). The
   releases are not code-signed.
+- A restore is refused, before anything is written, when what was chosen holds a
+  link and another item whose paths differ only in capital letters, or a name
+  with a colon: Restic would write through the link, or into another file's
+  stream, with administrator rights and outside the chosen folder.
 - In a backup with a password, the plaintext recovery key is intentionally
   separate. Anyone with that key and the repository can decrypt the backup. A
   backup without a password has no recovery key.
@@ -82,6 +109,11 @@ or backup repository.
   maintenance hold continues to gate future deletion/retention policy. It is not
   represented as an upload pause: a live DriveFS repository may already be
   synchronizing before the operator reviews it.
+- The elevated helpers write their records in the state folder (the reviewed
+  changes, key rotation, and a repaired or rotated password envelope) so that
+  only Administrators and SYSTEM can change them; you can read them. The
+  dashboard counts a review of unusual changes only from such a record in such
+  a folder, so a program running as you cannot silence that warning.
 - Recovery Readiness never gives the dashboard a repository credential. A
   representative restore drill crosses one same-user UAC boundary through a
   nonce-, SID-, plan-, generation-, and config-hash-bound request. The elevated
@@ -189,6 +221,11 @@ switch makes the backup's earlier copies private again. In every case the safe
 way is new backups: set Rewindle up with a new, empty backup location and the
 choice you want, and keep the old backups until you no longer need them. Read
 this whole section before you switch anything.
+
+The published 0.2.0-alpha.2 cannot set Rewindle up for backups without a
+password: its installer has no `-RepositoryAccess` parameter, so step 5 below
+fails after the backup's key has already been changed. Do not start unless the
+Rewindle you will set up again with is newer, or built from the current source.
 
 **From a password to no password.** Choose a time when no backup is running.
 As soon as the key Rewindle uses is gone, Rewindle's own backups to that
