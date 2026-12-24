@@ -185,6 +185,8 @@ namespace ResticBackuper.Dashboard
             bool cleanUpsKnown = TryGetRetentionSpaceChanges(out cleanUps);
             facts.HistoryReadable = readable && cleanUpsKnown;
             facts.CleanUps = cleanUps;
+            facts.CleanUpOffered = RetentionCapabilityResolved() &&
+                EngineProfile.Current.OffersCleanUp(configuration.RepositoryStorageMode);
             facts.ForecastAvailable = EngineProfile.Current.ForecastsBackupSpace;
             facts.Samples = readable && snapshot.History != null
                 ? snapshot.History
@@ -251,6 +253,7 @@ namespace ResticBackuper.Dashboard
                 ? known.WarnWeeks
                 : BackupSpaceEvaluator.DefaultWarnWeeks;
             space["runStoppedForSpace"] = known.RunStoppedForSpace;
+            space["cleanUpOffered"] = known.CleanUpOffered;
             return space;
         }
 

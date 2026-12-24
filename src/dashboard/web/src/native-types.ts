@@ -237,6 +237,8 @@ export interface BackupSpaceState {
   backupsEstimated: boolean;
   /** The free space the backup service keeps; below it, a backup is refused. */
   reserveBytes: number; reserveDisplay: string;
+  /** Clean-up of old backups can make room here, so the advice to free space points to Old backups too. Missing from an older host. */
+  cleanUpOffered?: boolean;
   forecast: {
     /** 'unavailable': the backup service in use (the earlier personal edition) records no size, so there is no forecast with it. */
     state: 'unknown' | 'learning' | 'flat' | 'growing' | 'unavailable';
@@ -400,7 +402,7 @@ export interface RetentionPreviewState {
   removeCount: number; keepCount: number;
   /** ISO 8601 times of the oldest and newest backup that would go. */
   oldestRemoveAt: string; newestRemoveAt: string;
-  /** Earlier backups to look over before anything is removed, newest first (see RetentionEarlierChange). */
+  /** Earlier backups to look over before anything is removed, unusual changes first, then newest first (see RetentionEarlierChange). */
   earlierChanges: RetentionEarlierChange[];
   earlierChangesUnknown: boolean;
   futureDatedAt: string;
@@ -446,6 +448,8 @@ export interface RetentionReviewState {
   removeCount: number; keepCount: number; newestKeptAt: string;
   earlierChanges: RetentionEarlierChange[]; earlierChangesUnknown: boolean; needsFilesConfirmed: boolean;
   pruneOnly: boolean; changed: boolean; running: boolean;
+  /** Why Remove would be refused right now (a backup is running), or ''. Missing from an older host. */
+  busy?: string;
   /** Changes whenever a different list is shown, so ticked boxes are cleared. */
   captureKey: string;
   months: { month: string; count: number }[];
