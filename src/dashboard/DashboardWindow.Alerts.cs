@@ -143,6 +143,8 @@ namespace ResticBackuper.Dashboard
             facts.BackupDriveMissing = !repositoryVolumeReady;
             facts.BackupDrive = AlertWording.DriveOf(
                 currentSourceConfiguration == null ? string.Empty : currentSourceConfiguration.RepositoryPath);
+            facts.BackupInGoogleDrive = currentSourceConfiguration != null &&
+                IsGoogleDriveStorage(currentSourceConfiguration.RepositoryStorageMode);
             facts.RepairNeeded = unfinishedMove && recovery.IsRecoverable;
             facts.RepairBlocked = unfinishedMove && !recovery.IsRecoverable;
             facts.FailedRunHasDetails = failedRunHasDetails;

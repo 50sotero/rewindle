@@ -260,6 +260,9 @@ namespace ResticBackuper.Dashboard
         public bool? AwakeAtSlot { get; set; }
         public bool BackupDriveMissing { get; set; }
         public string BackupDrive { get; set; }
+        // The backups are kept in Google Drive for desktop. Its drive is not unplugged: it is missing while the program is not
+        // running or not signed in.
+        public bool BackupInGoogleDrive { get; set; }
         public bool RepairNeeded { get; set; }
         // The record of an unfinished move exists but can't be repaired (the repair banner then asks for a problem report).
         public bool RepairBlocked { get; set; }
@@ -298,6 +301,8 @@ namespace ResticBackuper.Dashboard
         public int? ResultCode { get; private set; }
         public string Code { get; private set; }
         public string BackupDrive { get; private set; }
+        // Only with DriveMissing: the missing drive is Google Drive for desktop's.
+        public bool BackupInGoogleDrive { get; internal set; }
         public bool RepairBlocked { get; private set; }
         public bool FailedRunHasDetails { get; private set; }
 
@@ -313,8 +318,10 @@ namespace ResticBackuper.Dashboard
             switch (Kind)
             {
                 case MissedRunKind.DriveMissing:
-                    return "The backup drive" + drive + " isn’t connected, so the " +
-                        (at.Length > 0 ? "backup due" + at : "scheduled backup") + " couldn’t run.";
+                    return (BackupInGoogleDrive
+                            ? "Google Drive for desktop isn’t running"
+                            : "The backup drive" + drive + " isn’t connected") +
+                        ", so the " + (at.Length > 0 ? "backup due" + at : "scheduled backup") + " couldn’t run.";
                 case MissedRunKind.RepairPending:
                     return "Backups can’t run until the unfinished move of your backup location is repaired.";
                 case MissedRunKind.RanAndFailed:
@@ -354,7 +361,9 @@ namespace ResticBackuper.Dashboard
             switch (Kind)
             {
                 case MissedRunKind.DriveMissing:
-                    return "Plug it back in, then choose Back up now.";
+                    return BackupInGoogleDrive
+                        ? "Start Google Drive for desktop and sign in, then choose Back up now."
+                        : "Plug it back in, then choose Back up now.";
                 case MissedRunKind.RepairPending:
                     return RepairBlocked
                         ? "Choose Save problem report in Settings."
@@ -389,7 +398,9 @@ namespace ResticBackuper.Dashboard
                     // page's fallback comes with it.
                     return "Open Rewindle and choose Back up now. If it happens again, save a problem report in Settings.";
                 case MissedRunKind.DriveMissing:
-                    return "Plug it back in, then open Rewindle and choose Back up now.";
+                    return BackupInGoogleDrive
+                        ? "Start Google Drive for desktop and sign in, then open Rewindle and choose Back up now."
+                        : "Plug it back in, then open Rewindle and choose Back up now.";
                 case MissedRunKind.RepairPending:
                     return RepairBlocked
                         ? "Open Rewindle and choose Save problem report in Settings."
@@ -571,7 +582,7 @@ namespace ResticBackuper.Dashboard
             string drive,
             MissedRunFacts facts)
         {
-            return new MissedRunExplanation(
+            MissedRunExplanation explanation = new MissedRunExplanation(
                 kind,
                 tone,
                 atUtc,
@@ -579,6 +590,8 @@ namespace ResticBackuper.Dashboard
                 kind == MissedRunKind.DriveMissing ? drive : string.Empty,
                 facts.RepairBlocked && !facts.RepairNeeded,
                 facts.FailedRunHasDetails);
+            explanation.BackupInGoogleDrive = kind == MissedRunKind.DriveMissing && facts.BackupInGoogleDrive;
+            return explanation;
         }
 
         private static RunMetricView NewestBackupSince(IList<RunMetricView> history, DateTime fromUtc)
