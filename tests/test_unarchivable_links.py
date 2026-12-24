@@ -316,7 +316,7 @@ class BackupRun:
         ]
 
     def expected_command(self, *extra_exclusions: str) -> list[str]:
-        """Today's backup command, with any generated exclusion file after the installed list."""
+        """Today's command for a first backup, with any generated exclusion file after the installed list."""
         return [
             "restic",
             "backup",
@@ -326,7 +326,6 @@ class BackupRun:
             *[item for path in extra_exclusions for item in ("--iexclude-file", path)],
             "--exclude-caches",
             "--skip-if-unchanged",
-            "--no-scan",
             "--read-concurrency",
             "2",
             "--group-by",

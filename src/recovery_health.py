@@ -31,8 +31,11 @@ from refresh_recovery_tools import (
 from restic_common import (
     DRIVE_FIXED,
     NO_PASSWORD_FLAG,
+    anomaly_review_confirmed,
     canonical_windows_path,
     probe_repository_access,
+    read_pending_anomaly_review,
+    read_recorded_repository_id,
     repository_access,
     restic_child_environment,
     validate_repository_volume,
@@ -633,15 +636,28 @@ def inspect(
                 str(error),
             )
 
-    if isinstance(status, dict) and status.get("maintenance_hold") is True:
-        anomaly = status.get("change_anomaly")
+    latest = status if isinstance(status, dict) else {}
+    pending = read_pending_anomaly_review(
+        state_directory,
+        config.get("plan_id"),
+        report["repository_id"] or read_recorded_repository_id(config) or latest.get("repository_id"),
+    )
+    held = None
+    if pending is not None and not anomaly_review_confirmed(state_directory, *pending):
+        held = pending[0]
+    elif latest.get("maintenance_hold") is True and not anomaly_review_confirmed(state_directory, latest, ""):
+        held = latest
+    if held is not None:
+        anomaly = held.get("change_anomaly")
         reasons = anomaly.get("reasons") if isinstance(anomaly, dict) else None
         detail = ", ".join(str(item) for item in reasons[:10]) if isinstance(reasons, list) else ""
         add_check(
             checks,
             "change_anomaly",
             "warn",
-            "Your latest backup changed far more than usual and is waiting for you to confirm these changes.",
+            "Your latest backup changed far more than usual and is waiting for you to confirm these changes."
+            if held.get("run_id") == latest.get("run_id")
+            else "An earlier backup changed far more than usual and is still waiting for you to confirm these changes.",
             detail,
         )
     else:
