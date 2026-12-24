@@ -118,7 +118,8 @@ permissions` (a drive without permissions that can hold links), `restore target 
 contains an invalid folder name`, `Windows and program folders could not be identified` and `the current Windows account
 could not be identified` (only when `restore.py` runs unelevated). The dashboard words all of them plainly and refuses
 the same system folders at the destination step for both profiles; the legacy engine's own `restore.py` does neither.
-The dashboard names a leftover restore folder as such instead of only saying the target holds files. A source or a
+The dashboard names a leftover restore folder that is still hidden as such instead of only saying the target holds files
+(one that `restore.py` made visible, because items could not move out of it, counts as files like any other). A source or a
 folder of the backup that Windows cannot read (a locked or failing drive) is compared with the target as it is written,
 so it does not stop a restore elsewhere.
 

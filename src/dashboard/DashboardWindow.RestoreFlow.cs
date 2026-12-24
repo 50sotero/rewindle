@@ -2179,12 +2179,16 @@ namespace ResticBackuper.Dashboard
             "open or delete what was left.";
 
         // restore.py has Restic write into a hidden folder of its own inside the chosen folder, which Explorer does not
-        // show. One that is still there makes a folder that looks empty hold something.
+        // show. One that is still hidden makes a folder that looks empty hold something. restore.py makes the folder
+        // visible, and opens it to the person, when restored files in it could not be moved out: those are ordinary
+        // files the folder already has.
         internal static bool HoldsUnfinishedRestore(string directory)
         {
             try
             {
-                return Directory.EnumerateDirectories(directory, ".rewindle-restore-*").Any();
+                return new DirectoryInfo(directory)
+                    .EnumerateDirectories(".rewindle-restore-*")
+                    .Any(folder => (folder.Attributes & FileAttributes.Hidden) != 0);
             }
             catch (IOException)
             {
