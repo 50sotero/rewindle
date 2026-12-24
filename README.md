@@ -555,9 +555,14 @@ separate system you have tested.
    destination together, then choose **Restore now** and approve the prompt
    (see [Restore approvals](#why-windows-asks-for-approval)).
 
-Your original files are never touched. The result screen links to the restored
-folder; check the files before putting them back into use. A restore that has
-started cannot be cancelled from the dashboard.
+Your original files are never touched. While a restore runs, the page shows how
+much has been copied and then that the copies are being checked, and Windows is
+kept from going to sleep. The result screen links to the restored folder and,
+for an incomplete restore, says why and names the first items left out; check
+the files before putting them back into use. A restore that has started cannot
+be cancelled from the dashboard. It carries on if you close the window, and the
+tray says how it ended; **Exit Rewindle** asks first, because you would not be
+told.
 
 **Without the dashboard.** The recovery-tools folder contains Restic, the
 restore script and [`RECOVERY.md`](src/RECOVERY.md), which explains a restore on
