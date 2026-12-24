@@ -45,6 +45,7 @@ and asks Windows for approval before anything changes.
 - [Install](#install)
 - [Your first backup](#your-first-backup)
 - [Restore files](#restore-files)
+- [If this PC is lost or replaced](#if-this-pc-is-lost-or-replaced)
 - [Upgrading](#upgrading)
 - [Uninstall](#uninstall)
 - [Build from source](#build-from-source)
@@ -578,6 +579,75 @@ recovery key file. For backups without a password there is no key: clear any
 window, add `--insecure-no-password` after `--repo` in each command, and Restic
 asks for nothing. `RECOVERY.md` has the commands.
 
+## If this PC is lost or replaced
+
+You need two things:
+
+- **The backups:** the drive with the backup folder on it, or, for backups kept
+  in Google Drive, your Google account.
+- **The recovery key**, for backups with a password: your copy of
+  `ResticBackuper-RecoveryKey.txt`, or the password written on its `Password:`
+  line. Without it, nothing and nobody can open those backups. Backups made
+  without a password need no key.
+
+### Carry on with your backups on the new PC
+
+This is for a PC that takes over from the old one. Don't point two PCs that are
+both in use at one backup folder.
+
+1. Connect the backup drive. For Google Drive, install Google Drive for desktop,
+   sign in, let it stream files to `G:`, and wait until the backup folder shows
+   up in `G:\My Drive`.
+2. [Download](#download-and-verify) Rewindle Setup and run it, signed in as the
+   person who will use the PC.
+3. Choose the folders to protect. Under **Backup location**, choose **Choose a
+   different folder…** and pick the backup folder itself (for a drive,
+   usually `Rewindle\Backups`, not `RecoveryTools` beside it). The drive may
+   have another letter than before.
+4. Give Setup the recovery key when it asks for it: choose the file, or paste
+   its password. Then finish Setup.
+
+Rewindle goes on with the same backups: every earlier day is listed on the
+Restore page, and the next backup adds to them. Setup writes this PC's own copy
+of the recovery key (same password). To get your files back, use
+[Restore](#restore-files) and pick a backup from before the old PC was lost.
+
+The console installer does the same with `-RecoveryKeyFile <full path>`.
+
+If Setup says that this PC still keeps the settings of other backups, Rewindle
+was set up here before with other ones: remove Rewindle from Installed apps,
+move `C:\ProgramData\ResticBackuper` somewhere else, and run Setup again. If it
+says the recovery tools folder holds something else, you moved the backups:
+rename the `RecoveryTools` folder beside them and Setup writes a new one.
+
+### Only get files back, without installing Rewindle
+
+1. **Get Restic**, the program that reads the backups. A backup drive has it, as
+   `restic.exe` in the `RecoveryTools` folder beside the backup folder. For
+   Google Drive backups, the recovery tools were on the lost PC: download
+   `restic_<version>_windows_amd64.zip` from
+   [Restic's releases](https://github.com/restic/restic/releases) and extract it
+   (Rewindle uses version 0.19.1).
+2. Open PowerShell in the folder that holds it. For a backup drive from another
+   PC, open it **as administrator**: Windows lets only the old account and
+   administrators into these folders.
+3. List the backups, then restore into a new folder (here the backups are on
+   `E:`, and `you` is your user name on the *old* PC, as the list shows it):
+
+```powershell
+.\restic.exe --repo 'E:\Rewindle\Backups' snapshots
+.\restic.exe --repo 'E:\Rewindle\Backups' restore `
+  'latest:/C/Users/you/Documents' `
+  --target 'C:\Restored-Documents' --overwrite never --verify
+```
+
+Restic asks for the password: paste the value from the `Password:` line of the
+recovery key. A downloaded Restic is named like
+`restic_0.19.1_windows_amd64.exe`; type that name instead of `restic.exe`. For
+backups without a password, add `--insecure-no-password` after `restic.exe` in
+both commands. [`RECOVERY.md`](src/RECOVERY.md) says how to find one file and
+restore only that.
+
 ## Upgrading
 
 ### From an earlier alpha
@@ -591,10 +661,12 @@ earlier version used. The installer reuses the
 repository when the credential kept in `C:\ProgramData\ResticBackuper` still
 opens it (or, for backups made without a password, when they open without one).
 
-A new installation starts a new backup plan. Snapshots from the earlier plan
-stay in the repository. The Restore page lists the current plan's snapshots,
-plus snapshots made before plans existed that exactly match it (marked
-**Legacy / unbound**); use the recovery tools to restore anything else.
+A reinstall goes on with the backup plan the kept state records. A PC without
+that state, such as a [new one](#if-this-pc-is-lost-or-replaced), takes the plan
+of the newest backup in the folder, once it can open it. Snapshots of any other
+plan stay in the repository. The Restore page lists the current plan's
+snapshots, plus snapshots made before plans existed that exactly match it
+(marked **Legacy / unbound**); use the recovery tools to restore anything else.
 
 ### From the earlier personal edition
 
@@ -609,10 +681,9 @@ engine profile**:
   **Backup service not installed** and where it looked.
 - The two engines use different names, so the Rewindle installer neither
   detects nor changes a personal-edition installation.
-- There is no migration. The Rewindle installer will not adopt the personal
-  edition's repository, because it has no credential for it. Install Rewindle
-  with a new, empty repository, and keep the old repository and its recovery
-  key until you no longer need its history.
+- There is no migration. Install Rewindle with a new, empty repository, not the
+  personal edition's, and keep the old repository and its recovery key until you
+  no longer need its history.
 - With the legacy profile, the engine version is not shown, a held change set
   is approved for off-site promotion as that edition defines it, and restore
   approvals are asked per step.
