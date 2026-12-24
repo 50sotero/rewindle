@@ -74,7 +74,8 @@ an amber card: it looks at the space now, the card at the trend. While a backup
 runs, the card keeps what it said before the run (its own writes may take the
 free space below the reserve, which the engine checks only as a run starts).
 Every sentence that asks the person to make room also says never to delete
-anything inside the backup folder. The earlier personal edition records no
+anything inside the backup folder, and points to **Old backups** where clean-up
+can make room (a local backup location, with an engine that has it). The earlier personal edition records no
 size, so with it the card shows the free space and the drive's size, says the
 forecast isn't available with that backup program
 (`EngineProfile.ForecastsBackupSpace`) and offers no Low space warning. It
@@ -82,10 +83,14 @@ keeps only the reserve rules: red below the reserve and amber below 1.5 times
 it. The tenth-of-the-drive rule is left out there, since on a drive mostly full
 of other files it would stay amber for good with nothing to tune. The forecast is
 net growth: clean-up of old backups (below) is the only thing that takes data
-out of the backup location, so the forecast takes away the space each clean-up
-in those 8 weeks freed (the free space after it minus before it, from
-`retention-history.json`). Backups that the person keeps at a steady size by
-removing old ones are then flat, not filling the drive. A clean-up in those
+out of the backup location, so the forecast takes away the space that recurring
+clean-ups in those 8 weeks freed (the free space after each minus before it,
+from `retention-history.json`). Backups that the person keeps at a steady size
+by removing old ones are then flat, not filling the drive. A one-off clean-up is
+room already in the free space and says nothing about the rate, so it is not
+taken away: clean-ups within 7 days of each other count as one occasion, one
+occasion alone is left out, and of two or more the biggest counts only as much
+as the others do on average. A clean-up in those
 weeks whose freed space was not measured leaves the forecast learning ("Old
 backups were removed lately, so Rewindle needs up to 8 more weeks of backups to
 tell when the drive will be full.") until it is 8 weeks back, and while the
@@ -802,8 +807,13 @@ snapshot of each kept period, and the last snapshot before an unusual change
 the person has not confirmed). A removal needs a verified last backup, no open
 change review, the exact list the person saw and an identical fresh listing;
 it forgets those snapshot IDs only, then prunes, checks and records the
-outcome. Only this approved step takes Restic's exclusive lock, so a backup
-that is due while it runs is skipped. Google Drive locations and the legacy
+outcome. The attempt is recorded before the first backup is removed, so a
+clean-up cut off by a shutdown still shows. Only this approved step takes
+Restic's exclusive lock, so a backup that is due while it runs is skipped.
+"Verified last backup" has one exception, for a full drive: when the latest run
+stopped for lack of space, and every run since the last verified backup stopped
+that way or never reached the backup location, clean-up stays available, since
+it is how the drive gets room again. Google Drive locations and the legacy
 engine profile have no clean-up. The requests, records and checks are in
 [`docs/engine-contract.md`](engine-contract.md), section 10.
 

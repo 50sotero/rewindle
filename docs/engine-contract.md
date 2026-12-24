@@ -180,7 +180,7 @@ than overdue until the task has run since the slot, or for at most 45 minutes af
 | `<state>\dry-run-latest.json` | Dry-run result and summary (the Rewindle report also carries `repository_access` next to `repository_storage_mode`; informational) | Yes | Yes |
 | `<state>\retention-policy.json` (≤ 16 KiB) | `schema` `<P>.RetentionPolicy.v1`, `schema_version` 1, `enabled`, `keep_daily`, `keep_weekly`, `keep_monthly`, `group_by` `host,paths`, `plan_id`, `repository_id`, `install_id`, `policy_sha256`: clean-up is on only while every binding and the digest hold (section 10) | Yes (written only by `Manage-Retention.ps1`) | Not written |
 | `<state>\retention-preview.json` (≤ 8 MiB) | `schema` `<P>.RetentionPreview.v1`, `state` (`ready`, `blocked`, `error`, `disabled`), `blocked_reason`, `error_code`, plan, generation, `evidence.last_success_sha256`, `policy.policy_sha256`, `remove` and `keep` (ID, time, files, reasons), their counts, `remove_set_sha256` (checked against the listed IDs), `earlier_changes`, `earlier_changes_unknown`, `needs_files_confirmed`, `prune_pending`, `future_dated_utc`; its own SHA-256 binds a removal | Yes (written only by `Manage-Retention.ps1`) | Not written |
-| `<state>\retention-history.json` (≤ 1 MiB) | `schema` `<P>.RetentionHistory.v1`, `plan_id`, the newest entry's `request_nonce`, `outcome`, `confirmed_count`, `removed_count`, `prune_completed`, `check_completed`, `check_unfinished`, `removal_unverified`, `free_bytes_before`, `free_bytes_after`; from every entry that removed backups (`removed_count` above 0 or `removal_unverified`) or freed their space (`prune_completed`, or `outcome` `space_pending`), its `finished_utc` and `free_bytes_after` minus `free_bytes_before`, which the Backup location card's forecast takes away (section 10). A record that exists but cannot be trusted leaves the forecast unknown | Yes (written only by `Manage-Retention.ps1`) | Not written |
+| `<state>\retention-history.json` (≤ 1 MiB) | `schema` `<P>.RetentionHistory.v1`, `plan_id`, the newest entry's `request_nonce`, `outcome`, `confirmed_count`, `removed_count`, `prune_completed`, `check_completed`, `check_unfinished`, `removal_unverified`, `free_bytes_before`, `free_bytes_after`; from every entry that removed backups (`removed_count` above 0 or `removal_unverified`) or freed their space (`prune_completed`, or `outcome` `space_pending`), its `finished_utc` and `free_bytes_after` minus `free_bytes_before`, which the Backup location card's forecast takes away where clean-ups recur (section 10). A record that exists but cannot be trusted leaves the forecast unknown | Yes (written only by `Manage-Retention.ps1`) | Not written |
 | `<state>\retention-confirmed.json` (≤ 2 MiB) | `schema` `<P>.RetentionConfirmed.v1`, `plan_id`, `repository_id`, `request_nonce`, `runs`: the backup runs (`<run>` of each `backup-<run>.jsonl.log`) that were changes to look over when the person last ticked that their files looked right; a later run is not on it, whatever its recorded time (section 10). The dashboard does not read it | Yes (written only by `Manage-Retention.ps1`) | Not written |
 | `<state>\anomaly-acknowledgement.json` | `schema` `<P>.AnomalyReview.v1`, `decision` `approved`, the engine's scope, plan, generation, repository, run, snapshot, evidence hash, `maintenance_hold_remains`, no snapshot or repository modification | Yes | Yes |
 | `<state>\repository-relocation.journal.json` | Presence, protected ACL, size and SHA-256 (gates every mutation). Rewindle's manager also writes `owner_process_id` (integer) and `owner_process_creation_filetime_utc` (the process creation FILETIME as an exact decimal string, like `wrapper_start_filetime`) for the process running the move; a journal without them must keep working. The dashboard reports a running move, not an interrupted one (no Repair, every mutation still gated), while it waits for the manager it started itself, or while `OpenProcess`/`GetProcessTimes` find that same process running; otherwise, and for any journal without valid owner fields, it is an interrupted move as before | Yes | Yes (no owner fields: only a move this dashboard started is reported as running) |
@@ -412,7 +412,18 @@ this plan and backup location) every change counts and the person is asked to ch
 with one of these reasons, when
 `no_verified_backup`, `last_backup_not_verified`, `folders_changed`, `change_review_open`, `pending_change` (any
 `*.journal.json`), `clock_problem`, `future_dated_backup`, `backup_location_unavailable`, `google_drive_not_supported` or
-`policy_inactive`. A list is stale for the dashboard once `last-success.json` changes; the card then offers Check now. The
+`policy_inactive`.
+
+`last_backup_not_verified` means the latest run in `status.json` is not the latest verified backup, or did not succeed.
+One case is let through, because clean-up is how a full drive gets room again: the latest run failed with
+`repository_low_space`, made no snapshot, has the verified backup's `plan_id` and `config_generation`, and every run log
+after the verified backup's ends in a failure with `repository_low_space`, `repository_storage_unavailable` or
+`volume_identity_mismatch` (runs that wrote nothing to the backups). A run that was cancelled, interrupted or failed for
+another reason among them keeps the gate closed, as does a change of folders, and every other gate still applies. A backup
+that Restic stops part-way, on a drive that the engine's free-space check then refuses, is recorded as
+`repository_low_space` too. The dashboard's own live check lets the same latest failure code through.
+
+A list is stale for the dashboard once `last-success.json` changes; the card then offers Check now. The
 manager refuses `preview`, `apply` and turning clean-up on with `backup_location_unavailable` before anything runs when the
 backup location's folder or its `config` file is not there (an unplugged drive).
 
@@ -425,6 +436,12 @@ batches of 50 with no keep rules, a fresh list that must show none of the remove
 Restic's exclusive lock, and only this approved step runs them. If the list cannot be read back after a removal, the result
 is `partial` with `removal_unverified` and nothing more runs. A batch that fails, or that cannot be started or logged (a
 full disk), stops the removal; the fresh list then says what earlier batches removed, and that is recorded.
+
+Before the first batch, `apply-forget` writes a history entry under the request's nonce (`partial`, `removal_unverified`,
+`removed_count` 0, no `free_bytes_after`) and deletes the list; if that entry cannot be written, nothing is removed.
+`apply-record` replaces the entry with what happened. A clean-up cut off by a shutdown or a killed process therefore leaves
+a record: the card says it was not confirmed, the next list offers to free the space, and the forecast stays learning while
+that entry, with no measured space, is inside its window.
 
 **Time limits.** Each `retention.py` step runs while the manager holds the run lock, so each has a hard limit: 8 minutes for
 `configure`, `preview` and `apply-record`, 2 hours for `apply-forget`, 24 hours for `apply-prune` and `apply-check`. A step
@@ -447,7 +464,18 @@ space.
 | 5 | `space_pending` (removed, space not freed yet) |
 | 6 | `check_failed` (removed, the check found a problem, or with `check_unfinished` did not finish) |
 
-**Dashboard behaviour.** The page gets counts, month totals and one page of 100 rows of the list, never the whole list. While
+**Folder choices.** Restic groups by host and paths, so backups made with a different choice of folders are a group of their
+own with its own kept days, weeks and months, and the latest ones of an earlier choice are never removed. The counts dialog
+and the list say so.
+
+**Earlier changes.** `earlier_changes` names at most 20: the unusual changes (`hold`) first, always including the oldest of
+them, then the others, newest first within each. One tick confirms all of them, so the card gives the number of unusual
+changes and the oldest date, and the list names every date it was given.
+
+**Dashboard behaviour.** The page gets counts, month totals and one page of 100 rows of the list, never the whole list. The
+clean-up dialogs are drawn by the app beside its other dialogs, not by the Settings card, so a list the host opens shows on
+whatever page is up; a notice (a refusal above all) is shown inside the open dialog, and Remove is turned off with the reason
+while a backup is running. While
 the list is open no other command runs; while a step runs, the protected actions are turned off with the reason and refused
 before any other routing. Remove sends the count the person saw and both confirmations; the host re-reads the preview file
 first and binds the request to the list it captured. A result is believed only when every binding matches, `ok` agrees with
@@ -458,9 +486,11 @@ the space was freed. A list that a backup made stale while it was open ends befo
 were removed but freeing their space or checking the rest did not finish, with the next step, and claims no count for a
 removal nobody could confirm.
 
-**Other cards.** The Backup location card's forecast is net growth: from every history entry that removed backups or freed
-their space, it takes away `free_bytes_after` minus `free_bytes_before` for each one that finished after the oldest backup of
-its 8-week window. An entry in that window without both numbers leaves the forecast learning ("Old backups were removed
+**Other cards.** The Backup location card's forecast is net growth: from the history entries that removed backups or freed
+their space, and finished after the oldest backup of its 8-week window, it takes `free_bytes_after` minus
+`free_bytes_before` and takes away what recurs. Entries within 7 days of each other are one occasion; a single occasion is
+taken away not at all, and of two or more the biggest counts as much as the others do on average. An entry in that window
+without both numbers leaves the forecast learning ("Old backups were removed
 lately, so Rewindle needs up to 8 more weeks of backups to tell when the drive will be full.") until it is older than the
 window; a history file that exists but cannot be trusted, or records not read yet, leave it unknown. Neither ever gives a
 "full in N weeks" from what the backups added alone. How far back the backups go (section 6) is not shown once a clean-up

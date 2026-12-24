@@ -153,7 +153,10 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
   each of the last days, weeks and months you choose (14, 8 and 24 are
   suggested), shows exactly which backups would go and which stay, and
   removes them only after you confirm the list and Windows asks for your
-  permission. It works with a local backup location; the earlier personal
+  permission. It stays available when the backup drive is too full for the
+  next backup. Backups made with an earlier choice of folders are counted on
+  their own, so removing a folder doesn't free all of its space. It works with
+  a local backup location; the earlier personal
   edition and Google Drive locations keep every backup. Reinstalling or
   updating Rewindle turns it off until you turn it on again.
 - Under **Help and about**: **Save problem report** (a redacted support bundle) and
