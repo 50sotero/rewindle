@@ -4,7 +4,7 @@ export type MotionPreference = 'System' | 'Full' | 'Reduced';
 export type CommandName = 'ready' | 'refresh' | 'navigate' | 'setTheme' | 'togglePreview'
   | 'setMotion' | 'setZoom'
   | 'backupNow' | 'cancelBackup' | 'addSource' | 'removeSource' | 'editSchedule'
-  | 'changeRepository' | 'repairRepository' | 'reviewChanges' | 'openRestore'
+  | 'changeRepository' | 'repairRepository' | 'repairFolderChange' | 'reviewChanges' | 'openRestore'
   | 'checkReadiness' | 'selectRun' | 'viewRunDetails' | 'exportDiagnostics'
   | 'retrySourceChange' | 'dismissSourceChange' | 'closeRunDetails'
   | 'copyRunSummary' | 'copyRunEvents' | 'copyRunSnapshot' | 'openRunLogLocation'
@@ -35,7 +35,7 @@ export type CommandName = 'ready' | 'refresh' | 'navigate' | 'setTheme' | 'toggl
  */
 export const PROTECTED_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>([
   'backupNow', 'cancelBackup', 'addSource', 'removeSource', 'editSchedule', 'changeRepository', 'repairRepository',
-  'reviewChanges', 'openRestore', 'checkReadiness', 'retrySourceChange',
+  'reviewChanges', 'openRestore', 'checkReadiness', 'retrySourceChange', 'repairFolderChange',
   'browseSourcePicker', 'validateSourcePath', 'confirmSourcePicker',
   'restoreFlowBrowseSnapshots', 'restoreFlowBrowseFiles', 'restoreFlowBrowseDestination', 'restoreFlowValidateDestination',
   'restoreFlowSelectPaths', 'restoreFlowReview', 'restoreFlowStart', 'restoreFlowCancel', 'restoreFlowRetry', 'restoreFlowNavigate',
@@ -321,7 +321,11 @@ export interface DashboardState {
    * `moveRunning` is true while a move of the backup location is still running: backups and changes wait for it, but nothing was
    * interrupted, so `repairNeeded` is false and nothing alarms. Additive: an older host does not send it.
    */
-  recovery: { title: string; detail: string; repairNeeded: boolean; repairMessage: string; repairState: string; repairBusy: boolean; repairPercent: number | null; next?: 'refresh' | 'setup' | 'wait' | ''; moveRunning?: boolean };
+  recovery: {
+    title: string; detail: string; repairNeeded: boolean; repairMessage: string; repairState: string; repairBusy: boolean; repairPercent: number | null; next?: 'refresh' | 'setup' | 'wait' | ''; moveRunning?: boolean;
+    /** A folder or key change that stopped part-way and pauses backups; null or missing when there is none. */
+    pendingChange?: { kind: 'folders' | 'keys'; title: string; detail: string; busy: boolean } | null;
+  };
   actions: Partial<Record<CommandName, ActionState>>;
   runDetails?: RunDetailsState | null;
   restoreFlow?: RestoreFlowState | null;

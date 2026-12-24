@@ -99,6 +99,40 @@ namespace ResticBackuper.Dashboard
         }
     }
 
+    // Why a repair or key tool stopped, from its exit code (credential_repair.py names them). The tools run with Windows
+    // approval, so their own words never reach the window.
+    internal static class HelperStop
+    {
+        internal static string Sentence(int exitCode, string otherwise)
+        {
+            switch (exitCode)
+            {
+                case 4:
+                    return "Rewindle was busy with a backup or another protected job. Try again when it has finished.";
+                case 5:
+                    return "Windows approved this with a different account from the one you\u2019re signed in with. These " +
+                        "repairs only run as your own account, which needs to be an administrator.";
+                case 6:
+                    return "The password Rewindle saved and your recovery key don\u2019t match. Choose Repair credential first.";
+                case 7:
+                    return "Rewindle\u2019s program files aren\u2019t as they were installed. " +
+                        EngineProfile.Current.ReinstallAdvice();
+                case 8:
+                    return "Your backup settings changed while this was waiting. Run the checks again, then try once more.";
+                case 9:
+                    return "An earlier change didn\u2019t finish. Finish or repair that first, then try again.";
+                case 10:
+                    return "Rewindle couldn\u2019t reach your backups. Check that their drive is connected, then try again.";
+                case 11:
+                    return "Your recovery key is missing, can\u2019t be read or doesn\u2019t open these backups.";
+                case 12:
+                    return "Your keys weren\u2019t changed. The current ones still work, and backups aren\u2019t paused.";
+                default:
+                    return otherwise;
+            }
+        }
+    }
+
     internal static class RecoveryHealthLauncher
     {
         private static string ExpectedSchema
@@ -218,10 +252,32 @@ namespace ResticBackuper.Dashboard
             error.JoinUntil(deadline);
         }
 
+        // A checker that stopped before it could read the settings reports only that, bound to no plan.
+        private static string StoppedCheckMessage(IDictionary<string, object> document)
+        {
+            object rawChecks;
+            IList checks = document.TryGetValue("checks", out rawChecks) ? rawChecks as IList : null;
+            IDictionary<string, object> check = checks != null && checks.Count == 1
+                ? checks[0] as IDictionary<string, object>
+                : null;
+            if (check == null || ReadString(check, "id") != "health_runtime" || ReadString(check, "status") != "fail")
+            {
+                throw new InvalidDataException("Recovery-health report is not bound to a backup plan.");
+            }
+            string detail = ReadOptionalString(check, "detail") ?? string.Empty;
+            string summary = Sanitize(ReadString(check, "summary"));
+            return detail.Length == 0 ? summary : summary + "\n\n" + Sanitize(detail);
+        }
+
         private static RecoveryHealthReport ParseBoundReport(
             IDictionary<string, object> document,
             SourceConfiguration configuration)
         {
+            if (document != null && !document.ContainsKey("plan_id") &&
+                ReadLong(document, "schema_version") == 1 && ReadString(document, "schema") == ExpectedSchema)
+            {
+                return RecoveryHealthReport.Failure(StoppedCheckMessage(document));
+            }
             if (document == null || ReadLong(document, "schema_version") != 1 ||
                 ReadString(document, "schema") != ExpectedSchema ||
                 ReadString(document, "plan_id") != configuration.PlanId ||
@@ -470,6 +526,22 @@ namespace ResticBackuper.Dashboard
             SourceConfiguration configuration,
             Action onElevatedProcessStarted)
         {
+            return Run(configuration, false, onElevatedProcessStarted);
+        }
+
+        // Makes the recovery key name the folder the backups are in now, when an earlier move left the old one in it.
+        internal static CredentialRepairResult UpdateRecoveryKeyLocation(
+            SourceConfiguration configuration,
+            Action onElevatedProcessStarted)
+        {
+            return Run(configuration, true, onElevatedProcessStarted);
+        }
+
+        private static CredentialRepairResult Run(
+            SourceConfiguration configuration,
+            bool recoveryKeyLocation,
+            Action onElevatedProcessStarted)
+        {
             if (configuration == null)
                 return CredentialRepairResult.Failure("Protected configuration is unavailable.", null);
             // A backup without a password has no recovery key and no saved password, so there is nothing to repair and the
@@ -487,7 +559,7 @@ namespace ResticBackuper.Dashboard
                     return CredentialRepairResult.Failure("The protected credential-repair runtime is missing.", null);
                 string sid = WindowsIdentity.GetCurrent().User.Value;
                 string hash = FileSha256(config);
-                string[] arguments =
+                List<string> arguments = new List<string>(new[]
                 {
                     "-E", "-S", "-B", repair,
                     "--config", config,
@@ -495,10 +567,14 @@ namespace ResticBackuper.Dashboard
                     "--expected-plan-id", configuration.PlanId,
                     "--expected-generation", configuration.ConfigGeneration.ToString(CultureInfo.InvariantCulture),
                     "--expected-user-sid", sid
-                };
+                });
+                if (recoveryKeyLocation)
+                {
+                    arguments.Add("--recovery-key-location");
+                }
                 ProcessStartInfo start = new ProcessStartInfo();
                 start.FileName = python;
-                start.Arguments = ElevatedRequestSecurity.BuildArgumentString(arguments);
+                start.Arguments = ElevatedRequestSecurity.BuildArgumentString(arguments.ToArray());
                 start.WorkingDirectory = installRoot;
                 start.UseShellExecute = true;
                 start.Verb = "runas";
@@ -516,11 +592,20 @@ namespace ResticBackuper.Dashboard
                     {
                         RecoveryHealthReport failedHealth = RecoveryHealthLauncher.Inspect(configuration);
                         return CredentialRepairResult.Failure(
-                            "The configured recovery key could not repair the active credential. Review the independent checks.",
+                            HelperStop.Sentence(process.ExitCode, recoveryKeyLocation
+                                ? "Your recovery key couldn\u2019t be updated. Run the checks again to see how it stands."
+                                : "The configured recovery key could not repair the active credential. Review the independent checks."),
                             failedHealth);
                     }
                 }
                 RecoveryHealthReport health = RecoveryHealthLauncher.Inspect(configuration);
+                if (recoveryKeyLocation)
+                {
+                    return health.Loaded && CheckPassed(health, "recovery_key")
+                        ? CredentialRepairResult.Success(health)
+                        : CredentialRepairResult.Failure(
+                            "Your recovery key was written, but the check of it did not pass.", health);
+                }
                 if (!health.Loaded || !CheckPassed(health, "active_credential") ||
                     !CheckPassed(health, "recovery_key"))
                 {
@@ -660,7 +745,7 @@ namespace ResticBackuper.Dashboard
                         "Restic retained one or more locks because it did not classify them as stale.",
                         health);
                 return StaleLockRepairResult.Failure(
-                    "Stale-lock repair was blocked or could not be independently verified.",
+                    HelperStop.Sentence(exitCode, "Stale-lock repair was blocked or could not be independently verified."),
                     health);
             }
             catch (Win32Exception error)
@@ -1073,7 +1158,10 @@ namespace ResticBackuper.Dashboard
                 return KeyRotationResult.Failure(
                     exitCode == 0
                         ? "Key rotation finished, but independent current and rollback authentication did not pass."
-                        : "Key rotation stopped safely. If a protected transaction is pending, run rotation again to recover it.",
+                        : exitCode == 3
+                            ? "The new key never reached your backups, so Rewindle kept your current keys."
+                            : HelperStop.Sentence(exitCode,
+                                "Key rotation stopped safely. If a protected transaction is pending, run rotation again to recover it."),
                     health);
             }
             catch (Win32Exception error)

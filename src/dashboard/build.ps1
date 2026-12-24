@@ -141,7 +141,8 @@ $sources = @(
     (Join-Path $project 'DashboardWindow.BackupSpace.cs'),
     (Join-Path $project 'DashboardWindow.Web.cs'),
     (Join-Path $project 'DashboardWindow.Alerts.cs'),
-    (Join-Path $project 'DashboardWindow.Retention.cs')
+    (Join-Path $project 'DashboardWindow.Retention.cs'),
+    (Join-Path $project 'DashboardWindow.PendingChanges.cs')
 )
 foreach ($source in $sources) {
     if (-not (Test-Path -LiteralPath $source)) {

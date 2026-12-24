@@ -145,6 +145,7 @@ namespace ResticBackuper.Dashboard
                 currentSourceConfiguration == null ? string.Empty : currentSourceConfiguration.RepositoryPath);
             facts.RepairNeeded = unfinishedMove && recovery.IsRecoverable;
             facts.RepairBlocked = unfinishedMove && !recovery.IsRecoverable;
+            facts.UnfinishedChange = ShownPendingChange();
             facts.FailedRunHasDetails = failedRunHasDetails;
 
             BackupAlertInputs inputs = new BackupAlertInputs();

@@ -236,6 +236,7 @@ function busyNote(state: DashboardState, offline = false): string {
   if (state.status.active) return 'A backup is running. Schedule, location and folder changes unlock when it finishes.';
   if (state.recovery.repairNeeded) return 'Backups are paused until the backup location is repaired.';
   if (state.recovery.moveRunning) return 'Your backup location is being moved. Backups and changes wait until the move finishes.';
+  if (state.recovery.pendingChange) return 'Backups are paused until the unfinished change above is dealt with.';
   return '';
 }
 
@@ -264,8 +265,20 @@ function ScheduleNotice({ notice, className = '' }: { notice?: DashboardState['s
   return <div role="status" className={className}>{notice && <p className={`source-notice schedule-notice ${notice.tone}`}><Icon size={14} aria-hidden="true" />{notice.text}</p>}</div>;
 }
 
+// A folder change or a key change that stopped part-way. The host hides it while the change is still being made.
+function PendingChange({ state, send }: { state: DashboardState; send: Send }) {
+  const change = state.recovery.pendingChange;
+  if (!change) return null;
+  return <motion.div className="attention-note" initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }}>
+    <strong><CircleAlert size={14} className="inline mr-2" />{change.title}</strong>
+    <p>{change.detail}</p>
+    {change.busy ? <LoadingState label="Repairing the folder change" variant="Orbit" live={false} />
+      : <Action state={state} send={send} command={change.kind === 'folders' ? 'repairFolderChange' : 'checkReadiness'} />}
+  </motion.div>;
+}
+
 function Repairs({ state, send }: { state: DashboardState; send: Send }) {
-  if (!state.recovery.repairNeeded) return null;
+  if (!state.recovery.repairNeeded) return <PendingChange state={state} send={send} />;
   const percent = state.recovery.repairPercent;
   // The host publishes one sentence as both the state line and the action's help; print it once.
   const repeated = !!state.actions.repairRepository?.help && state.actions.repairRepository.help === state.recovery.repairState;
@@ -372,7 +385,8 @@ function Protection({ state, send, folders, setFolders, stale, openRunDetails }:
   const offersRun = heroOffersRunDetails(state), runOpen = offersRun && canOpenRunDetails(state, s.runId, !stale) && !pending('viewRunDetails');
   const verifiedAt = formatWhenAgo(state.freshness.verifiedAt, locale);
   // The host puts the same sentence in the hero and in the repair note above it; say it once.
-  const repairDuplicate = state.recovery.repairNeeded && !!state.recovery.repairMessage && s.detail === state.recovery.repairMessage;
+  const repairDuplicate = (state.recovery.repairNeeded && !!state.recovery.repairMessage && s.detail === state.recovery.repairMessage)
+    || s.detail === state.recovery.pendingChange?.detail;
   // The last run passed but something else needs attention (overdue, paused, a change review): its steps
   // are shown as that run's results, not as proof that the backup is current.
   const lastRunOnly = s.success && tone !== 'success';

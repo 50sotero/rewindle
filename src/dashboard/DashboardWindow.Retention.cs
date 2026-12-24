@@ -60,13 +60,13 @@ namespace ResticBackuper.Dashboard
         {
             "backupNow", "addSource", "browseSourcePicker", "validateSourcePath", "confirmSourcePicker", "removeSource",
             "retrySourceChange", "editSchedule", "changeRepository", "repairRepository", "reviewChanges", "openRestore",
-            "restoreFlowOpen", "checkReadiness", "togglePreview"
+            "restoreFlowOpen", "checkReadiness", "togglePreview", "repairFolderChange"
         };
 
         private static readonly string[] RetentionBusyBlockedActions =
         {
             "togglePreview", "backupNow", "addSource", "retrySourceChange", "editSchedule", "changeRepository",
-            "repairRepository", "reviewChanges", "openRestore", "checkReadiness"
+            "repairRepository", "reviewChanges", "openRestore", "checkReadiness", "repairFolderChange"
         };
 
         private bool IsRetentionCommand(string command)
