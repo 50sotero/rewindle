@@ -3853,17 +3853,20 @@ function Write-InstallSummary {
     Write-Host "  Sources    : $($sources.Count)"
     foreach ($source in $sources) { Write-Host "    - $source" }
     if (-not $canaryAlreadyCovered) { Write-Host "    + protected restore canary ($canarySource)" }
-    $previous = Get-PreviousChoices
-    if ($null -ne $previous) {
-        foreach ($folder in @($previous.folders)) {
-            $covered = @($sources | Where-Object { Test-IsWithin -Candidate $folder.path -Parent $_ }).Count -gt 0
-            if (-not $covered) { Write-Warning "Backed up before, but not chosen now: $($folder.path)" }
-        }
-    }
     Write-Host "  Schedule   : $Schedule daily"
     Write-Host "  VSS        : $useVss"
     Write-Host "  Dashboard  : $(-not $SkipDashboard)"
     Write-Host '  First run  : real backup only when explicitly requested'
+}
+
+# Said under the summary: what an earlier installation backed up and no chosen folder covers now.
+function Write-UnchosenFolderWarning {
+    $previous = Get-PreviousChoices
+    if ($null -eq $previous) { return }
+    foreach ($folder in @($previous.folders)) {
+        $covered = @($sources | Where-Object { Test-IsWithin -Candidate $folder.path -Parent $_ }).Count -gt 0
+        if (-not $covered) { Write-Warning "Backed up before, but not chosen now: $($folder.path)" }
+    }
 }
 
 function Invoke-InstallPreflight {
@@ -3906,6 +3909,7 @@ function Invoke-InstallPreflight {
     }
 
     Write-InstallSummary
+    Write-UnchosenFolderWarning
     foreach ($warning in @(Get-InstallWarnings)) {
         if ($warning.console) {
             Write-Warning $warning.console

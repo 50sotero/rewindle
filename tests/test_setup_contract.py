@@ -272,7 +272,7 @@ class ContractMatchesTheScriptsTests(unittest.TestCase):
             list(plan["environment"]["volumes"][0]),
         )
         self.assertEqual(
-            ["rewindle", "legacy_personal_edition", "kept_repository", "kept_repository_access"],
+            ["rewindle", "legacy_personal_edition", "kept_repository", "kept_repository_access", "previous_choices", "unfinished_change"],
             list(plan["environment"]["existing_install"]),
         )
         self.assertEqual(
@@ -331,7 +331,7 @@ class ContractMatchesTheScriptsTests(unittest.TestCase):
         self.assertNotRegex(plan, r"Get-PlanEnvironmentPart[^\n]*Get-KeptRepository")
         existing = re.search(r"existing_install = \[ordered\]@\{\n(.*?)\n\s+\}", plan, re.S).group(1)
         self.assertEqual(
-            ["rewindle", "legacy_personal_edition", "kept_repository", "kept_repository_access"],
+            ["rewindle", "legacy_personal_edition", "kept_repository", "kept_repository_access", "previous_choices", "unfinished_change"],
             re.findall(r"^\s+(\w+) = ", existing, re.M),
         )
         reader = defined["Get-KeptRepository"]
