@@ -126,8 +126,10 @@ It accepts only schema 2, post-activation, direct-cloud evidence, with
 `path_case_size_sha256_verified` (or, from a check run before the content names
 were used, `path_case_size_md5_sha256_verified`). A new backup
 attempt, plan or generation change, repository move, repository-ID change, or
-new snapshot makes the old proof stale. Legacy local-mirror status cannot
-produce a green off-site state.
+new snapshot makes the old proof stale. A check made after that counts for the
+last verified backup, also when a newer run saved a snapshot and then failed its
+own checks or was stopped. Legacy local-mirror status cannot produce a green
+off-site state.
 
 ## Waits, deadlines and failure records
 

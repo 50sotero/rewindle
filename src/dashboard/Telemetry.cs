@@ -1424,7 +1424,11 @@ namespace ResticBackuper.Dashboard
                 return result;
             }
 
+            // The check goes by the last verified backup. The backup in status.json is compared only when that run is a verified
+            // one too: a run that saved a backup and then failed its own checks, or was stopped, leaves that backup's ID there, and
+            // no later check moves to it.
             DateTime lastSuccessFinishedUtc;
+            DateTime currentVerifiedUtc;
             if (!TryReadLastVerifiedFinishedUtc(
                     lastSuccess,
                     out lastSuccessFinishedUtc)
@@ -1435,7 +1439,9 @@ namespace ResticBackuper.Dashboard
                     localRepository,
                     repositoryId,
                     snapshotId,
-                    true))
+                    true)
+                || (TryReadLastVerifiedFinishedUtc(currentStatus, out currentVerifiedUtc)
+                    && CanonicalSnapshotId(GetString(currentStatus, "snapshot_id", string.Empty)) != snapshotId))
             {
                 return StaleOffsiteStatus(
                     result,
@@ -1790,15 +1796,9 @@ namespace ResticBackuper.Dashboard
             {
                 return false;
             }
-            if (!requireSnapshot)
-            {
-                string currentSnapshot = CanonicalSnapshotId(
-                    GetString(document, "snapshot_id", string.Empty));
-                return string.IsNullOrEmpty(currentSnapshot)
-                    || currentSnapshot == snapshotId;
-            }
-            return CanonicalSnapshotId(
-                GetString(document, "snapshot_id", string.Empty)) == snapshotId;
+            return !requireSnapshot
+                || CanonicalSnapshotId(
+                    GetString(document, "snapshot_id", string.Empty)) == snapshotId;
         }
 
         private static bool TryGetJsonInteger(
