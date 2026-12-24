@@ -2013,8 +2013,9 @@ namespace ResticBackuper.Dashboard
                     webSourceDriveSerial.TryGetValue(source.SourcePath ?? string.Empty, out serial) && serial.Length > 0 &&
                     !string.Equals(serial, source.ExpectedVolumeSerial, StringComparison.OrdinalIgnoreCase);
                 item["driveChanged"] = driveChanged;
+                // A clean-up step leaves the Add folder button itself as it is, so it is asked about here too.
                 item["canAcceptDrive"] = driveChanged && EngineProfile.Current.AcceptsNewDrive &&
-                    addSourceButton != null && addSourceButton.IsEnabled;
+                    !retentionOperationInProgress && addSourceButton != null && addSourceButton.IsEnabled;
                 item["detail"] = source.RoleLabel + "  •  " + source.ShortPath;
                 result.Add(item);
             }

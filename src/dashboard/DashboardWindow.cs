@@ -6429,7 +6429,16 @@ namespace ResticBackuper.Dashboard
                 folderPath.Margin = new Thickness(0, 3, 0, 0);
                 folderDetails.Children.Add(folderPath);
             }
-            folder.Child = folderDetails;
+            // A drive can hold many folders (This is the new drive names them all): the list scrolls, so the buttons under it
+            // stay on the screen. It takes the keyboard only when there is more than one folder to scroll through.
+            ScrollViewer folderScroll = new ScrollViewer();
+            folderScroll.MaxHeight = 240;
+            folderScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            folderScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            folderScroll.Focusable = folders.Count > 1;
+            folderScroll.Content = folderDetails;
+            AutomationProperties.SetName(folderScroll, "Folders");
+            folder.Child = folderScroll;
             content.Children.Add(folder);
 
             StackPanel actions = new StackPanel();

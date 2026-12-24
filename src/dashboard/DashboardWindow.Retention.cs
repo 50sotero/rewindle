@@ -60,7 +60,7 @@ namespace ResticBackuper.Dashboard
         {
             "backupNow", "addSource", "browseSourcePicker", "validateSourcePath", "confirmSourcePicker", "removeSource",
             "retrySourceChange", "editSchedule", "changeRepository", "repairRepository", "reviewChanges", "openRestore",
-            "restoreFlowOpen", "checkReadiness", "togglePreview"
+            "restoreFlowOpen", "checkReadiness", "togglePreview", "acceptDrive"
         };
 
         private static readonly string[] RetentionBusyBlockedActions =
