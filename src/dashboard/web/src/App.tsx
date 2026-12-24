@@ -388,6 +388,8 @@ function Protection({ state, send, folders, setFolders, stale, staleSince, openR
   // The host puts the same sentence in the hero and in the repair note above it; say it once.
   const repairDuplicate = (state.recovery.repairNeeded && !!state.recovery.repairMessage && s.detail === state.recovery.repairMessage)
     || s.detail === state.recovery.pendingChange?.detail;
+  // The title is repeated the same way; the hero then says only what the unfinished change means.
+  const heroTitle = s.title === state.recovery.pendingChange?.title ? 'Backups are paused' : s.title;
   // The last run passed but something else needs attention (overdue, paused, a change review): its steps
   // are shown as that run's results, not as proof that the backup is current.
   const lastRunOnly = s.success && tone !== 'success';
@@ -449,7 +451,7 @@ function Protection({ state, send, folders, setFolders, stale, staleSince, openR
             {/* A heading, so the page's main status is a stop in the outline under its title, with the sections below at the same
                 level. Not a live region: useAnnouncements (in App) speaks the run reaching its next phase or ending, and it does
                 so on every page, where this hero exists only on Protection. */}
-            <h2 className="status-title">{(tone === 'danger' || tone === 'warning') && <span className="sr-only">Needs attention: </span>}{s.title}</h2>
+            <h2 className="status-title">{(tone === 'danger' || tone === 'warning') && <span className="sr-only">Needs attention: </span>}{heroTitle}</h2>
           </div>
           {s.detail && !repairDuplicate && <div className="status-detail">{s.detail}</div>}
           {/* What the colour above is about, when the host's title does not say it (see heroConcern). The container is always present, so a
