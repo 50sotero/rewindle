@@ -25,6 +25,11 @@ namespace Rewindle.Setup
         public string Schedule;
         public bool Vss = true;
         public bool StartBackup;
+        // The person gave the recovery key of the backups in Repository. The bridge adds its password, which is never an argument,
+        // and whoever runs the installer writes it to the file RecoveryKeyFile names.
+        public bool UseRecoveryKey;
+        public string RecoveryPassword;
+        public string RecoveryKeyFile;
     }
 
     // One line of the installer's progress file.
@@ -233,6 +238,9 @@ namespace Rewindle.Setup
             bool? start = Json.Bool(raw, "startBackup");
             inputs.StartBackup = start.HasValue && start.Value;
 
+            bool? useKey = Json.Bool(raw, "useRecoveryKey");
+            inputs.UseRecoveryKey = useKey.HasValue && useKey.Value;
+
             if (forInstall)
             {
                 if (inputs.Repository == null)
@@ -292,6 +300,12 @@ namespace Rewindle.Setup
             {
                 arguments.Add("-RepositoryAccess");
                 arguments.Add(inputs.RepositoryAccess);
+            }
+            // A fact about the backups there, not a choice about new ones: every plan carries it once it is given.
+            if (inputs.RecoveryKeyFile != null)
+            {
+                arguments.Add("-RecoveryKeyFile");
+                arguments.Add(inputs.RecoveryKeyFile);
             }
             if (inputs.Sources.Count > 0)
             {

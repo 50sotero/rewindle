@@ -994,9 +994,8 @@ class OptionalPasswordInstallerTests(unittest.TestCase):
         self.assertIn("if ($ExitCode -eq 7) {", body)
         # Backups with a password whose password this PC doesn't have: the one text of the plan, the preflight and the install.
         self.assertIn(
-            "return \"The backups in this location have a password that Rewindle doesn't have on this PC, so Setup can't continue "
-            "them. Choose another location for new backups. You can still restore files from these backups with their recovery "
-            "key.\"",
+            "return \"The backups in this location have a password that Rewindle doesn't have on this PC. To carry on with them, "
+            "give Setup their recovery key. Without it, choose another location for new backups.\"",
             self.defined["Get-PasswordUnavailableMessage"],
         )
 
@@ -1009,8 +1008,8 @@ class OptionalPasswordInstallerTests(unittest.TestCase):
             "Setup couldn't open the backups in this location to continue them. Check that the backup drive or Google Drive "
             "folder is connected and available, then try again. If they still can't be opened, they may be damaged: choose "
             "another location for new backups, and keep this folder until you've checked it.",
-            "The backups in this location have a password that Rewindle doesn't have on this PC, so Setup can't continue them. "
-            "Choose another location for new backups. You can still restore files from these backups with their recovery key.",
+            "The backups in this location have a password that Rewindle doesn't have on this PC. To carry on with them, give "
+            "Setup their recovery key. Without it, choose another location for new backups.",
             "Setup could not save the recovery tools.",
         ):
             self.assertIn(text, contract)
@@ -1059,8 +1058,14 @@ class OptionalPasswordInstallerTests(unittest.TestCase):
         guard = bindings.index("if ($script:repositoryAccessMode -cne 'no_password') {")
         self.assertLess(guard, bindings.index("Assert-NoReparsePath -Path $recoveryKey"))
         self.assertLess(guard, bindings.index("'recovery_key_path_unsafe'"))
-        # A stale key is held against the install only for backups known to have a password.
-        self.assertIn("if ($script:repositoryAccessMode -ceq 'password' -and -not (Test-Path -LiteralPath $secretFile -PathType Leaf)) {", bindings)
+        # A stale key is held against the install only for backups known to have a password, and not when their key is given
+        # or repository_password_unavailable speaks for them.
+        self.assertIn(
+            "if ($script:repositoryAccessMode -ceq 'password' -and -not (Test-Path -LiteralPath $secretFile -PathType Leaf) -and\n"
+            "                -not $invocationParameters.ContainsKey('RecoveryKeyFile') -and\n"
+            "                -not ($repositoryPreviouslyInitialized -and $script:existingRepositoryAccess -ceq 'password')) {",
+            bindings,
+        )
         self.assertIn(
             "if ($script:repositoryAccessMode -ceq 'no_password' -and $protectedBinding[1] -cin @('DPAPI credential', 'Recovery key')) { continue }",
             bindings,
@@ -1118,7 +1123,8 @@ class OptionalPasswordInstallerTests(unittest.TestCase):
         # The refusals bring their own ending, and the repository phase's default is not about an encrypted place.
         self.assertIn(
             "$refusal = ($code -ceq 'repository_access_mismatch' -or $code -ceq 'repository_access_unreadable' "
-            "-or $code -ceq 'repository_password_unavailable')",
+            "-or $code -ceq 'repository_password_unavailable' -or $code -ceq 'recovery_key_rejected' "
+            "-or $code -ceq 'recovery_key_conflict')",
             failure,
         )
         self.assertIn("if ($phase -ceq 'repository' -and $script:repositoryAccessMode -cne 'password') {", failure)

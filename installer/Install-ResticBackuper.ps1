@@ -8,6 +8,9 @@ param(
     # Assert-RepositoryAccessValue checks the exact spelling.
     [ValidateSet('password', 'no_password')]
     [string]$RepositoryAccess,
+    # The recovery key of backups already in the chosen folder (the file Setup saves, or one with its Repository: and Password:
+    # lines), so that a new PC carries on with them. Only its path is ever on a command line, and only the installed program reads it.
+    [string]$RecoveryKeyFile,
     [string]$DriveFsMyDriveRoot,
     [string]$DriveFsCacheDirectory,
     [string]$SourceList,
@@ -679,6 +682,9 @@ function Invoke-SelfElevation {
     if ($invocationParameters.ContainsKey('RepositoryAccess')) {
         $arguments += @('-RepositoryAccess', (Quote-ProcessArgument $RepositoryAccess))
     }
+    if ($invocationParameters.ContainsKey('RecoveryKeyFile')) {
+        $arguments += @('-RecoveryKeyFile', (Quote-ProcessArgument $RecoveryKeyFile))
+    }
     if ($invocationParameters.ContainsKey('Repository')) {
         $arguments += @('-Repository', (Quote-ProcessArgument $Repository))
     }
@@ -1338,7 +1344,9 @@ function Assert-Payload {
 function Assert-RecoveryToolsCompatible {
     param(
         [string]$Path,
-        [string]$RepositoryPath
+        [string]$RepositoryPath,
+        # A plan may not look into the backup folder (another account's): it is taken to hold backups.
+        [switch]$RepositoryClosed
     )
     $friendly = 'The folder Rewindle keeps its recovery tools in (next to the backup folder) already holds files from something else. Choose a different backup folder.'
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
@@ -1368,16 +1376,20 @@ function Assert-RecoveryToolsCompatible {
     $utf8 = [Text.UTF8Encoding]::new($false)
     $manifest = [IO.File]::ReadAllText((Join-Path $Path 'recovery-manifest.json'), $utf8) | ConvertFrom-Json
     $recoveryConfig = [IO.File]::ReadAllText((Join-Path $Path 'backup-config.json'), $utf8) | ConvertFrom-Json
-    $named = Get-NormalizedPath ([string]$recoveryConfig.repository)
-    $chosen = Get-NormalizedPath $RepositoryPath
-    $valid = $manifest.schema_version -eq 1 -and (Get-NormalizedPath ([string]$manifest.repository)) -eq $named
-    # The same backup folder after Windows gave its drive a new letter: the same path after the letter, on the drive with
-    # the serial number these tools were made for.
-    $serial = $recoveryConfig.PSObject.Properties['repository_volume_serial']
-    $relettered = $valid -and $named -ne $chosen -and $named.Length -gt 2 -and $chosen.Length -gt 2 -and
-        $named.Substring(1) -eq $chosen.Substring(1) -and $null -ne $serial -and
-        [string]$serial.Value -eq (Get-RepositoryVolume -Path $RepositoryPath).serial
-    if (-not $valid -or ($named -ne $chosen -and -not $relettered)) {
+    # The same backup folder under another drive letter is its own too (Windows gave the drive a new one, or it came to a new
+    # PC): the same path after the letter, in a folder that holds backups or on the drive with the serial number these tools
+    # were made for.
+    $recorded = @([string]$manifest.repository, [string]$recoveryConfig.repository)
+    $valid = $manifest.schema_version -eq 1 -and
+        @($recorded | Where-Object { -not (Test-SameFolderPath -First $_ -Second $RepositoryPath -AnyDriveLetter) }).Count -eq 0
+    if ($valid -and @($recorded | Where-Object { -not (Test-SameFolderPath -First $_ -Second $RepositoryPath) }).Count -gt 0) {
+        $valid = $RepositoryClosed -or (Test-Path -LiteralPath (Join-Path $RepositoryPath 'config') -PathType Leaf)
+        if (-not $valid) {
+            $serial = $recoveryConfig.PSObject.Properties['repository_volume_serial']
+            $valid = $null -ne $serial -and [string]$serial.Value -eq (Get-RepositoryVolume -Path $RepositoryPath).serial
+        }
+    }
+    if (-not $valid) {
         Stop-InstallValidation -Code 'recovery_tools_conflict' -Field 'repository' -Message $friendly `
             -Console 'RecoveryTools belongs to another repository or has invalid metadata.' -Path $Path
     }
@@ -2466,11 +2478,17 @@ function Get-KeptRepository {
 }
 
 # Whether two folder paths name the same folder (Windows compares names without regard to case); a path that isn't one is
-# never the same.
+# never the same. With -AnyDriveLetter the letter is not compared: a drive can have another one on another PC.
 function Test-SameFolderPath {
-    param([string]$First, [string]$Second)
+    param([string]$First, [string]$Second, [switch]$AnyDriveLetter)
     try {
-        return [string]::Equals((Get-NormalizedPath -Path $First), (Get-NormalizedPath -Path $Second), [StringComparison]::OrdinalIgnoreCase)
+        $one = Get-NormalizedPath -Path $First
+        $other = Get-NormalizedPath -Path $Second
+        if ($AnyDriveLetter -and $one -match '^[A-Za-z]:' -and $other -match '^[A-Za-z]:') {
+            $one = $one.Substring(2)
+            $other = $other.Substring(2)
+        }
+        return [string]::Equals($one, $other, [StringComparison]::OrdinalIgnoreCase)
     }
     catch {
         return $false
@@ -2493,7 +2511,7 @@ function Get-RecoveryToolsRepositoryAccess {
             $document = [IO.File]::ReadAllText($path, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
             if ($null -eq $document -or $document -isnot [Management.Automation.PSCustomObject]) { return 'unknown' }
             $folder = $document.PSObject.Properties['repository']
-            if ($null -eq $folder -or $folder.Value -isnot [string] -or -not (Test-SameFolderPath -First $folder.Value -Second $repositoryPath)) { return 'unknown' }
+            if ($null -eq $folder -or $folder.Value -isnot [string] -or -not (Test-SameFolderPath -First $folder.Value -Second $repositoryPath -AnyDriveLetter)) { return 'unknown' }
             $access = Get-RecordedRepositoryAccess -Record $document
             if ($null -eq $access) { return 'unknown' }
             $answers += $access
@@ -2577,20 +2595,23 @@ function Assert-NoPendingKeyChange {
 # (nothing has been started yet); the install's refusal (initializer exit 7) adds the ending of the others. It is defined here,
 # before the plan-only exit, because a plan says it too.
 function Get-PasswordUnavailableMessage {
-    return "The backups in this location have a password that Rewindle doesn't have on this PC, so Setup can't continue them. Choose another location for new backups. You can still restore files from these backups with their recovery key."
+    return "The backups in this location have a password that Rewindle doesn't have on this PC. To carry on with them, give Setup their recovery key. Without it, choose another location for new backups."
 }
 
-# Backups with a password can be carried on only with the password this PC stored for them. When the folder holds backups that
-# are recorded as having one and that password is not here (they were made on another PC, or the state folder was moved aside),
-# nothing in Setup could open them and a new password would not either, so the plan and the install's preflight say so now,
-# before anything is changed. Only backups recorded as having a password count: backups no record describes are asked about
+# Backups with a password can be carried on only with the password this PC stored for them, or with their recovery key
+# (-RecoveryKeyFile, which the install checks against them). When the folder holds backups that are recorded as having one and
+# neither is here (they were made on another PC, or the state folder was moved aside), nothing in Setup could open them and a
+# new password would not either, so the plan and the install's preflight say so now, before anything is changed. Only backups
+# recorded as having a password count: backups no record describes are asked about
 # later (the initializer refuses them with exit 7), and a choice of no password is checked against the backups themselves.
 function Assert-PasswordAvailable {
     if ($script:repositoryAccessMode -cne 'password' -or $script:existingRepositoryAccess -cne 'password') { return }
     if (-not $repositoryPreviouslyInitialized) { return }
     if (Test-Path -LiteralPath $secretFile -PathType Leaf) { return }
+    if ($invocationParameters.ContainsKey('RecoveryKeyFile')) { return }
     Stop-InstallValidation -Code 'repository_password_unavailable' -Field 'repository' -Path $repositoryPath `
-        -Message (Get-PasswordUnavailableMessage)
+        -Message (Get-PasswordUnavailableMessage) `
+        -Console "The password of the backups in $repositoryPath is not stored on this PC. To carry on with them, run this installer again with -RecoveryKeyFile and the full path of their recovery key file."
 }
 
 # Decides how Restic opens this install's backups (see Get-RepositoryAccessDecision) and records what it found. A plan runs it as
@@ -2868,6 +2889,35 @@ function Get-RepositoryInput {
     }
 }
 
+# Whether there is a folder here that this account may not look into.
+function Test-FolderClosed {
+    param([string]$Path)
+    try {
+        if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $false }
+        $null = @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop | Select-Object -First 1)
+        return $false
+    }
+    catch [UnauthorizedAccessException] { return $true }
+    catch { return $false }
+}
+
+function Assert-RecoveryKeyFileValue {
+    if (-not $invocationParameters.ContainsKey('RecoveryKeyFile')) { return }
+    $usable = $false
+    try {
+        if ($RecoveryKeyFile -match '^[A-Za-z]:\\' -and (Test-Path -LiteralPath $RecoveryKeyFile -PathType Leaf)) {
+            $item = Get-Item -LiteralPath $RecoveryKeyFile -Force
+            $usable = -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $item.Length -le 64KB
+        }
+    }
+    catch { $usable = $false }
+    if (-not $usable) {
+        Stop-InstallValidation -Code 'recovery_key_file_invalid' -Field 'repository' `
+            -Message "Setup can't read that recovery key file. Choose the file again, from a drive with a letter." `
+            -Console '-RecoveryKeyFile must be the full path of a recovery key file (a normal file of at most 64 KB).'
+    }
+}
+
 function Resolve-RepositorySelection {
     Get-RepositoryInput
     $script:repositoryPath = Resolve-InputPath -Path $Repository -Field 'repository' `
@@ -2907,11 +2957,17 @@ function Resolve-RepositorySelection {
                 -Console "Repository overlaps a protected ResticBackuper path: $protectedPath" -Path $repositoryPath
         }
     }
+    # A plan runs without administrator rights, and backups that another PC or Windows account set up are closed to it: their
+    # folder and the recovery tools beside it name only that account and Administrators. Either may have been opened since
+    # (Explorer's "Continue"), renamed or left behind. What is in a closed one is left for the install, which runs as an
+    # administrator and checks it all then; a closed backup folder is taken to hold backups.
+    $repositoryClosed = $PlanOnly -and (Test-FolderClosed -Path $repositoryPath)
+    $toolsClosed = $PlanOnly -and (Test-FolderClosed -Path $recoveryTools)
     $linkMessage = "The backup folder, or a folder above it, is a shortcut-like link that Rewindle won't follow. Choose a normal folder."
-    Assert-NoReparsePath -Path $repositoryPath -Recurse -Code 'repository_has_reparse_point' -Field 'repository' -Message $linkMessage
+    Assert-NoReparsePath -Path $repositoryPath -Recurse:(-not $repositoryClosed) -Code 'repository_has_reparse_point' -Field 'repository' -Message $linkMessage
     Assert-NoReparsePath -Path $repositoryParent -Code 'repository_has_reparse_point' -Field 'repository' -Message $linkMessage
     $protectedLinkMessage = "A folder Rewindle needs to protect contains a link, so setup can't use it safely. Remove the link or choose a different backup folder."
-    Assert-NoReparsePath -Path $recoveryTools -Recurse -Code 'protected_path_reparse_point' -Field 'environment' -Message $protectedLinkMessage
+    Assert-NoReparsePath -Path $recoveryTools -Recurse:(-not $toolsClosed) -Code 'protected_path_reparse_point' -Field 'environment' -Message $protectedLinkMessage
     Assert-NoReparsePath -Path $installRoot -Code 'protected_path_reparse_point' -Field 'environment' -Message $protectedLinkMessage
     Assert-NoReparsePath -Path $stateRoot -Recurse -Code 'protected_path_reparse_point' -Field 'environment' -Message $protectedLinkMessage
     if ($RepositoryStorageMode -eq 'google_drivefs_stream') {
@@ -2931,14 +2987,21 @@ function Resolve-RepositorySelection {
                 -Message "'$existingDirectory' is a file or a link where Rewindle needs a normal folder."
         }
     }
-    Assert-RecoveryToolsCompatible -Path $recoveryTools -RepositoryPath $repositoryPath
-    $script:repositoryPreviouslyInitialized = Test-Path -LiteralPath (Join-Path $repositoryPath 'config') -PathType Leaf
+    if (-not $toolsClosed) {
+        Assert-RecoveryToolsCompatible -Path $recoveryTools -RepositoryPath $repositoryPath -RepositoryClosed:$repositoryClosed
+    }
+    $script:repositoryPreviouslyInitialized = $repositoryClosed -or (Test-Path -LiteralPath (Join-Path $repositoryPath 'config') -PathType Leaf)
     if ((Test-Path -LiteralPath $repositoryPath -PathType Container) -and -not $repositoryPreviouslyInitialized) {
         if (@(Get-ChildItem -LiteralPath $repositoryPath -Force | Select-Object -First 1).Count -gt 0) {
             Stop-InstallValidation -Code 'repository_not_empty' -Field 'repository' `
                 -Message "The backup folder '$repositoryPath' already contains other files. Choose an empty or new folder." `
                 -Console "Repository path is nonempty but is not a Restic repository: $repositoryPath" -Path $repositoryPath
         }
+    }
+    if ($invocationParameters.ContainsKey('RecoveryKeyFile') -and -not $repositoryPreviouslyInitialized) {
+        Stop-InstallValidation -Code 'recovery_key_without_backups' -Field 'repository' -Path $repositoryPath `
+            -Message "There are no backups in this folder for the recovery key to open. Choose the folder that holds your backups." `
+            -Console "-RecoveryKeyFile was given, but $repositoryPath holds no backups."
     }
 }
 
@@ -3433,7 +3496,11 @@ function Resolve-ProtectedBindings {
                     -Message "Something other than a file is where Rewindle keeps the recovery key in your profile folder ($recoveryKey)." `
                     -Console "Recovery key path is not a regular file: $recoveryKey" -Path $recoveryKey
             }
-            if ($script:repositoryAccessMode -ceq 'password' -and -not (Test-Path -LiteralPath $secretFile -PathType Leaf)) {
+            # Not when the person gives the key of the backups here, nor over backups recorded with a password, which
+            # repository_password_unavailable speaks for.
+            if ($script:repositoryAccessMode -ceq 'password' -and -not (Test-Path -LiteralPath $secretFile -PathType Leaf) -and
+                -not $invocationParameters.ContainsKey('RecoveryKeyFile') -and
+                -not ($repositoryPreviouslyInitialized -and $script:existingRepositoryAccess -ceq 'password')) {
                 Stop-InstallValidation -Code 'recovery_key_stale' -Field 'environment' `
                     -Message "A recovery key from an earlier setup is still in your profile folder, but the password that goes with it is gone. Move that file somewhere safe, then run setup again." `
                     -Console "A recovery key already exists but the matching DPAPI credential is absent. Move the stale key aside only after identifying it: $recoveryKey" -Path $recoveryKey
@@ -3773,6 +3840,7 @@ function Invoke-PlanMode {
     $storageOk = Invoke-PlanStage -Field 'storage_mode' { Resolve-StorageSettings }
     # Reported whether or not the backup folder is understood (Resolve-RepositoryAccess checks it again; the plan lists it once).
     [void](Invoke-PlanStage -Field 'repository' { Assert-RepositoryAccessValue })
+    [void](Invoke-PlanStage -Field 'repository' { Assert-RecoveryKeyFileValue })
     $repositoryOk = $false
     if ($storageOk -or $RepositoryStorageMode -eq 'local_ntfs') {
         $repositoryOk = Invoke-PlanStage -Field 'repository' { Resolve-RepositorySelection }
@@ -4099,9 +4167,69 @@ function Invoke-RepositoryAccessQuestion {
     }
 }
 
+# Backups already in the folder carry on as the backup plan they were made as, so that Rewindle goes on listing every earlier day
+# (it lists only its own plan's) instead of starting a second history beside them. A PC with no plan record of its own takes theirs:
+# a new PC, and also a reinstall before the first backup or a new try after a failed install, which may have saved the password
+# already (only a backup writes the record). The installed program reads the plans: with the recovery key, with the password saved
+# here, or without a password when the backups have none. Returns the plan and generation to write, or $null to leave them as they
+# are (no backups there, no plan among them, nothing here opens them, or this PC's own plan is already the one to go on with).
+function Get-ExistingBackupPlan {
+    if (-not $repositoryPreviouslyInitialized) { return $null }
+    $withPassword = $script:repositoryAccessMode -ceq 'password'
+    $withKey = $withPassword -and $invocationParameters.ContainsKey('RecoveryKeyFile')
+    # A PC with a plan record keeps that plan; only with a recovery key, which another PC may have used, is its generation looked up.
+    if ($null -ne $preservedPlan -and -not $withKey) { return $null }
+    $withSaved = $withPassword -and -not $withKey
+    if ($withSaved -and -not (Test-Path -LiteralPath $secretFile -PathType Leaf)) { return $null }
+    $report = Join-Path $script:protectedTemporaryFolder 'existing-backups.json'
+    $arguments = @('-I', '-S', '-B', $initializer, '--inspect-backups', '--repository', $repositoryPath,
+        '--restic', (Join-Path $installRoot 'restic.exe'), '--report', $report)
+    if ($withKey) {
+        $arguments += @('--recovery-key-file', $RecoveryKeyFile, '--secret-file', $secretFile, '--profile-key', $recoveryKey)
+    }
+    elseif ($withSaved) {
+        $arguments += @('--secret-file', $secretFile, '--profile-key', $recoveryKey)
+    }
+    $inspectExit = Invoke-ProtectedPython -Python $python -WorkingDirectory $installRoot `
+        -TemporaryDirectory $script:protectedTemporaryFolder -Arguments $arguments
+    if ($inspectExit -ne 0) {
+        # Without a key, backups whose plans can't be read start a plan of their own; the initializer checks them next, and
+        # refuses them when the password saved here is not theirs.
+        if (-not $withKey) { return $null }
+        Stop-ExistingBackupsRefusal -ExitCode $inspectExit
+    }
+    $plans = @((Get-Content -LiteralPath $report -Raw | ConvertFrom-Json).plans)
+    if ($plans.Count -eq 0) { return $null }
+    if ($null -eq $preservedPlan) {
+        return [pscustomobject]@{ plan_id = [string]$plans[0].plan_id; config_generation = [long]$plans[0].highest_generation + 1 }
+    }
+    # This PC has a plan of its own, and the engine refuses any other while its state is kept.
+    $own = @($plans | Where-Object { $_.plan_id -ceq $preservedPlan.plan_id })
+    if ($own.Count -eq 0) { Stop-ExistingBackupsRefusal -ExitCode 10 }
+    if ([long]$own[0].highest_generation -le [long]$preservedPlan.config_generation) { return $null }
+    return [pscustomobject]@{ plan_id = $preservedPlan.plan_id; config_generation = [long]$own[0].highest_generation + 1 }
+}
+
+# Ends the install for what the initializer answered about backups and their recovery key (exit 8, 9 or 10, else: not readable).
+function Stop-ExistingBackupsRefusal {
+    param([int]$ExitCode)
+    $console = "The backups in $repositoryPath can't be carried on with (exit code $ExitCode)."
+    if ($ExitCode -eq 8) {
+        Stop-InstallValidation -Code 'recovery_key_rejected' -Field 'repository' -Path $repositoryPath -Console $console `
+            -Message (Get-RepositoryAccessRefusalMessage -ExitCode 8 -Source $script:repositoryAccessSource)
+    }
+    if ($ExitCode -eq 9 -or $ExitCode -eq 10) {
+        Stop-InstallValidation -Code 'recovery_key_conflict' -Field 'repository' -Path $repositoryPath -Console $console `
+            -Message (Get-RepositoryAccessRefusalMessage -ExitCode $ExitCode -Source $script:repositoryAccessSource)
+    }
+    Stop-InstallValidation -Code 'repository_access_unreadable' -Field 'repository' -Path $repositoryPath -Console $console `
+        -Message (Get-RepositoryAccessRefusalMessage -ExitCode 6 -Source $script:repositoryAccessSource)
+}
+
 # What Setup says when the backups don't open the way this install expects (initializer exit 4 or 5), can't be opened at all
-# (exit 6) or need a password this PC doesn't have (exit 7). Every one of these ends the install with nothing changed; the
-# sentence says so, and the failure helper leaves it as it is instead of adding a generic tail.
+# (exit 6), need a password this PC doesn't have (exit 7), or a recovery key given for them is refused (exit 8, 9 or 10).
+# Every one of these ends the install with nothing changed; the sentence says so, and the failure helper leaves it as it is
+# instead of adding a generic tail.
 function Get-RepositoryAccessRefusalMessage {
     param([int]$ExitCode, [string]$Source)
     $ending = ' Setup undid its changes, and your backups were not touched.'
@@ -4110,6 +4238,15 @@ function Get-RepositoryAccessRefusalMessage {
     }
     if ($ExitCode -eq 7) {
         return "$(Get-PasswordUnavailableMessage)$ending"
+    }
+    if ($ExitCode -eq 8) {
+        return "That recovery key doesn't open the backups in this location. Check that you chose the recovery key of these backups, and the folder that holds them.$ending"
+    }
+    if ($ExitCode -eq 9) {
+        return "Your user folder already holds the recovery key of other backups ($recoveryKey). Move that file somewhere safe, then run Setup again.$ending"
+    }
+    if ($ExitCode -eq 10) {
+        return "This PC still keeps the settings of other backups, so Setup can't carry on with these. Move the folder $stateRoot somewhere else, then run Setup again.$ending"
     }
     if ($Source -ceq 'recorded' -or $Source -ceq 'detected') {
         return "These backups no longer match what Setup recorded for them, usually because they were changed outside Rewindle. Setup can't carry on with them here. Choose another location, or see Switching an existing backup in SECURITY.md on Rewindle's GitHub page.$ending"
@@ -4237,7 +4374,7 @@ function Write-InstallFailure {
     # and left the backups alone, so they take no generic tail; with program files left behind that ending is swapped for the
     # leftover sentence. Everything else keeps the wording it always had for backups with a password; for backups without one,
     # or when it is not known, there is no recovery key to mention.
-    $refusal = ($code -ceq 'repository_access_mismatch' -or $code -ceq 'repository_access_unreadable' -or $code -ceq 'repository_password_unavailable')
+    $refusal = ($code -ceq 'repository_access_mismatch' -or $code -ceq 'repository_access_unreadable' -or $code -ceq 'repository_password_unavailable' -or $code -ceq 'recovery_key_rejected' -or $code -ceq 'recovery_key_conflict')
     $refusalEnding = ' Setup undid its changes, and your backups were not touched.'
     if ($RolledBack -and $Leftover) {
         # The program folder is still there, so a new install refuses until it is removed; say how, in Setup's own words.
@@ -4333,6 +4470,7 @@ function Invoke-InstallPreflight {
     Start-InstallPhase 'preflight'
     Assert-ScheduleValue
     Assert-RepositoryAccessValue
+    Assert-RecoveryKeyFileValue
     Assert-MicrosoftSignedExecutable -Path $windowsPowerShell
     Assert-MicrosoftSignedExecutable -Path $icacls
     Assert-DotNetFramework48
@@ -4682,6 +4820,7 @@ try {
     if ($script:repositoryAccessMode -cnotin @('password', 'no_password')) {
         throw 'Setup could not tell how the backups in this location are opened.'
     }
+    $existingPlan = Get-ExistingBackupPlan
 
     $stateDirectory = $stateRoot
     $configPath = Join-Path $installRoot 'backup-config.json'
@@ -4734,6 +4873,10 @@ try {
         $configuration['config_generation'] = Get-ContinuedConfigGeneration -PreservedPlan $preservedPlan `
             -Configuration $configuration -RepositoryKept $repositoryPreviouslyInitialized
     }
+    if ($null -ne $existingPlan) {
+        $configuration['plan_id'] = $existingPlan.plan_id
+        $configuration['config_generation'] = $existingPlan.config_generation
+    }
     Write-Utf8NoBom -Path $configPath -Text ($configuration | ConvertTo-Json -Depth 5)
     $runtimeManifest = New-RuntimeManifest -Root $installRoot -Version $version
     Complete-InstallPhase 'payload'
@@ -4775,9 +4918,17 @@ try {
     else {
         Start-InstallPhase 'credential'
     }
+    $initializerArguments = @('-I', '-S', '-B', $initializer, '--config', $configPath)
+    if ($script:repositoryAccessMode -ceq 'password' -and $invocationParameters.ContainsKey('RecoveryKeyFile')) {
+        # The initializer stores the key's password for this account, once it has checked that it opens the backups.
+        $initializerArguments += @('--recovery-key-file', $RecoveryKeyFile)
+    }
     $initializerExit = Invoke-ProtectedPython -Python $python -WorkingDirectory $installRoot `
         -TemporaryDirectory $script:protectedTemporaryFolder `
-        -Arguments @('-I', '-S', '-B', $initializer, '--config', $configPath)
+        -Arguments $initializerArguments
+    if ($initializerExit -ge 8 -and $initializerExit -le 10) {
+        Stop-ExistingBackupsRefusal -ExitCode $initializerExit
+    }
     if ($initializerExit -eq 4 -or $initializerExit -eq 5) {
         # The backups open the other way from the one chosen (or recorded); nothing was changed, and nothing ever is.
         Stop-InstallValidation -Code 'repository_access_mismatch' -Field 'repository' -Path $repositoryPath `
@@ -4795,7 +4946,7 @@ try {
             -Message (Get-RepositoryAccessRefusalMessage -ExitCode $initializerExit -Source $script:repositoryAccessSource) `
             -Console "The backups in $repositoryPath have a password that is not stored on this PC (exit code $initializerExit)."
     }
-    if ($initializerExit -eq 8) {
+    if ($initializerExit -eq 11) {
         # An unfinished key change in the kept state that could neither be finished nor put back.
         Stop-InstallValidation -Code 'repository_access_rotation_pending' -Field 'repository' -Path $stateRoot `
             -Message "An unfinished change to the keys of earlier backups is waiting, and Setup couldn't finish it. Connect the drive those backups are on and run Setup again, or move the folder $stateRoot aside first." `

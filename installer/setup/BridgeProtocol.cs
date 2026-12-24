@@ -28,6 +28,7 @@ namespace Rewindle.Setup
             "getPlan",
             "browseFolder",
             "browseRepositoryFolder",
+            "setRecoveryKey",
             "measureFolders",
             "cancelMeasure",
             "install",

@@ -49,11 +49,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File Install-ResticBackuper.p
     [-Repository <path>] [-RepositoryStorageMode local_ntfs|google_drivefs_stream] [-DriveFsMyDriveRoot <path>]
     [-SourceList "<p1>;<p2>"] [-Schedule HH:mm] [-DisableVss]
     [-MinimumFreeGiB <n>] [-DriveFsCacheDirectory <path>] [-SkipDashboard] [-RepositoryAccess password|no_password]
+    [-RecoveryKeyFile <path>]
 ```
 
-The last line lists optional parameters beyond the minimal set; they mean what they mean for a real install, and a plan
-should be given the same ones the install will get. `-RepositoryAccess` says whether new backups have a password (section 2.8). `-Unattended`, `-StartBackup` and `-ExpectedUserSid` are accepted and
-ignored. `-ProgressPath` is refused.
+The last two lines list optional parameters beyond the minimal set; they mean what they mean for a real install, and a plan
+should be given the same ones the install will get. `-RepositoryAccess` says whether new backups have a password (section 2.8),
+and `-RecoveryKeyFile` gives the recovery key of backups already in the folder (section 2.9). `-Unattended`, `-StartBackup`
+and `-ExpectedUserSid` are accepted and ignored. `-ProgressPath` is refused.
 
 ### 2.1 Guarantees
 
@@ -203,7 +205,7 @@ below, and the console shows the text the installer has always shown for it.
 | `state_folder_untrusted` | environment | `C:\ProgramData\ResticBackuper` exists but Administrators or SYSTEM don't own it. Any account can create a folder there, so nothing in it is read or used, with or without a stored password; moving it away is left to the user. When plan mode can't read the owner, the install checks it (and refuses an owner it can't read); the install checks again just before it uses the folder. |
 | `start_menu_shortcut_exists` | environment | `ResticBackuper.lnk` exists in the Start menu (only matters with the dashboard). |
 | `task_name_in_use` | environment | A scheduled task named `ResticBackuper`, `ResticBackuperDashboard` or `ResticBackuperGoogleDriveSync` (a Google Drive verification task an earlier installation left behind) exists. `path` is the task name. Without elevation, tasks of other accounts may be invisible; the install checks again. |
-| `recovery_key_stale` | environment | `%USERPROFILE%\ResticBackuper-RecoveryKey.txt` exists but the stored password it belongs to does not, and the backups have a password (never for backups without a password, or while it is not yet known which kind they are). |
+| `recovery_key_stale` | environment | `%USERPROFILE%\ResticBackuper-RecoveryKey.txt` exists but the stored password it belongs to does not, and the backups have a password (never for backups without a password, or while it is not yet known which kind they are). Not raised with `-RecoveryKeyFile`, or for a folder whose backups are recorded as having a password (`repository_password_unavailable` speaks for those). |
 | `recovery_key_path_unsafe` | environment | The recovery key path is a link or a folder (not checked for backups without a password, which have no recovery key). |
 | `protected_path_reparse_point` | environment | A link or junction sits in Rewindle's own folders (Program Files, ProgramData, the recovery-tools folder), or, at the `permissions` phase, in or above any folder Setup is about to protect, the backup folder included. |
 | `protected_path_not_directory` | environment | A file or link stands where a Rewindle folder belongs. |
@@ -221,14 +223,18 @@ below, and the console shows the text the installer has always shown for it.
 | `repository_has_reparse_point` | repository | The folder or a folder above it is a link or junction. |
 | `repository_not_a_folder` | repository | The path is a file or a link. |
 | `repository_not_empty` | repository | The folder holds files but is not a Restic repository. |
-| `recovery_tools_conflict` | repository | The `RecoveryTools` folder next to the repository holds something that is not Rewindle's, or another backup folder's. The tools of this folder from before its drive got a new letter (same path after the letter, same volume serial number) are accepted. |
+| `recovery_tools_conflict` | repository | The `RecoveryTools` folder next to the repository holds something that is not Rewindle's, or another backup folder's. Tools naming this folder under another drive letter (the same path after the letter) are its own when the folder holds backups, as on a new PC, or when the drive has the volume serial number they were made for. |
 | `repository_not_in_drivefs` | repository | Google Drive mode, but the folder is not inside `G:\My Drive`. |
 | `repository_drive_unavailable` | repository | The drive is not ready, or is not a fixed or removable drive. |
 | `repository_not_ntfs` | repository | Local mode on a drive that is not NTFS. |
 | `repository_low_space` | repository | The drive has less than `-MinimumFreeGiB` free and the folder holds no backups yet. Backups already there are reconnected instead, with the warning `repository_low_free_space`. |
 | `repository_access_invalid` | repository | `-RepositoryAccess` is not exactly `password` or `no_password` in lower case (Windows PowerShell accepts other capitals for a parameter, but every part of Rewindle that reads the configuration refuses them). |
-| `repository_access_rotation_pending` | repository | The state folder an earlier installation kept holds an unfinished change to the keys of earlier backups (`credential-rotation.journal.json`) that this installation cannot finish: the choice is `no_password`, which only a password can finish, or it is `password` and the change belongs to other backups and could be neither finished nor put back (the initializer's exit 8). `path` is the state folder. With `no_password` the message says to finish it with a password, or to move the folder aside to start new backups without one; otherwise it says to connect the drive those backups are on and run Setup again, or move the folder aside first. |
-| `repository_password_unavailable` | repository | The choice is `password`, the recovery tools beside the backup folder record its backups as having a password (their `backup-config.json` and `recovery-manifest.json` both name this folder and agree: `resolved.existing_repository_access` is `password`), the folder holds backups (a Restic `config` file) and the stored password file (`C:\ProgramData\ResticBackuper\repository-password.dpapi.json`) is not there, so these backups can't be continued and a new password would not open them. The kept record of an earlier installation never raises it on its own: a record that names the folder as having a password counts only while the stored password file exists (`Get-KeptRepository` drops it otherwise, as it does for `kept_repository`), and with the file there nothing is unavailable; once it is dropped, the recovery tools' record decides. `path` is the backup folder. The message is "The backups in this location have a password that Rewindle doesn't have on this PC, so Setup can't continue them. Choose another location for new backups. You can still restore files from these backups with their recovery key." It is reported before anything is changed, by a plan and by an install's preflight, and it carries no "Setup undid its changes" ending. Never raised for a choice of `no_password` (the install asks the backups themselves), for backups no record describes (`existing_repository_access` is `unknown`: the install asks them, and its initializer refuses with exit 7 if they need a password this PC lacks), or when the stored password exists. |
+| `repository_access_rotation_pending` | repository | The state folder an earlier installation kept holds an unfinished change to the keys of earlier backups (`credential-rotation.journal.json`) that this installation cannot finish: the choice is `no_password`, which only a password can finish, or it is `password` and the change belongs to other backups and could be neither finished nor put back (the initializer's exit 11). `path` is the state folder. With `no_password` the message says to finish it with a password, or to move the folder aside to start new backups without one; otherwise it says to connect the drive those backups are on and run Setup again, or move the folder aside first. |
+| `repository_password_unavailable` | repository | The choice is `password`, the recovery tools beside the backup folder record its backups as having a password (their `backup-config.json` and `recovery-manifest.json` both name this folder and agree: `resolved.existing_repository_access` is `password`), the folder holds backups (a Restic `config` file), the stored password file (`C:\ProgramData\ResticBackuper\repository-password.dpapi.json`) is not there and no `-RecoveryKeyFile` was given, so these backups can't be continued and a new password would not open them. The kept record of an earlier installation never raises it on its own: a record that names the folder as having a password counts only while the stored password file exists (`Get-KeptRepository` drops it otherwise, as it does for `kept_repository`), and with the file there nothing is unavailable; once it is dropped, the recovery tools' record decides. `path` is the backup folder. The message is "The backups in this location have a password that Rewindle doesn't have on this PC. To carry on with them, give Setup their recovery key. Without it, choose another location for new backups." It is reported before anything is changed, by a plan and by an install's preflight, and it carries no "Setup undid its changes" ending. Never raised for a choice of `no_password` (the install asks the backups themselves), for backups no record describes (`existing_repository_access` is `unknown`: the install asks them, and its initializer refuses with exit 7 if they need a password this PC lacks and no key was given), or when the stored password exists. |
+| `recovery_key_file_invalid` | repository | `-RecoveryKeyFile` is not the full path (with a drive letter) of a normal file of at most 64 KB. |
+| `recovery_key_without_backups` | repository | `-RecoveryKeyFile` was given for a folder that holds no backups. |
+| `recovery_key_rejected` | repository | Install only: the file is not a recovery key, or its password does not open the backups in the folder. |
+| `recovery_key_conflict` | repository | Install only: this account or PC already belongs to other backups, so nothing is replaced. The profile folder holds a recovery key with another password, the state folder holds a saved password that does not open these backups, or the state folder holds a backup plan that none of these backups belongs to. The message names the file or folder to move aside. |
 | `account_not_administrator` | environment | The account is not a member of Administrators (elevated or not). Plan mode reports it, and a run stops before asking Windows for approval, since only the account itself can approve. |
 | `sources_required` | sources | No source folder. |
 | `source_not_absolute` | sources | A source is not a full path. `path` is it. |
@@ -303,6 +309,13 @@ example `NTFS`, `exFAT`, `FAT32`, `ReFS`), `drive_type` (`fixed`, `removable`, `
 
 ### 2.6 What a plan does not do
 
+A folder of backups that another PC or Windows account set up lets only that account and Administrators in, and so does the
+`RecoveryTools` folder beside it; either may have been opened for this account since. When the plan's account may not look
+into the backup folder, the plan takes it to hold backups (`repository_exists`; `existing_repository_access` is what recovery
+tools it can read record, else `unknown`). A closed `RecoveryTools` folder is not read. What is in a closed folder is left to
+the install, which runs as an administrator and checks it all, and can still refuse it (`repository_not_empty`,
+`recovery_tools_conflict`).
+
 A plan does not read your files to size them (`estimated_source_bytes` stays null), does not run Restic, and does not
 look inside a repository except to see whether it is empty, already a Restic repository, or (in Google Drive mode) holds an
 object of 4 GiB or more. That last scan walks every file of an existing repository, which can take a while for a large one on
@@ -345,6 +358,26 @@ password file is there); the `backup-config.json` and `recovery-manifest.json` i
 holds a Restic `config` file, and null when it holds none. A record that doesn't say means `password`; a record that names anything
 else is ignored (in the kept state) or makes the answer `unknown` (in the recovery tools). A wizard should offer the choice only when `existing_repository_access` is null (and may send
 `-RepositoryAccess` only then), and otherwise tell the person that their backups keep the way they are opened.
+
+### 2.9 Carrying on with backups from another PC
+
+A new PC, or a reset one, has no stored password and no backup plan. Setup carries on with backups already in a folder like
+this:
+
+* **Backups with a password** need their recovery key: `-RecoveryKeyFile <full path>`, naming the file Setup saved
+  (`ResticBackuper-RecoveryKey.txt`) or any UTF-8 text file of at most 64 KB with one `Password:` line. Only the path is ever
+  on a command line. The script never reads what the file holds; the installed initializer does (`docs/engine-contract.md`,
+  section 11), checks that the password opens the backups, and stores it for the account (DPAPI). The install then writes this
+  account's recovery key with the same password, naming the folder as it is now.
+* **The backup plan.** After the program files are in place, the initializer lists the plans of the backups
+  (`--inspect-backups`, with the key, with the password stored on this PC, or without a password for backups that have
+  none). A PC with no plan record of its own takes the plan of the newest backup, in the generation after its highest, so
+  Rewindle lists every earlier day and the first backup starts a new generation. That is a new or reset PC, and also a
+  reinstall before the first backup, or another try after an install that failed once it had stored the password (only a
+  backup writes the record). A PC that kept its own plan goes on with it; with a key, in the generation after the highest one
+  among the backups when that is higher, and backups that hold other plans and not this PC's are refused
+  (`recovery_key_conflict`). Backups whose plans can't be read without a key start a plan of their own, as before; the
+  initializer then checks that they open.
 
 ## 3. Install with a progress feed
 
@@ -524,19 +557,21 @@ is left; reparse points are never followed or removed. Whether the folder is gon
 written. Only when the folder is gone does `error.message` end with "Setup undid
 its changes. Backups and the recovery key it had already created were kept." (for backups without a password, or when it is
 not known which kind they are, there is no recovery key to mention: "Setup undid its changes. Backups it had already created
-were kept."). The failures that say how the backups open, `repository_access_mismatch`, `repository_access_unreadable` and
-`repository_password_unavailable` below (the last as the initializer's refusal; its plan and preflight form carries no
-ending), end by themselves with "Setup undid its changes, and your backups were not touched." and take no other tail.
+were kept."). The failures that say how the backups open, `repository_access_mismatch`, `repository_access_unreadable`,
+`repository_password_unavailable` (as the initializer's refusal; its plan and preflight form carries no ending),
+`recovery_key_rejected` and `recovery_key_conflict` below, end by themselves with "Setup undid its changes, and your
+backups were not touched." and take no other tail.
 Otherwise it says that some program files could not be removed yet and tells the user to restart the PC, then run Setup again
 and choose **Reinstall or repair** (which runs the uninstaller first); the next plan reports `already_installed` until then.
 
 The installer reads the exit code of the engine's repository initializer (`docs/engine-contract.md`) like this: 4 or 5 is
-`repository_access_mismatch`, 6 is `repository_access_unreadable`, 7 is `repository_password_unavailable` and 8 is
-`repository_access_rotation_pending`. Each is a refusal that changes nothing and fails the phase that is running at that
-moment (`credential` for backups with a password, `repository` for backups without one). Any other exit code that is not 0
-is a failure of the phase named from what this run made on disk (`credential`, `repository` or `recovery_key`; backups that
-were in the folder before say nothing about how far it got), with that phase's own words, and `error.detail` ends with the
-initializer's own reason. Only
+`repository_access_mismatch`, 6 is `repository_access_unreadable`, 7 is `repository_password_unavailable`, 8 is
+`recovery_key_rejected`, 9 or 10 is `recovery_key_conflict` and 11 is `repository_access_rotation_pending` (with a recovery
+key, 6 and 8 to 10 can also end the `payload` phase, from the look at the plans of section 2.9). Each is a refusal that
+changes nothing and fails the phase that is running at that moment (`credential` for backups with a password, `repository`
+for backups without one). Any other exit code that is not 0 is a failure of the phase named from what this run made on disk
+(`credential`, `repository` or `recovery_key`; backups that were in the folder before say nothing about how far it got), with
+that phase's own words, and `error.detail` ends with the initializer's own reason. Only
 `repository_password_unavailable` also has a plan and preflight form (section 2.4); the other refusals are found by asking the
 backups, which only an install does.
 
@@ -554,7 +589,9 @@ In addition to the validation codes of section 2.4, `result.error.code` can be:
 | `repository_initialization_failed` | repository | Restic could not create or open the repository. For backups without a password, or when it is not known which kind they are, the message is "Setup could not create the backup location."; for a folder that already held backups it is "Setup could not carry on with the backups already in this location." |
 | `repository_access_mismatch` | credential or repository | The backups in the folder are opened the other way from the one chosen or recorded (the initializer refused with exit 4 or 5: "The backups in this location are protected by a password, but you chose no password...", or the reverse; when the choice came from a record or from asking the backups, "These backups no longer match what Setup recorded for them, usually because they were changed outside Rewindle. Setup can't carry on with them here. Choose another location, or see Switching an existing backup in SECURITY.md on Rewindle's GitHub page."). Each is followed by "Setup undid its changes, and your backups were not touched." `credential` for backups with a password, `repository` for backups without one. Nothing was changed. |
 | `repository_access_unreadable` | payload, credential or repository | Setup could not open the backups in the folder to find out how (the detection in `payload`), or to continue them (the initializer's exit 6; for backups with a password also when the backups hold no key at all): "Setup couldn't open the backups in this location to continue them. Check that the backup drive or Google Drive folder is connected and available, then try again. If they still can't be opened, they may be damaged: choose another location for new backups, and keep this folder until you've checked it." followed by "Setup undid its changes, and your backups were not touched." Nothing was changed. |
-| `repository_password_unavailable` | credential | The backups in the folder have a password and this PC has no saved password that opens them (the initializer's exit 7), found after the preflight (backups no record describes, or a saved password that does not open them): "The backups in this location have a password that Rewindle doesn't have on this PC, so Setup can't continue them. Choose another location for new backups. You can still restore files from these backups with their recovery key." followed by "Setup undid its changes, and your backups were not touched." Nothing was changed, and no new password was made. A plan and the preflight raise the same code earlier for backups recorded as having a password (section 2.4), with the text alone. |
+| `repository_password_unavailable` | credential | The backups in the folder have a password and this PC has no saved password that opens them (the initializer's exit 7), found after the preflight (backups no record describes, or a saved password that does not open them): "The backups in this location have a password that Rewindle doesn't have on this PC. To carry on with them, give Setup their recovery key. Without it, choose another location for new backups." followed by "Setup undid its changes, and your backups were not touched." Nothing was changed, and no new password was made. A plan and the preflight raise the same code earlier for backups recorded as having a password (section 2.4), with the text alone. |
+| `recovery_key_rejected` | payload or credential | The recovery key given with `-RecoveryKeyFile` does not open the backups in the folder (the initializer's exit 8): "That recovery key doesn't open the backups in this location. Check that you chose the recovery key of these backups, and the folder that holds them." followed by "Setup undid its changes, and your backups were not touched." Nothing was changed. |
+| `recovery_key_conflict` | payload or credential | This account or PC already belongs to other backups (the initializer's exit 9 or 10, or a kept backup plan none of these backups belongs to): "Your user folder already holds the recovery key of other backups (path). Move that file somewhere safe, then run Setup again." or "This PC still keeps the settings of other backups, so Setup can't carry on with these. Move the folder C:\ProgramData\ResticBackuper somewhere else, then run Setup again.", followed by the same ending. Nothing was changed. |
 | `recovery_key_failed` | recovery_key | The recovery key or recovery tools could not be written (for backups without a password, or when it is not known which kind they are, the message is "Setup could not save the recovery tools." instead of "Setup could not write your recovery key.", because there is no key; the phase and the code stay). |
 | `permissions_failed` | permissions | Folders could not be locked down. |
 | `task_registration_failed` | tasks | The backup task or the Installed apps entry could not be created. |
@@ -626,7 +663,8 @@ when an older key from other backups is still in the profile folder (it is left 
 
 **Where.** `%USERPROFILE%\ResticBackuper-RecoveryKey.txt` of the installing account, written by the engine's initializer
 (`initialize_repository.py`, through `secret_store.write_recovery_key`) while the installer is elevated. It is plain text with
-the repository path and password.
+the repository path and password, and two lines that say what it is for on a new PC (section 2.9) and where the guide is.
+Readers take only its `Repository:` and `Password:` lines.
 
 **Who can read it.** The file is created with inheritance removed and an explicit full-control entry for the installing
 user's SID, plus SYSTEM and Administrators. (The installer refuses an approval from a different account, so the SID in that
@@ -706,7 +744,16 @@ saves and a printout are the supported ways to keep it.
   none. Every other finding counts as it always did.
 * **Backups Setup can't carry on with.** `repository_access_mismatch` and `repository_password_unavailable` both end an
   install with nothing changed, and trying the same location again would end the same way. The wizard's next step for both
-  is to go back and change the backup location, not to try again.
+  is to go back and change the backup location, not to try again (for `repository_password_unavailable`, or give Setup the
+  recovery key there).
+* **The recovery key of earlier backups.** For a folder whose backups have, or may have, a password this PC lacks
+  (`repository_password_unavailable`; `existing_repository_access` `unknown`; or `password` for a folder that is not
+  `existing_install.kept_repository`, since the stored password may be that of other backups), and for a folder where an
+  install ended with `repository_password_unavailable` or `recovery_key_rejected`, the wizard lets the person choose the key
+  file or type its password. The page holds no file path and no key: the setup host keeps the password in memory, writes a
+  recovery key file only the person and administrators can open into its own temporary folder for each plan and install that
+  uses it, passes its path as `-RecoveryKeyFile`, and deletes it afterwards. The wizard's plans carry it too once it is given,
+  so their findings describe the install that follows.
 * **Plan again after the user changes a choice.** A plan takes a few seconds (about three on a development machine); most of
   it is reading drives, checking signatures and hashing the payload.
 * **The progress folder.** Create `RewindleSetup-<guid>\` in the account's own temporary folder
@@ -727,6 +774,7 @@ saves and a printout are the supported ways to keep it.
   `kept` on the uninstall result; `resolved.repository_access`, `resolved.existing_repository_access`,
   `existing_install.kept_repository_access`, `repository_access` on the install result and `kept.repository_access` on the
   uninstall result (the optional password, section 2.8).
+* **A recovery key from another PC** (`-RecoveryKeyFile`, section 2.9), added later.
 * **Extra plan parameters**: `-MinimumFreeGiB`, `-DriveFsCacheDirectory` and `-SkipDashboard` are accepted by `-PlanOnly`.
 * **`-Schedule`** is validated in the script body instead of by a parameter attribute, so that a plan can report it; the
   rule is the same and a real install checks it before anything else.

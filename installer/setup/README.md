@@ -40,6 +40,7 @@ Setup stops at the start when it runs as another account than the one signed in 
 | `PlanRunner.cs` | Plan mode: runs the installer without elevation and reads the plan it writes. |
 | `SetupOperation.cs`, `ProgressTail.cs` | Install and uninstall: the last check, the one elevated start, following the progress file. |
 | `FolderMeasurer.cs`, `FolderPicker.cs` | Cancellable folder sizes (links skipped, access denied counted) and the Windows folder chooser. |
+| `RecoveryKey.cs` | The recovery key of backups made on another PC: reading it, and the restricted temporary file the installer reads it from. |
 | `CommandLine.cs`, `Json.cs`, `ProjectLinks.cs`, `SystemTheme.cs`, `SetupLog.cs` | Small helpers. |
 | `build.ps1` | Builds the wizard and the host and embeds everything (called by `build\Build-Release.ps1`). |
 
@@ -79,6 +80,7 @@ dropped unless it comes from the page's own address, is a JSON object under 256 
 | `hello` | Host version, theme, contrast, motion, locale. |
 | `getPlan` | `inputs` are checked (absolute drive-letter paths without quotes, control characters or `..`; at most 64 folders, none containing `;`; a `HH:mm` time; known storage modes) and become an argument array. |
 | `browseFolder`, `browseRepositoryFolder` | The Windows folder chooser, shown after the message handler returns; the answer must be an existing folder. |
+| `setRecoveryKey` | The recovery key of backups already in the chosen folder: `file` shows the Windows file chooser (a key file under 64 KB with one `Password:` line), `password` takes the password typed or pasted (printable ASCII, no spaces, at least 40 characters), `none` forgets it. The password stays in the host: the answer holds only whether one is kept and the file's name. |
 | `measureFolders`, `cancelMeasure` | Up to 32 checked paths; sizes stream as events, two folders at a time; junctions and symbolic links are not followed. |
 | `install`, `uninstall`, `cancelInstall` | `choices` must be complete and valid; one operation at a time; cancel only before the Windows prompt. `uninstall` with `reinstall: true` is the first half of a reinstall. It runs this setup's own uninstaller; the installed one is run only for a release newer than Setup, or one whose version can't be read, and then only when it speaks the progress contract and leaves running work alone. |
 | `openDashboard` | Starts the installed dashboard only: `ResticBackuperDashboard.exe` in `%ProgramFiles%\ResticBackuper`; a path the installer reported is not trusted beyond that. |
@@ -109,6 +111,9 @@ dropped unless it comes from the page's own address, is a JSON object under 256 
   place of Windows' own. Everything else runs after that, in `Program.Start`.
 - The log (`%TEMP%\Rewindle-Setup.log`) holds what Setup did, never file contents, passwords or the recovery key. The
   log of the run before is kept as `Rewindle-Setup.previous.log`.
+- A recovery key the person gave is kept in memory. For each plan and for the install, the installer reads it from a new
+  file in Setup's temporary folder that only this account, SYSTEM and Administrators can open, given by path
+  (`-RecoveryKeyFile`) and deleted when the installer ends.
 - The unpacked bundle sits in the user's temp folder, which any program the user runs can change, also while Windows'
   permission prompt is showing. So an elevated run of the installer (or of the bundled uninstaller) never runs it from
   there: `ElevatedBootstrap.cs` passes a short bootstrap as `-EncodedCommand` that first limits PowerShell's module path

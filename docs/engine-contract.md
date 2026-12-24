@@ -658,16 +658,40 @@ child of the engine, the managers and the Google Drive check has its standard in
 | 5 | The configuration says `password`, but the backups in that location have none |
 | 6 | The existing backups could not be opened to tell how they open: with `no_password`, `cat config` failed with anything but exit 12; with `password` and no saved password, the read-only look could not tell, or Restic said they need a password but their `keys` folder holds no file (a missing, empty or not yet downloaded folder: no password opens backups that hold no key); the same empty `keys` folder when the saved password did not open them (also `--detect-access` when it can't tell) |
 | 7 | The configuration says `password` and the backups need one, but this PC has no saved password that opens them: no saved password and the read-only look says they need a password, or the saved password did not open them (Restic exit 12) and they do not open without one either; in both the `keys` folder holds at least one file. No new password is ever made for them. A saved password that cannot be decrypted counts as none: it is written again from a recovery key that opens the backups, the old file being renamed aside, and new backups in another location get a new one |
-| 8 | An unfinished key change left in kept state belongs to other backups and could be neither finished nor put back; its journal is kept and no new backup is made. It is finished against the backups it was for, except when the location now chosen holds other backups: then the saved password and recovery key from before the change are put back, so the password these open with is not replaced. A change to this plan and location that can't be finished doesn't stop the run: setup sets it aside afterwards |
+| 8 | The file given with `--recovery-key-file` is not a recovery key, or its password does not open the backups |
+| 9 | With `--recovery-key-file`: the account's recovery key (`recovery_key_file`) holds another password, and is left as it is |
+| 10 | With `--inspect-backups` and `--recovery-key-file`: the stored password (`--secret-file`) does not open the backups, and is left as it is (without a recovery key, a stored password that does not open them is 6) |
+| 11 | An unfinished key change left in kept state belongs to other backups and could be neither finished nor put back; its journal is kept and no new backup is made. It is finished against the backups it was for, except when the location now chosen holds other backups: then the saved password and recovery key from before the change are put back, so the password these open with is not replaced. A change to this plan and location that can't be finished doesn't stop the run: setup sets it aside afterwards |
 | 20, 21, 22 | `--detect-access` only: the backups open without a password (20), need one (21), or are not there (22) |
 
-Exit 4, 5, 6, 7 and 8 print one plain line on stderr ("The backups in this location don't match the choice made in Setup." for
+**A recovery key from another PC** (`--recovery-key-file <path>`). With `password`, existing backups and no saved password
+(or one that can't be decrypted, which is renamed aside once the key has opened them), where the run would otherwise
+answer 7: the file must hold one `Password:` line of at least 40 ASCII characters (8 if not), a recovery key already at
+`recovery_key_file` must hold the same password (9 if not), and `restic cat config` with the password in the child's
+environment and `--no-lock --no-cache` must succeed (8 for exit 12 with a key in `keys`, otherwise 6). Then the password is
+stored with DPAPI (`secret_store.replace_secret`) and the run goes on as usual: the account's recovery key is written with
+it, and `repository.json` says `secret_created`. Nothing is stored after a refusal.
+
+`--inspect-backups --repository <path> --restic <restic.exe> --report <new file>` is exclusive with `--config`,
+`--commit-recovery-key` and `--detect-access`, loads no configuration and only reads the backups (`snapshots --json
+--no-lock`, its cache beside the report, 15-minute limit). It opens them with `--recovery-key-file`, which needs
+`--secret-file` and `--profile-key` and applies the checks above (a saved password that differs from the key's must still
+open the backups, else 10; one that can't be decrypted counts as none); with the stored password of `--secret-file` (when it
+can't be decrypted, with that of the key at `--profile-key`, from which the install writes it again; 6 when neither can be
+read or the one tried does not open them); or, with neither, with `--insecure-no-password`. The report is
+`{"schema_version": 1, "plans": [{"plan_id", "highest_generation"}]}`, the plan of the newest backup first; backups without
+plan tags name no plan. Exit 0 when written, otherwise 6, 8, 9 or 10 (`docs/setup-contract.md`, section 2.9, says what the
+installer does with them).
+
+Exit 4 to 11 print one plain line on stderr ("The backups in this location don't match the choice made in Setup." for
 4 and 5, "Setup couldn't open the backups in this location." for 6, "This PC has nothing saved that opens the backups in this
-location." for 7, "An unfinished change to the keys of earlier backups is waiting." for 8) with none of Restic's text. 4 to 7
-write nothing (the secret, the key, the recovery tools and `repository.json` are not created or changed), and 8 makes no new
-password, key or backups; the installer undoes its own changes and leaves the backups as they were. It words them for the
+location." for 7, one of their own for each of 8, 9 and 10, "An unfinished change to the keys of earlier backups is waiting."
+for 11) with none of Restic's text. 4 to 10 write nothing (the secret, the key, the recovery tools and `repository.json` are
+not created or changed), and 11 makes no new password, key or backups; the installer undoes its own changes and leaves the
+backups as they were. It words them for the
 person itself (`docs/setup-contract.md`): 4 and 5 are `repository_access_mismatch`, 6 is `repository_access_unreadable`, 7 is
-`repository_password_unavailable`, 8 is `repository_access_rotation_pending`. In `no_password` mode an existing backup (a `config` file) is opened with `cat config`
+`repository_password_unavailable`, 8 is `recovery_key_rejected`, 9 and 10 are `recovery_key_conflict`, 11 is
+`repository_access_rotation_pending`. In `no_password` mode an existing backup (a `config` file) is opened with `cat config`
 through `restic_base`: exit 0 goes on, Restic exit 12 returns 4, anything else returns 6. A new one is created with
 `init --repository-version 2` and checked with `cat config`; Restic's `init` text, which always warns about "knowledge of your
 password", is never shown, and `init` is never used as a probe. In `password` mode the old flow runs first, and only where it

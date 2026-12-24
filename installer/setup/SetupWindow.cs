@@ -761,6 +761,17 @@ namespace Rewindle.Setup
             return FolderPicker.Pick(new WindowInteropHelper(this).Handle, title, okButtonLabel, legacyDescription);
         }
 
+        public string PickRecoveryKeyFile()
+        {
+            OpenFileDialog dialog = new OpenFileDialog();
+            dialog.Title = "Choose the recovery key of your backups";
+            dialog.Filter = "Text files (*.txt)|*.txt|All files (*.*)|*.*";
+            dialog.CheckFileExists = true;
+            dialog.RestoreDirectory = true;
+            bool? chosen = dialog.ShowDialog(this);
+            return chosen == true ? dialog.FileName : string.Empty;
+        }
+
         public string PickSaveFile(string initialFolder, string suggestedName)
         {
             SaveFileDialog dialog = new SaveFileDialog();

@@ -1927,7 +1927,7 @@ ConvertTo-Json -InputObject $result -Depth 4 -Compress
 
     # Backups recorded as having a password, in a folder that holds backups, with no stored password on this PC: they can't be
     # continued, and the plan and the preflight (which both run this) say so before anything is changed.
-    $unavailableText = "The backups in this location have a password that Rewindle doesn't have on this PC, so Setup can't continue them. Choose another location for new backups. You can still restore files from these backups with their recovery key."
+    $unavailableText = "The backups in this location have a password that Rewindle doesn't have on this PC. To carry on with them, give Setup their recovery key. Without it, choose another location for new backups."
     Assert-Equal $unavailableText (Get-PasswordUnavailableMessage) 'the words for backups whose password is not on this PC'
     function Resolve-AccessFinding {
         param($Given, [bool]$Initialized)
@@ -2396,7 +2396,7 @@ ConvertTo-Json -InputObject $result -Depth 4 -Compress
 
     # The stored password is not on this PC (a new PC, or the state folder moved aside): a plan says so, before anything changes,
     # when the choice is a password and the backups already in the folder are recorded with one. Nothing else is refused.
-    $unavailableMessage = "The backups in this location have a password that Rewindle doesn't have on this PC, so Setup can't continue them. Choose another location for new backups. You can still restore files from these backups with their recovery key."
+    $unavailableMessage = "The backups in this location have a password that Rewindle doesn't have on this PC. To carry on with them, give Setup their recovery key. Without it, choose another location for new backups."
     foreach ($case in @(
         @('recorded with a password, nothing asked', $withBackups, @()),
         @('recorded with a password, a password asked for', $withBackups, @('-RepositoryAccess', 'password')),

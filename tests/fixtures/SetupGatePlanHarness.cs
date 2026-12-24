@@ -106,6 +106,7 @@ namespace Rewindle.Setup.GateHarness
         public ThemeState Theme { get { return theme; } }
         public string Locale { get { return "en-US"; } }
         public string PickFolder(string title, string okButtonLabel, string legacyDescription) { return string.Empty; }
+        public string PickRecoveryKeyFile() { return string.Empty; }
         public string PickSaveFile(string initialFolder, string suggestedName) { return string.Empty; }
         public void CopyToClipboard(string text) { }
         public void OpenAddress(string address) { }

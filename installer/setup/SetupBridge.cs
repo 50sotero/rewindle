@@ -20,6 +20,8 @@ namespace Rewindle.Setup
         string Locale { get; }
         // The chosen folder, or an empty string when the person cancelled.
         string PickFolder(string title, string okButtonLabel, string legacyDescription);
+        // The recovery key file the person chose, or an empty string when they cancelled.
+        string PickRecoveryKeyFile();
         // The file name to save under, or an empty string when the person cancelled.
         string PickSaveFile(string initialFolder, string suggestedName);
         void CopyToClipboard(string text);
@@ -88,6 +90,8 @@ namespace Rewindle.Setup
         private bool recoveryKeySettled;
         private EndedOperation ended;
         private string repositoryRoot;
+        // The password of the recovery key the person gave (see RecoveryKey), or null. It is never sent to the page or logged.
+        private string recoveryPassword;
         private volatile bool closing;
 
         public SetupBridge(IBridgeServices ui, BridgeEnvironment environment)
@@ -267,6 +271,9 @@ namespace Rewindle.Setup
                 case "browseRepositoryFolder":
                     BrowseFolder(request, "Choose where to keep backups", "Use this folder", "Choose where to keep your backups.");
                     break;
+                case "setRecoveryKey":
+                    SetRecoveryKey(request);
+                    break;
                 case "measureFolders":
                     MeasureFolders(request);
                     break;
@@ -396,6 +403,7 @@ namespace Rewindle.Setup
             {
                 throw new SetupFailure("invalid_inputs", problem);
             }
+            AttachRecoveryKey(inputs);
             CancellationTokenSource mine = new CancellationTokenSource();
             CancellationTokenSource previous;
             lock (gate)
@@ -412,6 +420,11 @@ namespace Rewindle.Setup
                     try
                     {
                         WaitForBundle(mine.Token);
+                        if (inputs.RecoveryPassword != null)
+                        {
+                            inputs.RecoveryKeyFile =
+                                RecoveryKey.Write(environment.CreateProgressFolder(), inputs.Repository, inputs.RecoveryPassword);
+                        }
                         // Not for an install: the wizard's plans describe the location alone and never carry the password choice.
                         IDictionary<string, object> plan = environment.Plans.GetPlan(inputs, false, mine.Token);
                         Respond(id, plan);
@@ -428,6 +441,10 @@ namespace Rewindle.Setup
                     {
                         SetupLog.Write("Plan request failed", error);
                         Fail(id, "plan_failed", "Setup couldn’t check this PC. Try again.");
+                    }
+                    finally
+                    {
+                        RecoveryKey.Delete(inputs.RecoveryKeyFile);
                     }
                 },
                 CancellationToken.None,
@@ -485,6 +502,93 @@ namespace Rewindle.Setup
                     Fail(id, "folder_picker_failed", "Windows couldn’t show the folder chooser.");
                 }
             });
+        }
+
+        private void AttachRecoveryKey(InstallerInputs inputs)
+        {
+            if (!inputs.UseRecoveryKey)
+            {
+                return;
+            }
+            lock (gate)
+            {
+                inputs.RecoveryPassword = recoveryPassword;
+            }
+            if (inputs.RecoveryPassword == null || inputs.Repository == null)
+            {
+                throw new SetupFailure("recovery_key_missing", "Give Setup your recovery key again.");
+            }
+        }
+
+        // The recovery key of backups made on another PC: "file" asks the person to choose one, "password" takes what they typed
+        // or pasted, "none" forgets it. The answer says whether one is kept, and the chosen file's name; never the key.
+        private void SetRecoveryKey(BridgeRequest request)
+        {
+            string from = Json.String(request.Payload, "from", 16);
+            if (from == "none")
+            {
+                KeepRecoveryKey(request.Id, null, null);
+                return;
+            }
+            if (from == "password")
+            {
+                string typed = RecoveryKey.FromText(Json.String(request.Payload, "password", RecoveryKey.MaximumLength));
+                if (typed == null)
+                {
+                    throw new SetupFailure(
+                        "recovery_key_invalid",
+                        "That isn’t the password from a Rewindle recovery key. It is the long text after “Password:”, with no spaces.");
+                }
+                KeepRecoveryKey(request.Id, typed, null);
+                return;
+            }
+            if (from != "file")
+            {
+                throw new SetupFailure("invalid_request", "Setup can’t take a recovery key that way.");
+            }
+            string id = request.Id;
+            ui.Post(delegate
+            {
+                try
+                {
+                    string chosen = ui.PickRecoveryKeyFile();
+                    if (string.IsNullOrEmpty(chosen))
+                    {
+                        Dictionary<string, object> result = new Dictionary<string, object>();
+                        result["given"] = false;
+                        result["name"] = null;
+                        Respond(id, result);
+                        return;
+                    }
+                    string password = RecoveryKey.FromFile(chosen);
+                    if (password == null)
+                    {
+                        Fail(id, "recovery_key_invalid",
+                            "That file isn’t a recovery key. Choose ResticBackuper-RecoveryKey.txt, or your copy of it.");
+                        return;
+                    }
+                    KeepRecoveryKey(id, password, Path.GetFileName(chosen));
+                }
+                catch (Exception error)
+                {
+                    // The message of a failed read names the file at most, never what is in it.
+                    SetupLog.Write("Reading a recovery key failed", error);
+                    Fail(id, "recovery_key_unreadable",
+                        "Setup can’t open that file. Copy it somewhere your account can open, then choose it again.");
+                }
+            });
+        }
+
+        private void KeepRecoveryKey(string id, string password, string name)
+        {
+            lock (gate)
+            {
+                recoveryPassword = password;
+            }
+            Dictionary<string, object> result = new Dictionary<string, object>();
+            result["given"] = password != null;
+            result["name"] = name;
+            Respond(id, result);
         }
 
         private void MeasureFolders(BridgeRequest request)
@@ -626,6 +730,7 @@ namespace Rewindle.Setup
                 {
                     throw new SetupFailure("invalid_choices", problem);
                 }
+                AttachRecoveryKey(inputs);
             }
 
             SetupOperation next;

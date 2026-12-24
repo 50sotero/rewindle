@@ -2,8 +2,9 @@
 // install or uninstall that is running. The screens only read it and call its actions.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ContractError, INSTALL_PHASES, NO_PASSWORD_PHASE_TITLES, UNINSTALL_PHASES, accessToSend, installAccess, isUnsupported, keptEntriesOf,
-  locationMayHaveChanged, lowOnSpace, parsePlan, parseProgressLine, passwordPageFor, planFor, plannedAccess, recoveryNeededFor, reinstallProblem, reviewIssues,
+  ContractError, INSTALL_PHASES, NO_PASSWORD_PHASE_TITLES, UNINSTALL_PHASES, accessToSend, asksForRecoveryKey, installAccess, isUnsupported,
+  keptEntriesOf, locationMayHaveChanged, lowOnSpace, parsePlan, parseProgressLine, passwordPageFor, planFor, plannedAccess, recoveryNeededFor,
+  reinstallProblem, reviewIssues,
   type InstallPlan, type InstallResult, type KnownFolderKey, type PasswordPage, type PlanInputs, type PlanVolume, type ProgressPhase,
   type RepositoryAccess, type StorageMode,
 } from './contract';
@@ -62,7 +63,24 @@ export interface Choices {
    * accessToSend, at Install.
    */
   repositoryAccess: RepositoryAccess;
+  /**
+   * The recovery key given for the backups in `repository`, which the host keeps: `name` is the chosen file's, or null for a
+   * password that was typed. It counts only while that folder is the chosen one (recoveryKeyOf).
+   */
+  recoveryKey?: { repository: string; name: string | null } | null;
+  /**
+   * The folder where an install last stopped asking for the recovery key (asksForRecoveryKey). The key is asked for there even when
+   * the plan finds nothing to ask: this PC may have a saved password, of other backups.
+   */
+  recoveryKeyAskedFor?: string | null;
 }
+
+/** Whether an install asked for the recovery key of the backups in the folder chosen now. */
+export const recoveryKeyAsked = (choices: Choices) => !!choices.recoveryKeyAskedFor && samePath(choices.recoveryKeyAskedFor, choices.repository);
+
+/** The recovery key given for the folder chosen now, or null. */
+export const recoveryKeyOf = (choices: Choices) =>
+  choices.recoveryKey && samePath(choices.recoveryKey.repository, choices.repository) ? choices.recoveryKey : null;
 
 export interface FolderSize {
   bytes: number; files: number; placeholderFiles: number; placeholderBytes: number; skippedFolders: number; done: boolean; error: string | null;
@@ -120,8 +138,8 @@ export interface Validation {
   blocked: boolean;
 }
 
-/** A message shown on one page only. */
-export interface Notice { screen: Screen; text: string }
+/** A message shown on one page only. `about` sets apart what went wrong with the recovery key from the rest. */
+export interface Notice { screen: Screen; text: string; about?: 'recoveryKey' }
 
 // A parent folder of its own: the installer creates RecoveryTools beside the backup folder, so both stay inside <drive>\Rewindle.
 const DEFAULT_FOLDER_NAME = 'Rewindle\\Backups';
@@ -139,6 +157,7 @@ export function inputsOf(choices: Choices, plan: InstallPlan | null): PlanInputs
     sources: selectedPaths(choices),
     schedule: choices.schedule,
     vss: choices.vss,
+    ...(recoveryKeyOf(choices) ? { useRecoveryKey: true } : {}),
   };
 }
 
@@ -503,6 +522,15 @@ export function useWizard() {
   // An install that ended failed or cancelled may have left the backups it made at the location (Setup keeps them), and neither the
   // choices nor the drives changed, so nothing else would ask again. Without this the Password page would still offer a choice for
   // backups that now exist, and the pick would be sent for them (accessToSend reads the latest plan).
+  // An install that stopped for want of the recovery key, or for a wrong one, has the key asked for under that folder from then on.
+  // A wrong key is forgotten, so that the next try can't go on with it.
+  const installError = operation?.result?.error?.code;
+  useEffect(() => {
+    if (!asksForRecoveryKey(installError)) return;
+    const forget = installError === 'recovery_key_rejected' ? { recoveryKey: null } : {};
+    setChoices(current => current ? { ...current, ...forget, recoveryKeyAskedFor: current.repository } : current);
+  }, [installError]);
+
   const locationChanged = locationMayHaveChanged(operation);
   useEffect(() => {
     if (locationChanged) setRevalidation(count => count + 1);
@@ -684,6 +712,24 @@ export function useWizard() {
       if (validation.blocked && choices?.repositoryAccess !== repositoryAccess) {
         setValidation(current => ({ ...current, blocked: false }));
         setRevalidation(count => count + 1);
+      }
+    },
+    /**
+     * Gives the host the recovery key of the backups in the chosen folder: a file the person picks in the host's dialog, a password
+     * they typed or pasted, or none (which forgets it). The installer is asked about the folder again with it. Returns whether
+     * the host took it.
+     */
+    setRecoveryKey: async (from: 'file' | 'password' | 'none', password?: string): Promise<boolean> => {
+      const repository = choices?.repository ?? '';
+      setNotice(null);
+      try {
+        const answer = await bridge.request<{ given: boolean; name: string | null }>('setRecoveryKey', { from, ...(password === undefined ? {} : { password }) });
+        if (answer.given) update(current => ({ ...current, recoveryKey: { repository, name: answer.name } }));
+        else if (from === 'none') update(current => ({ ...current, recoveryKey: null }));
+        return answer.given;
+      } catch (error) {
+        setNotice({ screen: 'location', about: 'recoveryKey', text: messageOf(error) });
+        return false;
       }
     },
     dismissNotice: () => setNotice(null),

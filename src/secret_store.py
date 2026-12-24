@@ -159,6 +159,16 @@ def _current_user_sid() -> str:
     return row[1]
 
 
+def _full_control_trustees(user_sid: str) -> set[str]:
+    """Who a restricted access list may name, as SDDL writes them."""
+    trustees = {user_sid, "SY", "BA", "S-1-5-18", "S-1-5-32-544"}
+    # Windows renders the built-in Administrator account (RID 500) as ``LA``.
+    # Accept it only when that account is the current DPAPI owner.
+    if user_sid.rsplit("-", 1)[-1] == "500":
+        trustees.add("LA")
+    return trustees
+
+
 def restrict_acl(path: Path, *, directory: bool = False) -> None:
     user_sid = _current_user_sid()
     suffix = "(OI)(CI)F" if directory else "F"
@@ -196,6 +206,12 @@ def restrict_acl(path: Path, *, directory: bool = False) -> None:
             f"could not remove generic owner rights on {path}: "
             f"{owner_rights.stderr.strip()}"
         )
+    # A backup folder brought from another PC or Windows account still names that account, which the steps above leave
+    # in place and the check below refuses. Then the list is written whole: this only ever takes access away.
+    allowed = _full_control_trustees(user_sid)
+    if any(entry.split(";")[-1] not in allowed for entry in re.findall(r"\(([^)]*)\)", _dacl_sddl(path))):
+        flags = "OICI" if directory else ""
+        _write_acl(path, "D:P" + "".join(f"(A;{flags};FA;;;{sid})" for sid in (user_sid, "SY", "BA")))
     verify_restricted_acl(path, user_sid)
 
 
@@ -203,8 +219,11 @@ def is_administrator() -> bool:
     return os.name == "nt" and bool(ctypes.windll.shell32.IsUserAnAdmin())
 
 
-def _set_owner_and_dacl(path: Path, sddl: str) -> None:
-    """Give a file exactly the owner and the protected access list that sddl names."""
+def _write_acl(path: Path, sddl: str) -> None:
+    """Give a file or folder exactly the protected access list that sddl names, and its owner when it names one.
+
+    The list is written whole: icacls cannot remove an account this PC does not know.
+    """
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.LocalFree.argtypes = [ctypes.c_void_p]
@@ -246,8 +265,9 @@ def _set_owner_and_dacl(path: Path, sddl: str) -> None:
             descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)
         ):
             raise ctypes.WinError(ctypes.get_last_error())
-        # SE_FILE_OBJECT; owner, access list, and no inheritance from the folder.
-        error = set_named(str(path), 1, 0x1 | 0x4 | 0x80000000, owner, None, dacl, None)
+        # SE_FILE_OBJECT; the access list, no inheritance from the folder above, and the owner when there is one.
+        information = 0x4 | 0x80000000 | (0x1 if owner.value else 0)
+        error = set_named(str(path), 1, information, owner, None, dacl, None)
         if error:
             raise ctypes.WinError(error)
     finally:
@@ -265,7 +285,7 @@ def restrict_record_acl(path: Path) -> None:
         restrict_acl(path)
         return
     user_sid = _current_user_sid()
-    _set_owner_and_dacl(
+    _write_acl(
         path, f"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;{user_sid})(A;;0x1200a9;;;OW)"
     )
     _verify_admin_only_file(path)
@@ -348,11 +368,7 @@ def verify_restricted_acl(path: Path, user_sid: str | None = None) -> None:
     prefix = sddl.split("(", 1)[0]
     if not prefix.startswith("D:") or "P" not in prefix[2:]:
         raise RuntimeError(f"ACL inheritance is not protected on {path}: {sddl}")
-    allowed_sids = {current_sid, "SY", "BA", "S-1-5-18", "S-1-5-32-544"}
-    # Windows renders the built-in Administrator account (RID 500) as ``LA``.
-    # Accept it only when that account is the current DPAPI owner.
-    if current_sid.rsplit("-", 1)[-1] == "500":
-        allowed_sids.add("LA")
+    allowed_sids = _full_control_trustees(current_sid)
     entries = re.findall(r"\(([^)]*)\)", sddl)
     if not entries:
         raise RuntimeError(f"ACL has no access entries on {path}: {sddl}")
@@ -564,6 +580,16 @@ def secure_directory(path: Path) -> None:
         "*S-1-3-4:(OI)(CI)RX",
     )
     _icacls(path, "/setowner", "*S-1-5-32-544")
+    # A backup folder brought from another PC or Windows account still names that account, which the steps above leave
+    # in place and the check below refuses. Then the list is written whole: this only ever takes access away.
+    user_sid = _current_user_sid()
+    allowed = _full_control_trustees(user_sid) | OWNER_RIGHTS_SIDS
+    if any(entry.split(";")[-1] not in allowed for entry in re.findall(r"\(([^)]*)\)", _dacl_sddl(path))):
+        _write_acl(
+            path,
+            "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+            f"(A;OICI;0x1200a9;;;{user_sid})(A;OICI;0x1200a9;;;OW)",
+        )
     problem = admin_only_writable_problem(_security_sddl(path, include_owner=True))
     if problem:
         raise RuntimeError(f"could not protect {path}: {problem}")
@@ -690,10 +716,12 @@ def write_recovery_key(
 ) -> None:
     """Writes the recovery key. `replace` is only for a key whose password the caller has checked to be this one."""
     content = (
-        "RESTIC PERSONAL BACKUP RECOVERY KEY\r\n"
-        "===================================\r\n\r\n"
+        "REWINDLE BACKUP RECOVERY KEY\r\n"
+        "============================\r\n\r\n"
         f"Repository: {repository}\r\n"
         f"Password: {password}\r\n\r\n"
+        "PC lost or replaced? Install Rewindle on the new one, choose the folder that holds your backups,\r\n"
+        "and give Setup this file. The guide: https://github.com/50sotero/rewindle#if-this-pc-is-lost-or-replaced\r\n\r\n"
         "Store a printed or password-manager copy away from this computer.\r\n"
         "Anyone with this password and the repository can read the backup.\r\n"
     ).encode("utf-8")

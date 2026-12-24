@@ -5,6 +5,7 @@ import { driveLetter, driveRoot, formatBytes, isWithin, samePath } from '../form
 import { Callout, IssueList, SpaceBar, Spinner } from '../ui';
 import { defaultRepositoryFor, keptPlace, selectedPaths, selectedTotal, type Choices, type Wizard } from '../useWizard';
 import { CircleCheck, TriangleAlert } from 'lucide-react';
+import { RecoveryKeyEntry } from './RecoveryKeyEntry';
 
 export const driveName = (volume: PlanVolume) => `${volume.label || (volume.driveType === 'removable' ? 'USB Drive' : 'Local Disk')} (${driveLetter(volume.root)})`;
 
@@ -158,7 +159,7 @@ export function Location({ wizard }: { wizard: Wizard }) {
         </div>
       )}
 
-      {wizard.notice?.screen === 'location' && (
+      {wizard.notice?.screen === 'location' && !wizard.notice.about && (
         <div role="alert"><Callout tone="error" title="That folder can’t be used">{wizard.notice.text}</Callout></div>
       )}
 
@@ -192,6 +193,11 @@ export function Location({ wizard }: { wizard: Wizard }) {
         <Callout tone="success" icon={<CircleCheck size={16} aria-hidden="true" />} title="Your earlier backups are here">
           Setup keeps them and carries on, so every earlier day stays available to restore.
         </Callout>
+      )}
+      <RecoveryKeyEntry wizard={wizard} explained />
+
+      {wizard.notice?.screen === 'location' && wizard.notice.about === 'recoveryKey' && (
+        <div role="alert"><Callout tone="error" title="That recovery key can’t be used">{wizard.notice.text}</Callout></div>
       )}
 
       {!cloud && (

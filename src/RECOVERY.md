@@ -15,6 +15,19 @@ the repository password. Keep a separate copy of `ResticBackuper-RecoveryKey.txt
 in a password manager, on removable media, or printed in a secure place.
 CurrentUser DPAPI alone will not survive loss of the Windows profile.
 
+## A new or replaced PC
+
+Rewindle Setup can carry on with these backups on another PC: choose this backup
+folder as the backup location and give Setup the recovery key. The steps, and
+how to restore without installing anything, are at
+<https://github.com/50sotero/rewindle#if-this-pc-is-lost-or-replaced>.
+
+To use the commands below on another PC, open PowerShell as administrator (see
+below): Windows lets only the old account and administrators into these folders.
+If this folder is not at hand (for backups kept in Google Drive it was on the old PC),
+download Restic for Windows from
+<https://github.com/restic/restic/releases>.
+
 ## Run PowerShell as administrator
 
 For backups on a drive in this PC or on a USB drive, open PowerShell with **Run

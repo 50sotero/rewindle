@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import hashlib
 import json
 import ntpath
@@ -17,7 +18,9 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from restic_common import (
+    CREATE_NO_WINDOW,
     DEFAULT_CONFIG,
+    NO_PASSWORD_FLAG,
     RunLock,
     atomic_write_json,
     canonical_windows_path,
@@ -30,6 +33,7 @@ from restic_common import (
     restic_base,
     restic_child_environment,
     run_capture,
+    snapshot_plan_identity,
     utc_now,
     validate_repository_storage_readiness,
     validate_repository_volume,
@@ -54,9 +58,13 @@ EXIT_ACCESS_UNREADABLE = 6
 # A password was chosen and the backups need one, but this PC has no saved password that opens them (made on another PC, or
 # the saved password is gone). The password is never made again: it would not open these backups.
 EXIT_PASSWORD_UNAVAILABLE = 7
+# About the recovery key Setup was given (--recovery-key-file). Nothing is stored or replaced after any of them.
+EXIT_KEY_REJECTED = 8  # it is not a recovery key, or does not open these backups
+EXIT_OTHER_KEY_HERE = 9  # this account already has the recovery key of another password, which is not overwritten
+EXIT_OTHER_PASSWORD_HERE = 10  # this PC has a saved password that does not open these backups, which is not replaced
 # The state folder an earlier installation kept holds an unfinished key change that could be neither finished nor put back,
 # and that the new installation could not finish either.
-EXIT_KEY_CHANGE_PENDING = 8
+EXIT_KEY_CHANGE_PENDING = 11
 # --detect-access answers with these (and EXIT_ACCESS_UNREADABLE for "can't tell"); it writes nothing.
 EXIT_DETECT_NO_PASSWORD = 20
 EXIT_DETECT_PASSWORD = 21
@@ -76,8 +84,14 @@ KEY_CHANGE_PENDING_MESSAGE = "An unfinished change to the keys of earlier backup
 REFUSAL_MESSAGES = {
     EXIT_ACCESS_UNREADABLE: UNREADABLE_MESSAGE,
     EXIT_PASSWORD_UNAVAILABLE: UNAVAILABLE_MESSAGE,
+    EXIT_KEY_REJECTED: "That recovery key doesn't open the backups in this location.",
+    EXIT_OTHER_KEY_HERE: "This account already has the recovery key of other backups.",
+    EXIT_OTHER_PASSWORD_HERE: "This PC already has the saved password of other backups.",
     EXIT_KEY_CHANGE_PENDING: KEY_CHANGE_PENDING_MESSAGE,
 }
+MAX_RECOVERY_KEY_BYTES = 64 * 1024
+# Reading the backups' list; a large one in Google Drive downloads a file for each backup.
+INSPECT_TIMEOUT_SECONDS = 900
 NO_PASSWORD_NOTE = (
     "These backups have no password: anyone who can read the backup folder can restore them."
 )
@@ -98,17 +112,42 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="tell whether the backups in --repository open without a password (exit 20), need one (21) or are not there (22)",
     )
-    parser.add_argument("--repository", type=Path, help="with --detect-access: the backup location to look at")
-    parser.add_argument("--restic", type=Path, help="with --detect-access: the Restic program to look with")
+    parser.add_argument(
+        "--inspect-backups",
+        action="store_true",
+        help="write the backup plans found in --repository to --report, opening it with --recovery-key-file, the password in "
+        "--secret-file, or without a password",
+    )
+    parser.add_argument(
+        "--recovery-key-file",
+        type=Path,
+        help="the recovery key of backups made on another PC: its password opens them, and is saved for this account",
+    )
+    parser.add_argument("--repository", type=Path, help="with --detect-access or --inspect-backups: the backup location")
+    parser.add_argument("--restic", type=Path, help="with --detect-access or --inspect-backups: the Restic program")
+    parser.add_argument("--report", type=Path, help="with --inspect-backups: the new file to write the plans to")
+    parser.add_argument("--secret-file", type=Path, help="with --inspect-backups: where this PC keeps the password")
+    parser.add_argument("--profile-key", type=Path, help="with --inspect-backups: where this account keeps the recovery key")
     args = parser.parse_args(argv)
-    if args.detect_access:
-        if args.config is not None or args.commit_recovery_key:
-            parser.error("--detect-access cannot be combined with --config or --commit-recovery-key")
+    inspect_only = (args.report, args.secret_file, args.profile_key)
+    if args.detect_access or args.inspect_backups:
+        mode = "--detect-access" if args.detect_access else "--inspect-backups"
+        if args.config is not None or args.commit_recovery_key or (args.detect_access and args.inspect_backups):
+            parser.error(f"{mode} cannot be combined with --config or --commit-recovery-key, or with the other")
         if args.repository is None or args.restic is None:
-            parser.error("--detect-access needs --repository and --restic")
+            parser.error(f"{mode} needs --repository and --restic")
+        if args.detect_access and (args.recovery_key_file is not None or any(value is not None for value in inspect_only)):
+            parser.error("--detect-access takes only --repository and --restic")
+        if args.inspect_backups:
+            if args.report is None:
+                parser.error("--inspect-backups needs --report")
+            if args.recovery_key_file is not None and (args.secret_file is None or args.profile_key is None):
+                parser.error("--recovery-key-file needs --secret-file and --profile-key")
     else:
-        if args.repository is not None or args.restic is not None:
-            parser.error("--repository and --restic are only for --detect-access")
+        if args.repository is not None or args.restic is not None or any(value is not None for value in inspect_only):
+            parser.error("--repository and --restic are only for --detect-access and --inspect-backups")
+        if args.commit_recovery_key and args.recovery_key_file is not None:
+            parser.error("--commit-recovery-key takes no --recovery-key-file")
         if args.config is None:
             args.config = DEFAULT_CONFIG
     return args
@@ -122,23 +161,17 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def recovery_tools_for_relettered_drive(old_manifest: dict, destination: Path, config: dict) -> bool:
-    """Whether the recovery tools already there are this backup folder's own from before Windows gave its drive a new
-    letter: a drive location with the same path after the letter, whose settings name this drive's volume serial number."""
-    old = old_manifest.get("repository")
-    new = config.get("repository")
-    if not isinstance(old, str) or not isinstance(new, str) or repository_storage_mode(config) != "local_ntfs":
+def recorded_repository_matches(recorded: object, configured: str) -> bool:
+    """Whether recovery tools written for `recorded` are those of `configured`: the same path, or the same path on a drive
+    that has since been given another letter (by Windows, or on a new PC). The installer accepts the second only for
+    backups already there, or on the drive with the serial number the tools were made for."""
+    if recorded == configured:
+        return True
+    if not isinstance(recorded, str):
         return False
-    old_drive, old_tail = ntpath.splitdrive(old)
-    new_drive, new_tail = ntpath.splitdrive(new)
-    if len(old_drive) != 2 or len(new_drive) != 2 or ntpath.normcase(old_tail) != ntpath.normcase(new_tail):
-        return False
-    try:
-        old_config = json.loads((destination / "backup-config.json").read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return False
-    serial = old_config.get("repository_volume_serial") if isinstance(old_config, dict) else None
-    return isinstance(serial, str) and serial.upper() == str(config.get("repository_volume_serial", "")).upper()
+    old_drive, old_path = ntpath.splitdrive(ntpath.normcase(ntpath.normpath(recorded)))
+    new_drive, new_path = ntpath.splitdrive(ntpath.normcase(ntpath.normpath(configured)))
+    return old_drive.endswith(":") and new_drive.endswith(":") and old_path == new_path
 
 
 def install_recovery_tools(config: dict, config_path: Path) -> dict:
@@ -162,9 +195,7 @@ def install_recovery_tools(config: dict, config_path: Path) -> dict:
                     f"refusing to overwrite unowned recovery-tools directory: {destination}"
                 )
             old_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if old_manifest.get("repository") != config["repository"] and not recovery_tools_for_relettered_drive(
-                old_manifest, destination, config
-            ):
+            if not recorded_repository_matches(old_manifest.get("repository"), config["repository"]):
                 raise RuntimeError("existing recovery-tools manifest names another repository")
             unexpected = sorted(entries - expected_names)
             if unexpected:
@@ -232,6 +263,144 @@ def same_repository(left: str | Path, right: str | Path) -> bool:
         )
     except (OSError, ValueError):
         return False
+
+
+def supplied_password(path: Path) -> str | None:
+    """The password in a recovery key (one a person gave Setup, or this account's own), or None when the file is not one."""
+    try:
+        if path.stat().st_size > MAX_RECOVERY_KEY_BYTES:
+            return None
+        password = recovery_password(path)
+    except (OSError, ValueError):
+        return None
+    return password if password.isascii() else None
+
+
+def holds_another_password(recovery_file: Path, password: str) -> bool:
+    """Whether a recovery key is there that does not hold this password; one that can't be read counts."""
+    if not recovery_file.exists():
+        return False
+    found = supplied_password(recovery_file)
+    return found is None or not secrets.compare_digest(found, password)
+
+
+def run_with_password(
+    restic_executable: str | Path, repository: str | Path, password: str | None, arguments: list[str], cache: Path | None = None
+) -> tuple[int | None, str]:
+    """Runs a reading Restic command on the backups with a password given in its environment (None: backups without one),
+    taking no lock. Returns Restic's exit code (None when it did not finish) and its output; nothing of it is logged."""
+    command = [str(restic_executable), "--repo", str(repository)]
+    if password is None:
+        command.append(NO_PASSWORD_FLAG)
+    command.append("--no-lock")
+    command.extend(["--no-cache"] if cache is None else ["--cache-dir", str(cache)])
+    command.extend(arguments)
+    try:
+        result = subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=INSPECT_TIMEOUT_SECONDS,
+            env=restic_child_environment(command, password=password),
+            shell=False,
+            creationflags=CREATE_NO_WINDOW,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None, ""
+    return result.returncode, result.stdout
+
+
+def refused_key(exit_code: int | None, repository: Path) -> int:
+    """The refusal for backups a supplied recovery key did not open."""
+    if exit_code == RESTIC_EXIT_WRONG_PASSWORD and keys_folder_has_files(repository):
+        return EXIT_KEY_REJECTED
+    return EXIT_ACCESS_UNREADABLE
+
+
+def keep_password_from_recovery_key(config: dict, key_file: Path) -> int:
+    """Saves the password of a supplied recovery key for this account, once it has opened the backups. Returns 0, or the
+    exit code of a refusal, after which nothing has been stored."""
+    password = supplied_password(key_file)
+    if password is None:
+        return EXIT_KEY_REJECTED
+    if holds_another_password(Path(config["recovery_key_file"]), password):
+        return EXIT_OTHER_KEY_HERE
+    repository = Path(config["repository"])
+    exit_code, _ = run_with_password(config["restic_executable"], repository, password, ["cat", "config"])
+    if exit_code != 0:
+        return refused_key(exit_code, repository)
+    secret_file = Path(config["secret_file"])
+    if secret_file.is_file():
+        # Only one that can't be decrypted is still here (see main); it is kept under another name.
+        set_saved_password_aside(secret_file)
+    replace_secret(secret_file, password)
+    return 0
+
+
+def backup_plans(snapshots: object) -> list[dict]:
+    """The backup plans named by a snapshot listing, the one backed up to last first."""
+    if not isinstance(snapshots, list):
+        raise ValueError("Restic returned an invalid snapshot listing")
+    plans: dict[str, dict] = {}
+    for snapshot in snapshots:
+        if not isinstance(snapshot, dict):
+            continue
+        identity = snapshot_plan_identity(snapshot.get("tags"))
+        if identity is None:
+            continue
+        try:
+            moment = datetime.fromisoformat(snapshot.get("time")).timestamp()
+        except (TypeError, ValueError, OverflowError, OSError):
+            moment = 0.0
+        plan_id, generation = identity
+        plan = plans.setdefault(plan_id, {"plan_id": plan_id, "highest_generation": generation, "latest": moment})
+        plan["highest_generation"] = max(plan["highest_generation"], generation)
+        plan["latest"] = max(plan["latest"], moment)
+    newest = sorted(plans.values(), key=lambda plan: plan["latest"], reverse=True)
+    return [{"plan_id": plan["plan_id"], "highest_generation": plan["highest_generation"]} for plan in newest]
+
+
+def inspect_backups(args: argparse.Namespace) -> int:
+    """--inspect-backups: reads the plans of the backups at --repository into --report. The backups are only read."""
+    password: str | None = None
+    if args.recovery_key_file is not None:
+        password = supplied_password(args.recovery_key_file)
+        if password is None:
+            return refuse(EXIT_KEY_REJECTED)
+        if holds_another_password(args.profile_key, password):
+            return refuse(EXIT_OTHER_KEY_HERE)
+    elif args.secret_file is not None:
+        # No recovery key: the password this PC saved for them. One that can't be decrypted is written again by the
+        # install from this account's recovery key, so that key is what is tried then.
+        try:
+            if args.profile_key is not None and saved_password_unreadable(args.secret_file):
+                password = recovery_password(args.profile_key)
+            else:
+                password = load_secret(args.secret_file)
+        except (OSError, ValueError, KeyError):
+            return refuse(EXIT_ACCESS_UNREADABLE)
+    # The report's folder is the installer's own protected one, so Restic may cache what it reads there.
+    cache = args.report.parent / "inspect-cache"
+    exit_code, output = run_with_password(args.restic, args.repository, password, ["--json", "snapshots"], cache)
+    if exit_code != 0:
+        return refuse(EXIT_ACCESS_UNREADABLE if args.recovery_key_file is None else refused_key(exit_code, args.repository))
+    if (
+        args.recovery_key_file is not None
+        and args.secret_file.is_file()
+        and not saved_password_unreadable(args.secret_file)
+    ):
+        # The install keeps a saved password, so it has to be one that opens these backups.
+        saved = load_secret(args.secret_file)
+        if not secrets.compare_digest(saved, password):
+            saved_exit, _ = run_with_password(args.restic, args.repository, saved, ["cat", "config"])
+            if saved_exit != 0:
+                return refuse(EXIT_OTHER_PASSWORD_HERE)
+    atomic_write_json(args.report, {"schema_version": 1, "plans": backup_plans(json.loads(output))})
+    return 0
 
 
 def reconcile_recovery_key(
@@ -349,28 +518,9 @@ def set_saved_password_aside(secret_file: Path) -> None:
     secret_file.rename(secret_file.with_name(f"{secret_file.name}.unreadable-{stamp}-{secrets.token_hex(2)}"))
 
 
-def kept_password(recovery_file: Path) -> str | None:
-    try:
-        return recovery_password(recovery_file)
-    except (OSError, ValueError):
-        return None
-
-
 def opens_with(config: dict, password: str) -> bool:
-    command = [str(config["restic_executable"]), "--repo", str(config["repository"]), "--no-lock", "--no-cache", "cat", "config"]
-    try:
-        result = subprocess.run(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=180,
-            env=restic_child_environment(command, password=password),
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return False
-    return result.returncode == 0
+    exit_code, _ = run_with_password(config["restic_executable"], config["repository"], password, ["cat", "config"])
+    return exit_code == 0
 
 
 def settle_pending_key_change(config: dict, config_path: Path) -> int | None:
@@ -425,6 +575,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.detect_access:
         return detect_access(args.restic, args.repository)
+    if args.inspect_backups:
+        return inspect_backups(args)
     config = load_config(args.config, require_repository=False)
     repository = Path(config["repository"])
     state = Path(config["state_directory"])
@@ -461,21 +613,28 @@ def main(argv: list[str] | None = None) -> int:
         if unreadable:
             # The recovery key can give the same password again. Without one that opens them, backups already here are
             # treated as having no saved password (below); a new location gets a new one.
-            kept = kept_password(recovery_file)
+            kept = supplied_password(recovery_file)
             if not config_file.is_file() or (kept is not None and opens_with(config, kept)):
                 set_saved_password_aside(secret_file)
                 if kept is not None:
                     replace_secret(secret_file, kept)
                 unreadable = False
+        from_recovery_key = False
         if with_password and config_file.is_file() and (unreadable or not secret_file.is_file()):
             # No saved password, and a new one would not open these backups, so none is made. Only Restic can say which kind
             # of backups these are: without a password (5), with one this PC doesn't have (7), or not to be opened at all (6).
+            # The recovery key of the backups is the one other way to their password.
             answer = probe_repository_access(config["restic_executable"], repository)
             if answer == "no_password":
                 return refuse(EXIT_HAS_NO_PASSWORD)
-            if answer == "password":
+            if answer != "password":
+                return refuse(EXIT_ACCESS_UNREADABLE)
+            if args.recovery_key_file is None:
                 return refuse_unopened_password_backups(repository)
-            return refuse(EXIT_ACCESS_UNREADABLE)
+            refused = keep_password_from_recovery_key(config, args.recovery_key_file)
+            if refused:
+                return refuse(refused)
+            from_recovery_key = True
 
         if with_password:
             refusal = settle_pending_key_change(config, args.config)
@@ -483,7 +642,7 @@ def main(argv: list[str] | None = None) -> int:
                 return refusal
 
         password: str | None = None
-        secret_created = False
+        secret_created = from_recovery_key
         if with_password and not secret_file.is_file():
             password = create_secret(secret_file)
             secret_created = True
