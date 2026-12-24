@@ -1439,9 +1439,20 @@ def preflight_sources(
     }
 
 
-def _is_drive_root(path: str) -> bool:
+def _is_whole_permissioned_drive(path: str) -> bool:
+    """Whether the path is the whole of an NTFS or ReFS drive.
+
+    Only those keep folders of Windows' own at the root that a backup cannot
+    open (the drives the folder chooser, the manager and Setup refuse whole).
+    False when the file system cannot be read.
+    """
     drive, tail = ntpath.splitdrive(path)
-    return bool(drive) and tail in ("", "\\", "/")
+    if not drive or tail not in ("", "\\", "/"):
+        return False
+    try:
+        return windows_volume_metadata(Path(path)).filesystem in ("NTFS", "REFS")
+    except (OSError, ValueError):
+        return False
 
 
 def source_preflight_error(preflight: dict[str, Any]) -> SourcePreflightFailed:
@@ -1458,7 +1469,7 @@ def source_preflight_error(preflight: dict[str, Any]) -> SourcePreflightFailed:
         return SourceVolumeMismatch(message)
     if any(
         record["overall_status"] == "cloud_classification_inaccessible"
-        and _is_drive_root(str(record.get("canonical_path", "")))
+        and _is_whole_permissioned_drive(str(record.get("canonical_path", "")))
         for record in records
     ):
         return SourceWholeDrive(message)
