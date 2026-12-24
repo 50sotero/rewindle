@@ -21,6 +21,8 @@ param(
     [switch]$StartBackup,
     [switch]$Unattended,
     [string]$ExpectedUserSid,
+    # Given by the script to the elevated copy it starts: wait for Enter before that copy's window closes.
+    [switch]$PauseBeforeClosing,
     # Machine-readable setup backend; see docs/setup-contract.md.
     [switch]$PlanOnly,
     [string]$PlanOutput,
@@ -55,6 +57,12 @@ function Get-InstallerRoots {
         local_app_data = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
         drivefs_my_drive_root = 'G:\My Drive'
         known_folders = $null
+        onedrive_roots = @(
+            foreach ($name in @('OneDrive', 'OneDriveConsumer', 'OneDriveCommercial')) {
+                $value = [Environment]::GetEnvironmentVariable($name)
+                if (-not [string]::IsNullOrWhiteSpace($value) -and [IO.Path]::IsPathRooted($value)) { $value }
+            }
+        )
         default_repository = $null
         default_repository_set = $false
     }
@@ -74,6 +82,9 @@ function Get-InstallerRoots {
                 }
                 $roots[$key] = [IO.Path]::GetFullPath($value)
             }
+        }
+        if ($document.PSObject.Properties.Name -contains 'onedrive_roots') {
+            $roots['onedrive_roots'] = @($document.onedrive_roots | ForEach-Object { [IO.Path]::GetFullPath([string]$_) })
         }
         if ($document.PSObject.Properties.Name -contains 'default_repository') {
             # An empty value means "no default drive", so a test can exercise that case on any machine.
@@ -136,6 +147,8 @@ $repositoryPath = $null
 $repositoryParent = $null
 $recoveryTools = $null
 $repositoryPreviouslyInitialized = $false
+# Why the last run of the installed Python failed, in its own words (Invoke-ProtectedPython).
+$script:protectedPythonReason = $null
 $preservedPlan = $null
 $sources = @()
 $useVss = -not $DisableVss
@@ -599,7 +612,8 @@ function New-PythonChildEnvironment {
 
 function Invoke-ProtectedPython {
     # Runs the installed Python with an allow-listed environment (see New-PythonChildEnvironment), in this console, and
-    # returns its exit code.
+    # returns its exit code. What it writes on standard error is passed on here when it ends. When it fails, its reason is
+    # also kept in $script:protectedPythonReason: an unattended run's window is seen by nobody.
     param(
         [Parameter(Mandatory = $true)] [string]$Python,
         [Parameter(Mandatory = $true)] [string[]]$Arguments,
@@ -612,14 +626,34 @@ function Invoke-ProtectedPython {
     $start.Arguments = (@($Arguments | ForEach-Object { Quote-ProcessArgument ([string]$_) }) -join ' ')
     $start.WorkingDirectory = $WorkingDirectory
     $start.UseShellExecute = $false
+    $start.RedirectStandardError = $true
+    $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
     $start.EnvironmentVariables.Clear()
     $environment = New-PythonChildEnvironment -TemporaryDirectory $TemporaryDirectory
     foreach ($name in @($environment.Keys)) {
         $start.EnvironmentVariables[[string]$name] = [string]$environment[$name]
     }
+    $script:protectedPythonReason = $null
     $process = [Diagnostics.Process]::Start($start)
     try {
+        # Read while it runs, so that a long report can't fill the pipe and stall it.
+        $errorText = $process.StandardError.ReadToEndAsync()
         $process.WaitForExit()
+        $text = [string]$errorText.Result
+        if ($text) { [Console]::Error.Write($text) }
+        if ($process.ExitCode -ne 0) {
+            $lines = @($text -split '[\r\n]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+            # The initializer's own report starts at INITIALIZATION FAILED and can run over several lines (Restic's words);
+            # otherwise the last line is the reason.
+            $from = $lines.Count - 1
+            for ($index = 0; $index -lt $lines.Count; $index++) {
+                if ($lines[$index].StartsWith('INITIALIZATION FAILED:', [StringComparison]::Ordinal)) { $from = $index }
+            }
+            if ($from -ge 0) {
+                $reason = $lines[$from..($lines.Count - 1)] -join ' '
+                $script:protectedPythonReason = $reason.Substring(0, [Math]::Min($reason.Length, 1000))
+            }
+        }
         return $process.ExitCode
     }
     finally {
@@ -661,6 +695,10 @@ function Invoke-SelfElevation {
             $arguments += '-' + $switchName
         }
     }
+    if (-not $Unattended) {
+        # The elevated copy gets a window of its own, so it waits for Enter before that window closes.
+        $arguments += '-PauseBeforeClosing'
+    }
     $process = Start-Process `
         -FilePath $windowsPowerShell `
         -ArgumentList $arguments `
@@ -669,6 +707,31 @@ function Invoke-SelfElevation {
         -Wait `
         -PassThru
     exit $process.ExitCode
+}
+
+# The elevated copy that Invoke-SelfElevation starts has a window of its own, which closes the moment the script ends and
+# takes with it why setup failed, or where the recovery key is. It waits for Enter first. An unattended run never waits, and
+# neither does one in a console the person opened (nothing passes it -PauseBeforeClosing).
+function Wait-BeforeClosing {
+    if (-not $PauseBeforeClosing -or $Unattended) { return }
+    Write-Host ''
+    try { [void](Read-Host 'Press Enter to close this window') } catch { }
+}
+
+# Whether the account running this is a member of Administrators at all. A standard account is not, while an administrator's
+# everyday (filtered) token still carries the group, as one that only denies. Setup runs for the account that approves it, so
+# a standard account can't be served: another account's approval installs nothing for it (expected_user_mismatch).
+function Test-AccountIsAdministrator {
+    $claims = @([Security.Principal.WindowsIdentity]::GetCurrent().Claims)
+    return [bool](@($claims | Where-Object { $_.Value -eq 'S-1-5-32-544' }).Count)
+}
+
+function Assert-AccountCanInstall {
+    if (-not (Test-AccountIsAdministrator)) {
+        Stop-InstallValidation -Code 'account_not_administrator' -Field 'environment' `
+            -Message "This Windows account isn't an administrator, so Rewindle can't be set up for it, and another account's password won't do: Rewindle backs up the account that sets it up. Ask whoever looks after this PC to make this account an administrator, then run Setup again." `
+            -Console 'This account is not a member of Administrators. Setup backs up the account that runs it, so another account cannot approve it.'
+    }
 }
 
 function Write-Utf8NoBom {
@@ -750,7 +813,9 @@ function Assert-NoReparsePath {
         [switch]$Recurse,
         [string]$Code,
         [string]$Field,
-        [string]$Message
+        [string]$Message,
+        # The path a finding names, when that is not the link itself: the folder a wizard row is for.
+        [string]$FindingPath
     )
     $current = [IO.Path]::GetFullPath($Path)
     while ($current) {
@@ -759,7 +824,8 @@ function Assert-NoReparsePath {
             if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
                 $console = "Reparse points are not accepted in protected paths: $current"
                 if ($Code) {
-                    Stop-InstallValidation -Code $Code -Field $Field -Message $Message -Console $console -Path $current
+                    $named = if ($FindingPath) { $FindingPath } else { $current }
+                    Stop-InstallValidation -Code $Code -Field $Field -Message $Message -Console $console -Path $named
                 }
                 throw $console
             }
@@ -1452,8 +1518,43 @@ function Get-DefaultSources {
         $candidates |
             Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } |
             ForEach-Object { [IO.Path]::GetFullPath($_) } |
+            Where-Object { -not (Test-RefusedOneDriveFolder -Path $_) } |
             Select-Object -Unique
     )
+}
+
+# Whether a folder is inside one of the folders OneDrive syncs for this account, as OneDrive names them in the environment.
+function Test-InOneDrive {
+    param([string]$Path)
+    foreach ($root in @($installerRoots.onedrive_roots)) {
+        if ($root -and (Test-IsWithin -Candidate $Path -Parent $root)) { return $true }
+    }
+    return $false
+}
+
+# A folder setup refuses because OneDrive keeps it: inside OneDrive, and a link, as OneDrive's folders are while Files
+# On-Demand is on. Setup neither picks such a folder nor accepts it; other folders in OneDrive are treated as any folder is.
+function Test-RefusedOneDriveFolder {
+    param([string]$Path)
+    if (-not (Test-InOneDrive -Path $Path)) { return $false }
+    try { Assert-NoReparsePath -Path $Path } catch { return $true }
+    return $false
+}
+
+# The names of the Windows folders Get-DefaultSources leaves out because OneDrive keeps them.
+function Get-OneDriveFoldersLeftOut {
+    $folders = Get-KnownFolderPaths
+    $chosen = @(([string]$SourceList).Split(';') | ForEach-Object { $_.Trim().TrimEnd('\') } | Where-Object { $_ })
+    foreach ($key in @('Desktop', 'Documents', 'Pictures', 'Videos', 'Music', 'Favorites', 'Downloads', 'SavedGames')) {
+        $path = [string]$folders[$key]
+        if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Container)) { continue }
+        $full = [IO.Path]::GetFullPath($path)
+        # A folder the person chose anyway has its own error.
+        if ($chosen -contains $full.TrimEnd('\')) { continue }
+        if (Test-RefusedOneDriveFolder -Path $full) {
+            if ($key -ceq 'SavedGames') { 'Saved Games' } else { $key }
+        }
+    }
 }
 
 # The part of Assert-SourceDrive that depends only on what Windows reports about the drive, so tests can feed it synthetic values.
@@ -2615,8 +2716,17 @@ function Test-SourceCandidate {
                 -Console "Configured sources must not contain one another: $source and $existingSource" -Path $source
         }
     }
-    Assert-NoReparsePath -Path $source -Code 'source_has_reparse_point' -Field 'sources' `
-        -Message "The folder $source (or a folder above it) is a link that Rewindle won't follow. Choose the real folder instead."
+    try {
+        Assert-NoReparsePath -Path $source -Code 'source_has_reparse_point' -Field 'sources' -FindingPath $source `
+            -Message "The folder $source (or a folder above it) is a link that Rewindle won't follow. Choose the real folder instead."
+    }
+    catch {
+        $finding = Get-InstallFinding -ErrorRecord $_
+        if ($null -eq $finding -or $finding.code -cne 'source_has_reparse_point' -or -not (Test-InOneDrive -Path $source)) { throw }
+        Stop-InstallValidation -Code 'source_in_onedrive' -Field 'sources' `
+            -Message "The folder $source is in OneDrive, and Rewindle can't back up OneDrive folders yet. Leave it out, or move the files out of OneDrive first." `
+            -Console "Source folders in OneDrive are not supported yet: $source" -Path $source
+    }
     if ($repositoryPath -and
         ((Test-IsWithin -Candidate $repositoryPath -Parent $source) -or (Test-IsWithin -Candidate $source -Parent $repositoryPath))) {
         Stop-InstallValidation -Code 'source_overlaps_repository' -Field 'sources' `
@@ -2948,7 +3058,11 @@ function Assert-RepositoryTarget {
             }
         }
     }
-    Assert-VolumeFreeSpace -Volume $volume -MinimumFreeGiB $MinimumFreeGiB
+    # Backups already in the folder can be connected again on a nearly full drive: they can't be restored through Rewindle
+    # otherwise, and backups still refuse to run until there is room (Get-InstallWarnings says so). New ones need the room.
+    if (-not $repositoryPreviouslyInitialized) {
+        Assert-VolumeFreeSpace -Volume $volume -MinimumFreeGiB $MinimumFreeGiB
+    }
 }
 
 # Everything that would make a real install refuse because Rewindle, or something using its names, is already on this PC.
@@ -3007,6 +3121,21 @@ function Get-InstallWarnings {
                 $warnings += $finding
             }
         }
+    }
+    $leftOut = @(Get-OneDriveFoldersLeftOut)
+    if ($leftOut.Count -gt 0) {
+        $named = if ($leftOut.Count -eq 1) { "$($leftOut[0]) folder" } else {
+            (($leftOut[0..($leftOut.Count - 2)] -join ', ') + " and $($leftOut[-1]) folders")
+        }
+        $those = if ($leftOut.Count -eq 1) { "it's" } else { "they're" }
+        $warnings += New-InstallFinding -Code 'onedrive_folders_left_out' -Field 'sources' `
+            -Message "OneDrive keeps your $named, and Rewindle can't back up OneDrive folders yet, so $those left out of your backups."
+    }
+    if ($repositoryPreviouslyInitialized -and $null -ne $volume -and [long]$volume.free_bytes -lt ([long]$MinimumFreeGiB * 1GB)) {
+        $warnings += New-InstallFinding -Code 'repository_low_free_space' -Field 'repository' `
+            -Message "The drive with your backups has less than $MinimumFreeGiB GB free. Setup can still connect to them, but Rewindle won't back up again until there is more free space." `
+            -Console "The backup drive has less than $MinimumFreeGiB GiB free. Backups will not run until there is more free space." `
+            -Path $repositoryPath
     }
     if ($repositoryPreviouslyInitialized) {
         $finding = New-InstallFinding -Code 'repository_exists' -Field 'repository' `
@@ -3160,6 +3289,7 @@ function Invoke-PlanMode {
             -Message 'Rewindle needs 64-bit Windows and the 64-bit version of Windows PowerShell.' `
             -Console 'ResticBackuper requires 64-bit Windows and a 64-bit Windows PowerShell process.')
     }
+    [void](Invoke-PlanStage { Assert-AccountCanInstall })
     [void](Invoke-PlanStage { Assert-MicrosoftSignedExecutable -Path $windowsPowerShell })
     [void](Invoke-PlanStage { Assert-MicrosoftSignedExecutable -Path $icacls })
     [void](Invoke-PlanStage { Assert-DotNetFramework48 })
@@ -3496,8 +3626,9 @@ function Invoke-RepositoryAccessDetection {
 function Set-InitializationFailurePhase {
     if ($script:repositoryAccessMode -ceq 'no_password') {
         # No credential is created, so the credential phase was skipped and the repository phase is the one running; only the
-        # backup folder says how far it got. Nothing is read from the stored password's place.
-        if (Test-Path -LiteralPath (Join-Path $repositoryPath 'config') -PathType Leaf) {
+        # backup folder says how far it got. Nothing is read from the stored password's place. Backups that were there before
+        # say nothing about this run, so then it stays the repository phase.
+        if (-not $repositoryPreviouslyInitialized -and (Test-Path -LiteralPath (Join-Path $repositoryPath 'config') -PathType Leaf)) {
             Complete-InstallPhase 'repository'
             Start-InstallPhase 'recovery_key'
         }
@@ -3506,7 +3637,7 @@ function Set-InitializationFailurePhase {
     if (-not (Test-Path -LiteralPath $secretFile -PathType Leaf)) { return }
     Complete-InstallPhase 'credential'
     Start-InstallPhase 'repository'
-    if (Test-Path -LiteralPath (Join-Path $repositoryPath 'config') -PathType Leaf) {
+    if (-not $repositoryPreviouslyInitialized -and (Test-Path -LiteralPath (Join-Path $repositoryPath 'config') -PathType Leaf)) {
         Complete-InstallPhase 'repository'
         Start-InstallPhase 'recovery_key'
     }
@@ -3531,7 +3662,9 @@ function Write-InstallFailure {
         [Parameter(Mandatory)][Management.Automation.ErrorRecord]$ErrorRecord,
         [bool]$RolledBack = $false,
         # After a rollback: the program folder when Remove-InstalledRuntime could not remove all of it, otherwise empty.
-        [string]$Leftover
+        [string]$Leftover,
+        # Why the program that failed said it did, when it was one this script ran; added to the technical detail only.
+        [string]$Reason
     )
     if ($null -eq $script:FeedStream) { return }
     $phase = $script:FeedCurrentPhase
@@ -3543,7 +3676,11 @@ function Write-InstallFailure {
     elseif ($null -ne $phase -and $installPhaseFailures.ContainsKey($phase)) {
         $code = $installPhaseFailures[$phase][0]
         $message = $installPhaseFailures[$phase][1]
-        if ($phase -ceq 'repository' -and $script:repositoryAccessMode -cne 'password') {
+        if ($phase -ceq 'repository' -and $repositoryPreviouslyInitialized) {
+            # Nothing was being created: the backups were already there.
+            $message = 'Setup could not carry on with the backups already in this location.'
+        }
+        elseif ($phase -ceq 'repository' -and $script:repositoryAccessMode -cne 'password') {
             # Not a password in sight: nothing about an encrypted location.
             $message = 'Setup could not create the backup location.'
         }
@@ -3584,7 +3721,7 @@ function Write-InstallFailure {
     Write-FeedResult -Ok $false -ErrorInfo ([ordered]@{
         code = $code
         message = $message
-        detail = $ErrorRecord.Exception.Message
+        detail = if ($Reason) { "$($ErrorRecord.Exception.Message) $Reason" } else { $ErrorRecord.Exception.Message }
     }) -Fields ([ordered]@{
         install_root = $installRoot
         recovery_key_path = $keyFacts.path
@@ -3652,6 +3789,8 @@ function Invoke-InstallPreflight {
     Assert-DotNetFramework48
 
     if (-not (Test-Administrator)) {
+        # Before Windows asks: another account's password would only be refused after it.
+        Assert-AccountCanInstall
         Invoke-SelfElevation
     }
     Use-ProtectedTemporaryFolder
@@ -3946,6 +4085,11 @@ try {
 }
 catch {
     Write-InstallFailure -ErrorRecord $_
+    if ($PauseBeforeClosing) {
+        # Written here rather than thrown: the finally block, which waits, runs before a thrown error is shown.
+        Write-Host "INSTALLATION FAILED: $($_.Exception.Message)" -ForegroundColor Red
+        exit 1
+    }
     throw
 }
 finally {
@@ -3954,6 +4098,7 @@ finally {
     }
     if (-not $preflightSucceeded) {
         Remove-ProtectedTemporaryFolder
+        Wait-BeforeClosing
     }
 }
 
@@ -4295,15 +4440,22 @@ catch {
     if ($runtimeCreated) {
         $leftover = Remove-InstalledRuntime -Root $installRoot
     }
-    Write-InstallFailure -ErrorRecord $caught -RolledBack $true -Leftover $leftover
+    Write-InstallFailure -ErrorRecord $caught -RolledBack $true -Leftover $leftover -Reason $script:protectedPythonReason
     if ($leftover) {
         Write-Warning "Some program files could not be removed and are still in $leftover. Restart Windows, then remove them with Rewindle Setup (Reinstall or repair, or Uninstall) or with $(Join-Path $payloadRoot 'Uninstall-ResticBackuper.ps1')."
     }
     $preservedWhat = if ($script:repositoryAccessMode -ceq 'password') { 'Repository, recovery key, recovery tools, and ProgramData state' } else { 'Repository, recovery tools, and ProgramData state' }
-    Write-Error "INSTALLATION FAILED: $failure`n$preservedWhat are intentionally preserved if they were created."
+    $failed = "INSTALLATION FAILED: $failure`n$preservedWhat are intentionally preserved if they were created."
+    if ($PauseBeforeClosing) {
+        # As above: written, not thrown, so that it is on screen while the window waits.
+        Write-Host $failed -ForegroundColor Red
+        exit 1
+    }
+    Write-Error $failed
     exit 1
 }
 finally {
     Complete-InstallFeed
     Remove-ProtectedTemporaryFolder
+    Wait-BeforeClosing
 }

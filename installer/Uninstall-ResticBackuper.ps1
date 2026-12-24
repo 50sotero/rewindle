@@ -2,6 +2,8 @@
 param(
     [switch]$Unattended,
     [string]$ExpectedUserSid,
+    # Given by the script to the elevated copy it starts: wait for Enter before that copy's window closes.
+    [switch]$PauseBeforeClosing,
     # Machine-readable setup backend; see docs/setup-contract.md.
     [string]$ProgressPath
 )
@@ -404,6 +406,10 @@ function Invoke-SelfElevation {
     if ($Unattended) {
         $arguments += '-Unattended'
     }
+    else {
+        # The elevated copy gets a window of its own, so it waits for Enter before that window closes.
+        $arguments += '-PauseBeforeClosing'
+    }
     $process = Start-Process `
         -FilePath $windowsPowerShell `
         -ArgumentList $arguments `
@@ -412,6 +418,15 @@ function Invoke-SelfElevation {
         -Wait `
         -PassThru
     exit $process.ExitCode
+}
+
+# The elevated copy that Invoke-SelfElevation starts has a window of its own, which closes the moment the script ends and
+# takes with it what was removed and kept, or why nothing was. It waits for Enter first. An unattended run never waits, and
+# neither does one in a console the person opened (nothing passes it -PauseBeforeClosing).
+function Wait-BeforeClosing {
+    if (-not $PauseBeforeClosing -or $Unattended) { return }
+    Write-Host ''
+    try { [void](Read-Host 'Press Enter to close this window') } catch { }
 }
 
 function Get-NormalizedPath {
@@ -1190,8 +1205,14 @@ try {
 }
 catch {
     Write-UninstallFailure -ErrorRecord $_
+    if ($PauseBeforeClosing) {
+        # Written here rather than thrown: the finally block, which waits, runs before a thrown error is shown.
+        Write-Host $_.Exception.Message -ForegroundColor Red
+        exit 1
+    }
     throw
 }
 finally {
     Complete-UninstallFeed
+    Wait-BeforeClosing
 }

@@ -2751,10 +2751,12 @@ ConvertTo-Json -InputObject $result -Depth 4 -Compress
         Assert-True (([string]$lines[2].error.message).StartsWith($expectedStart)) "$label : with program files left the words of the phase come first"
     }
     # The whole path of the case that was found: a backup folder that exists, an initializer that failed for a reason nothing
-    # classified (the program files copy, the Google Drive check, free space), and backups without a password.
+    # classified (the program files copy, the Google Drive check), and backups without a password. What was there before
+    # says nothing about how far this run got, so it stays the repository phase.
     $failedRepository = Join-Path $workspace 'failed-initializer\Backups'
     Write-Text -Path (Join-Path $failedRepository 'config') -Text 'a restic repository config'
     $repositoryPath = $failedRepository
+    $script:repositoryPreviouslyInitialized = $true
     foreach ($mode in @('no_password')) {
         $script:repositoryAccessMode = $mode
         $script:FeedResultWritten = $false
@@ -2767,10 +2769,11 @@ ConvertTo-Json -InputObject $result -Depth 4 -Compress
         $lines = @([IO.File]::ReadAllLines($path) | ForEach-Object { $_ | ConvertFrom-Json })
         $failedPhase = @($lines | Where-Object { $_.type -eq 'phase' -and $_.state -eq 'failed' })
         Assert-Equal 1 $failedPhase.Count 'one phase failed'
-        Assert-Equal @('recovery_key', 'Saving the recovery tools', 'recovery_key_failed') @($failedPhase[0].phase, $failedPhase[0].title, $lines[-1].error.code) 'with backups already in the folder and no password, the phase that failed is saving the recovery tools'
-        Assert-Equal 'Setup could not save the recovery tools. Setup undid its changes. Backups it had already created were kept.' $lines[-1].error.message 'and its message says so, without a recovery key'
+        Assert-Equal @('repository', 'Creating the backup location', 'repository_initialization_failed') @($failedPhase[0].phase, $failedPhase[0].title, $lines[-1].error.code) 'with backups already in the folder and no password, the phase that failed is the repository'
+        Assert-Equal 'Setup could not carry on with the backups already in this location. Setup undid its changes. Backups it had already created were kept.' $lines[-1].error.message 'and its message says so, without a recovery key'
         Assert-Equal $lines[-1].error.message $failedPhase[0].detail 'the failed phase and the result agree'
     }
+    $script:repositoryPreviouslyInitialized = $false
     $script:repositoryAccessMode = $null
 
     # The facts about a recovery key: none for backups without a password, whatever an earlier installation left behind.
