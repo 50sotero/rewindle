@@ -29,6 +29,13 @@ export default function ProtectedFolders({ state, send, view, setView, lockReaso
   const unreadable = !state.sources.length && !!state.setup?.problem;
   const missing = state.sources.filter(source => !source.exists);
   const unavailable = missing.length;
+  // Folders on a drive other than the one they were protected on (replaced or reformatted), which backups refuse.
+  const moved = state.sources.filter(source => source.driveChanged);
+  const legacy = state.setup?.engineProfile === 'legacy';
+  // The last folder of the person's own can't be removed: a different one has to be added first.
+  const userFolders = state.sources.filter(source => !source.isCanary);
+  const onlyFolder = userFolders.length === 1;
+  const allGone = userFolders.length > 0 && userFolders.every(source => !source.exists);
   const filtered = !!view.query.trim() || view.unavailable;
   // The toolbar is for a long list. A filter that is already on keeps it, so the filter can be turned off again, and a short list's
   // missing folders are called out by the note below, which also turns the Unavailable filter on.
@@ -67,13 +74,20 @@ export default function ProtectedFolders({ state, send, view, setView, lockReaso
         cannot be backed up, which the hero would otherwise not say and a small pill in the list only whispers. */}
     <div role="status">{unavailable > 0 && <div className="attention-note missing-folders">
       <strong><TriangleAlert size={14} className="inline mr-2" aria-hidden="true" />{one ? `${missing[0].name || missing[0].path} cannot be found` : `${unavailable} protected folders cannot be found`}</strong>
-      <p>{removable ? `Reconnect the drive, or stop backing up ${one ? 'this folder' : 'these folders'}.`
+      <p>{removable ? (allGone ? `Reconnect the drive. To back up something else instead, add that folder first, then stop backing up ${one ? 'this one' : 'these'}.`
+          : `Reconnect the drive, or stop backing up ${one ? 'this folder' : 'these folders'}.`)
         : `The restore test file is in ${one ? 'it' : 'one of them'}. ${reinstallAdvice(state)}${one ? '' : ' Reconnect the drive for the others, or stop backing them up.'}`}</p>
       {!view.unavailable && state.sources.length > 1 && <Button size="xs" onClick={() => setView({ ...view, unavailable: true })}>{one ? 'Show only this folder' : 'Show only these folders'}</Button>}
     </div>}</div>
+    <div role="status">{moved.length > 0 && <div className="attention-note missing-folders">
+      <strong><TriangleAlert size={14} className="inline mr-2" aria-hidden="true" />{moved.length === 1 ? `${moved[0].name || moved[0].path} is on a different drive than before` : `${moved.length} protected folders are on a different drive than before`}</strong>
+      <p>The drive was replaced or reformatted, or another drive now has its letter, so backups can’t run. {legacy
+        ? 'Plug the original drive back in, or remove the folder and add it again.'
+        : 'If what is on it now is what you want backed up, choose This is the new drive. Otherwise plug the original drive back in.'}</p>
+    </div>}</div>
     {state.sourceStatus && state.sourceStatus !== notice?.text && /missing|unavailable|cannot|failed/i.test(state.sourceStatus) && <p className="source-warning" role="alert">{state.sourceStatus}</p>}
     {!state.sourcePicker?.open && (stagedOperation || waitingOnRemoval) && <div className={operation.active ? 'operation-note' : 'attention-note'} role={operation.stage === 'Failed' ? 'alert' : 'status'}>
-      <div>{operation.active ? <LoadingState label={(stagedOperation ? operation.message : notice?.text) || 'Updating protected folders'} variant="Orbit" /> : <><strong>{operation.stage === 'Cancelled' ? 'Folder change cancelled' : 'The folder wasn’t added'}</strong><p>{operation.message}</p></>}
+      <div>{operation.active ? <LoadingState label={(stagedOperation ? operation.message : notice?.text) || 'Updating protected folders'} variant="Orbit" /> : <><strong>{operation.stage === 'Cancelled' ? 'Folder change cancelled' : 'Adding the folder didn’t finish'}</strong><p>{operation.message}</p></>}
         {stagedOperation && operation.path && <p className="folder-full-path">{operation.path}</p>}</div>
       {stagedOperation && <div className="actions">{(['retrySourceChange', 'dismissSourceChange'] as const).map(command => state.actions[command]?.visible && <Button key={command} size="sm" disabled={!state.actions[command]?.enabled || pending(command)} onClick={() => send(command)}>{state.actions[command]?.label}</Button>)}</div>}
     </div>}
@@ -81,9 +95,13 @@ export default function ProtectedFolders({ state, send, view, setView, lockReaso
     {sources.length ? <div className="surface protected-folder-list" role="list" aria-label="Protected folder locations">{sources.map((source, i) => <motion.div role="listitem" className="protected-folder-row" key={source.path}
       initial={{ opacity: 0, y: state.reducedMotion ? 0 : 5 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: state.reducedMotion ? 0 : .2, delay: state.reducedMotion ? 0 : Math.min(i * .02, .16) }}>
       <span className={`protected-folder-icon ${!source.exists ? 'is-unavailable' : ''}`}>{source.isCanary ? <LockKeyhole size={18} /> : <Folder size={19} />}</span>
-      <div className="protected-folder-copy"><strong>{source.name}</strong><span title={source.path}>{source.path}</span>{source.isCanary && <small>Rewindle restores a small test file from this folder after every backup to prove recovery works. It can’t be removed.</small>}</div>
+      <div className="protected-folder-copy"><strong>{source.name}</strong><span title={source.path}>{source.path}</span>{source.isCanary && <small>Rewindle restores a small test file from this folder after every backup to prove recovery works. It can’t be removed.</small>}
+        {!source.isCanary && onlyFolder && <small>This is your only folder, so it can’t be removed. To back up something else instead, add that folder first.</small>}</div>
       {/* Only exceptions get a pill. Every folder in this list is included, so saying so on each row was noise. */}
-      {!source.exists ? <ValuePill tone="orange">Unavailable</ValuePill> : source.isCanary ? <ValuePill tone="accent">Required</ValuePill> : null}
+      {!source.exists ? <ValuePill tone="orange">Unavailable</ValuePill> : source.driveChanged ? <ValuePill tone="orange">Different drive</ValuePill> : source.isCanary ? <ValuePill tone="accent">Required</ValuePill> : null}
+      {source.driveChanged && !legacy && <span title={source.canAcceptDrive ? undefined : lockText || undefined}><Button size="sm" disabled={!source.canAcceptDrive || pending('acceptDrive')}
+        aria-label={`This is the new drive for ${source.name}`} title={source.canAcceptDrive ? 'Back up the drive that is there now. You confirm first, and Windows asks for your permission.' : undefined}
+        onClick={() => send('acceptDrive', { path: source.path })}>This is the new drive</Button></span>}
       {source.isCanary ? <span className="folder-row-lock" title="This folder holds the restore test file, so it can’t be removed"><LockKeyhole size={14} /></span>
         : <span title={source.canRemove ? undefined : lockText || undefined}><Button size="sm" variant="quiet" disabled={!source.canRemove || pending('removeSource')} aria-describedby={!source.canRemove && lockText ? noteId : undefined}
           aria-label={`Stop backing up ${source.name}`} title={source.canRemove ? 'Stop backing up this folder. Backups you already made are kept.' : undefined} onClick={() => send('removeSource', { path: source.path })}><X size={14} /><span className="folder-remove-label">Stop backing up</span></Button></span>}

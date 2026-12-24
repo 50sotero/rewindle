@@ -4,6 +4,8 @@ export type MotionPreference = 'System' | 'Full' | 'Reduced';
 export type CommandName = 'ready' | 'refresh' | 'navigate' | 'setTheme' | 'togglePreview'
   | 'setMotion' | 'setZoom'
   | 'backupNow' | 'cancelBackup' | 'addSource' | 'removeSource' | 'editSchedule'
+  // A protected folder whose drive was replaced or reformatted: the host asks, then records the drive that is there now.
+  | 'acceptDrive'
   | 'changeRepository' | 'repairRepository' | 'reviewChanges' | 'openRestore'
   | 'checkReadiness' | 'selectRun' | 'viewRunDetails' | 'exportDiagnostics'
   | 'retrySourceChange' | 'dismissSourceChange' | 'closeRunDetails'
@@ -35,7 +37,7 @@ export type CommandName = 'ready' | 'refresh' | 'navigate' | 'setTheme' | 'toggl
  */
 export const PROTECTED_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>([
   'backupNow', 'cancelBackup', 'addSource', 'removeSource', 'editSchedule', 'changeRepository', 'repairRepository',
-  'reviewChanges', 'openRestore', 'checkReadiness', 'retrySourceChange',
+  'reviewChanges', 'openRestore', 'checkReadiness', 'retrySourceChange', 'acceptDrive',
   'browseSourcePicker', 'validateSourcePath', 'confirmSourcePicker',
   'restoreFlowBrowseSnapshots', 'restoreFlowBrowseFiles', 'restoreFlowBrowseDestination', 'restoreFlowValidateDestination',
   'restoreFlowSelectPaths', 'restoreFlowReview', 'restoreFlowStart', 'restoreFlowCancel', 'restoreFlowRetry', 'restoreFlowNavigate',
@@ -51,10 +53,17 @@ export type Availability = 'ok' | 'offline' | 'dataError' | 'preview';
  */
 export interface Notice { id: number; text: string; error: boolean }
 export interface ActionState { enabled: boolean; visible: boolean; label: string; help: string }
-export interface SourceState { path: string; name: string; isCanary: boolean; exists: boolean; canRemove: boolean; detail: string }
+export interface SourceState {
+  path: string; name: string; isCanary: boolean; exists: boolean; canRemove: boolean; detail: string;
+  /** Another drive answers at this folder's letter than the one it was protected on, so backups refuse it. Additive. */
+  driveChanged?: boolean;
+  /** `This is the new drive` can be pressed for it now. */
+  canAcceptDrive?: boolean;
+}
 export interface SourcePickerState {
   open: boolean; path: string; name: string;
-  status: 'idle' | 'checking' | 'ready' | 'duplicate' | 'covered' | 'invalid' | 'busy' | 'succeeded' | 'cancelled' | 'failed';
+  /** `unconfirmed`: the folder change ran, but whether it was made could not be read. */
+  status: 'idle' | 'checking' | 'ready' | 'duplicate' | 'covered' | 'invalid' | 'busy' | 'succeeded' | 'cancelled' | 'failed' | 'unconfirmed';
   message: string;
   suggestions: { name: string; path: string; protected: boolean }[];
 }

@@ -210,6 +210,8 @@ namespace ResticBackuper.Dashboard
         private long sourceOperationExpiresAt;
         private bool animateNextSourceOperationEntry;
         private bool animateNextResolvedSourceRow;
+        // The last folder change ended without saying whether it was made, and the folder list doesn't show it.
+        private bool sourceChangeOutcomeUnknown;
         private bool backupStartInProgress;
         private bool anomalyReviewInProgress;
         private bool diagnosticExportInProgress;
@@ -4750,14 +4752,20 @@ namespace ResticBackuper.Dashboard
                 addSourceButton.ToolTip = addSourceHelp;
                 AutomationProperties.SetItemStatus(addSourceButton, addSourceHelp);
             }
+            bool onlyUserFolder = currentSourceConfiguration != null &&
+                currentSourceConfiguration.Sources.Count(source => !source.IsProtectedCanary) <= 1;
             foreach (Button removeButton in removeSourceButtons)
             {
                 BackupSourceView source = removeButton.Tag as BackupSourceView;
                 removeButton.IsEnabled = !sourceOperationInProgress &&
                     !backupConflict &&
                     managerAvailable &&
+                    !onlyUserFolder &&
                     source != null &&
                     !source.IsProtectedCanary;
+                // The folder tool refuses to remove the last folder, so the button says why before anything is asked.
+                removeButton.ToolTip = onlyUserFolder ? OnlyFolderReason : null;
+                ToolTipService.SetShowOnDisabled(removeButton, true);
             }
             UpdateBackupButton(lastSnapshot);
             UpdateCancelButton(lastSnapshot);
@@ -6268,6 +6276,11 @@ namespace ResticBackuper.Dashboard
                 SetSourceNotice("The folder that holds the restore test file cannot be removed.", Amber, 8);
                 return;
             }
+            if (currentSourceConfiguration.Sources.Count(source => !source.IsProtectedCanary) <= 1)
+            {
+                SetSourceNotice(OnlyFolderReason, Amber, 10);
+                return;
+            }
 
             if (!ConfirmSourceRemoval(selected))
             {
@@ -6283,10 +6296,82 @@ namespace ResticBackuper.Dashboard
             await ApplySourceChange("Remove", selected.SourcePath);
         }
 
+        private const string OnlyFolderReason =
+            "This is your only folder, so it can't be removed. To back up something else instead, add that folder first.";
+
         private bool ConfirmSourceRemoval(BackupSourceView source)
         {
+            return ConfirmSourceChange(
+                "Remove folder from future backups?",
+                "Rewindle will stop backing up this folder. Backups you've already made are kept, " +
+                    "and you can still restore this folder's files from them. Windows will ask for your permission.",
+                new[] { source },
+                "Keep folder",
+                "Remove from future backups",
+                true);
+        }
+
+        // Whether another drive answers at this folder's drive letter than the one it was protected on: it was replaced or
+        // reformatted, or a different drive now has the letter. The backup refuses such a folder. Reads only.
+        private static bool IsOnAnotherDrive(BackupSourceView source)
+        {
+            string serial = SourceConfiguration.ReadVolumeSerial(source.SourcePath);
+            return serial.Length > 0 && Directory.Exists(source.SourcePath) &&
+                !string.Equals(serial, source.ExpectedVolumeSerial, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // "This is the new drive": the folder tool records the drive that is there for every protected folder on that drive letter,
+        // so the question names them all.
+        private async void OnAcceptNewDrive(string sourcePath)
+        {
+            if (currentSourceConfiguration == null || SourceChangeBlockedReason().Length > 0)
+            {
+                return;
+            }
+            BackupSourceView selected = currentSourceConfiguration.Sources.FirstOrDefault(
+                source => string.Equals(source.SourcePath, sourcePath, StringComparison.OrdinalIgnoreCase));
+            if (selected == null || !IsOnAnotherDrive(selected))
+            {
+                SetSourceNotice("That folder is on the drive Rewindle expects, so nothing needed changing.", Amber, 8);
+                PublishWebPresentationState();
+                return;
+            }
+            string root = System.IO.Path.GetPathRoot(selected.SourcePath);
+            BackupSourceView[] moving = currentSourceConfiguration.Sources
+                .Where(source => string.Equals(System.IO.Path.GetPathRoot(source.SourcePath), root, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            if (!ConfirmSourceChange(
+                "Use the new drive for backups?",
+                "Rewindle expected a different drive at " + root.TrimEnd('\\') + ". Choose This is the new drive only if you replaced or " +
+                    "reformatted that drive, and what is on it now is what you want backed up. The next backup reads these folders " +
+                    "again. Backups you've already made are kept. Windows will ask for your permission.",
+                moving,
+                "Cancel",
+                "This is the new drive",
+                false))
+            {
+                return;
+            }
+            // The dialog was open for a while: check again, including a folder change that started meanwhile.
+            string blocked = SourceChangeBlockedReason();
+            if (blocked.Length > 0)
+            {
+                SetSourceNotice(blocked + " Try the folder change again afterward.", Amber, 10);
+                return;
+            }
+            await ApplySourceChange("AcceptDrive", selected.SourcePath);
+        }
+
+        private bool ConfirmSourceChange(
+            string heading,
+            string explanation,
+            IList<BackupSourceView> folders,
+            string keepLabel,
+            string confirmLabel,
+            bool destructive)
+        {
             Window dialog = new Window();
-            dialog.Title = "Remove folder from future backups?";
+            dialog.Title = heading;
             dialog.Owner = this;
             dialog.Width = 530;
             dialog.SizeToContent = SizeToContent.Height;
@@ -6306,15 +6391,14 @@ namespace ResticBackuper.Dashboard
 
             StackPanel content = new StackPanel();
             TextBlock title = new TextBlock();
-            title.Text = "Remove folder from future backups?";
+            title.Text = heading;
             title.FontSize = 20;
             title.FontWeight = FontWeights.SemiBold;
             title.Foreground = PrimaryText;
             content.Children.Add(title);
 
             TextBlock warning = new TextBlock();
-            warning.Text = "Rewindle will stop backing up this folder. Backups you've already made are kept, " +
-                "and you can still restore this folder's files from them. Windows will ask for your permission.";
+            warning.Text = explanation;
             warning.FontSize = 13;
             warning.Foreground = BrushFrom("#B7C5D1");
             warning.TextWrapping = TextWrapping.Wrap;
@@ -6328,19 +6412,23 @@ namespace ResticBackuper.Dashboard
             folder.CornerRadius = new CornerRadius(10);
             folder.Padding = new Thickness(13, 10, 13, 10);
             StackPanel folderDetails = new StackPanel();
-            TextBlock folderName = new TextBlock();
-            folderName.Text = source.DisplayName;
-            folderName.FontSize = 14;
-            folderName.FontWeight = FontWeights.SemiBold;
-            folderName.Foreground = PrimaryText;
-            folderDetails.Children.Add(folderName);
-            TextBlock folderPath = new TextBlock();
-            folderPath.Text = source.SourcePath;
-            folderPath.FontSize = 12;
-            folderPath.Foreground = MutedText;
-            folderPath.TextWrapping = TextWrapping.Wrap;
-            folderPath.Margin = new Thickness(0, 3, 0, 0);
-            folderDetails.Children.Add(folderPath);
+            foreach (BackupSourceView source in folders)
+            {
+                TextBlock folderName = new TextBlock();
+                folderName.Text = source.DisplayName;
+                folderName.FontSize = 14;
+                folderName.FontWeight = FontWeights.SemiBold;
+                folderName.Foreground = PrimaryText;
+                folderName.Margin = new Thickness(0, folderDetails.Children.Count == 0 ? 0 : 9, 0, 0);
+                folderDetails.Children.Add(folderName);
+                TextBlock folderPath = new TextBlock();
+                folderPath.Text = source.SourcePath;
+                folderPath.FontSize = 12;
+                folderPath.Foreground = MutedText;
+                folderPath.TextWrapping = TextWrapping.Wrap;
+                folderPath.Margin = new Thickness(0, 3, 0, 0);
+                folderDetails.Children.Add(folderPath);
+            }
             folder.Child = folderDetails;
             content.Children.Add(folder);
 
@@ -6349,29 +6437,32 @@ namespace ResticBackuper.Dashboard
             actions.HorizontalAlignment = HorizontalAlignment.Right;
             actions.Margin = new Thickness(0, 19, 0, 0);
 
-            Button keep = CreateButton("Keep folder");
+            Button keep = CreateButton(keepLabel);
             keep.MinHeight = 36;
             keep.IsCancel = true;
             keep.Click += delegate { dialog.DialogResult = false; };
-            AutomationProperties.SetName(keep, "Keep folder");
+            AutomationProperties.SetName(keep, keepLabel);
             actions.Children.Add(keep);
 
-            Button remove = CreateButton("Remove from future backups");
-            remove.Margin = new Thickness(10, 0, 0, 0);
-            remove.MinHeight = 36;
-            remove.Background = Rose;
-            remove.BorderBrush = BrushFrom("#FF9AAA");
-            remove.Foreground = BrushFrom("#201016");
-            remove.Click += delegate { dialog.DialogResult = true; };
-            AutomationProperties.SetName(remove, "Remove from future backups");
-            AutomationProperties.SetHelpText(remove, warning.Text);
-            actions.Children.Add(remove);
+            Button confirm = CreateButton(confirmLabel);
+            confirm.Margin = new Thickness(10, 0, 0, 0);
+            confirm.MinHeight = 36;
+            if (destructive)
+            {
+                confirm.Background = Rose;
+                confirm.BorderBrush = BrushFrom("#FF9AAA");
+                confirm.Foreground = BrushFrom("#201016");
+            }
+            confirm.Click += delegate { dialog.DialogResult = true; };
+            AutomationProperties.SetName(confirm, confirmLabel);
+            AutomationProperties.SetHelpText(confirm, warning.Text);
+            actions.Children.Add(confirm);
             content.Children.Add(actions);
 
             frame.Child = content;
             dialog.Content = frame;
             DashboardVisualStyle.ApplyDialogEntrance(dialog);
-            AutomationProperties.SetName(dialog, "Remove folder from future backups");
+            AutomationProperties.SetName(dialog, heading.TrimEnd('?'));
             bool? result = dialog.ShowDialog();
             return result.HasValue && result.Value;
         }
@@ -6386,9 +6477,12 @@ namespace ResticBackuper.Dashboard
                 return;
             }
             bool isAdd = string.Equals(action, "Add", StringComparison.Ordinal);
+            bool isRemove = string.Equals(action, "Remove", StringComparison.Ordinal);
             SourceConfiguration configuration = currentSourceConfiguration;
             int operationGeneration = sourceOperationGeneration + 1;
             sourceOperationInProgress = true;
+            sourceChangeOutcomeUnknown = false;
+            bool managerReturned = false;
             if (isAdd)
             {
                 sourceOperationGeneration = operationGeneration;
@@ -6421,6 +6515,23 @@ namespace ResticBackuper.Dashboard
                         {
                             if (!isAdd)
                             {
+                                // The prompt has been answered. A removal or a new drive has no stage of its own, so its notice
+                                // says what runs now. Skipped when the tool has already finished and said how it went.
+                                Dispatcher.BeginInvoke(
+                                    new Action(delegate
+                                    {
+                                        if (!managerReturned)
+                                        {
+                                            SetSourceNotice(
+                                                isRemove
+                                                    ? "Removing the folder from future backups..."
+                                                    : "Recording the new drive...",
+                                                BlueText,
+                                                600);
+                                            PublishWebPresentationState();
+                                        }
+                                    }),
+                                    DispatcherPriority.Background);
                                 return;
                             }
                             Dispatcher.BeginInvoke(
@@ -6448,11 +6559,15 @@ namespace ResticBackuper.Dashboard
             }
             finally
             {
+                managerReturned = true;
                 if (!isAdd || sourceOperationGeneration == operationGeneration)
                 {
                     sourceOperationInProgress = false;
                 }
             }
+            // An answer that couldn't be used says nothing either way. The settings the tool writes do, when they show the change.
+            bool madeAnyway = !result.Succeeded && result.OutcomeUnknown &&
+                FolderChangeIsInPlace(configuration, action, sourcePath);
 
             if (result.UserCancelled)
             {
@@ -6478,8 +6593,9 @@ namespace ResticBackuper.Dashboard
                 RefreshSources(false);
                 return;
             }
-            if (!result.Succeeded)
+            if (!result.Succeeded && !madeAnyway)
             {
+                sourceChangeOutcomeUnknown = result.OutcomeUnknown;
                 string detail = string.IsNullOrWhiteSpace(result.ErrorMessage)
                     ? "Windows didn't finish the change. Rewindle can't tell whether it was made, so check the folder list before you try again."
                     : result.ErrorMessage;
@@ -6499,7 +6615,7 @@ namespace ResticBackuper.Dashboard
                     MessageBox.Show(
                         this,
                         detail,
-                        "Folder change failed",
+                        result.OutcomeUnknown ? "Folder change not confirmed" : "Folder change failed",
                         MessageBoxButton.OK,
                         MessageBoxImage.Error);
                 }
@@ -6527,13 +6643,15 @@ namespace ResticBackuper.Dashboard
                 configuration.ConfigGeneration < long.MaxValue &&
                 result.ConfigGeneration == configuration.ConfigGeneration + 1 &&
                 currentSourceConfiguration.ConfigGeneration == result.ConfigGeneration;
-            bool confirmed = planConfirmed &&
-                (isAdd
-                    ? isPresent
-                    : !isPresent);
+            bool confirmed = madeAnyway || (planConfirmed &&
+                (isRemove
+                    ? !isPresent
+                    : isPresent));
             if (!confirmed)
             {
-                string detail = "Windows reported success, but Rewindle can't see the change in its settings. Nothing was added. Close and reopen Rewindle, then try again.";
+                sourceChangeOutcomeUnknown = true;
+                string detail = "Windows reported success, but Rewindle can't see the change in its settings, so check the folder list " +
+                    "before you try again. Close and reopen Rewindle first.";
                 if (isAdd && sourceOperationGeneration == operationGeneration)
                 {
                     SetSourceOperationStage(
@@ -6569,12 +6687,45 @@ namespace ResticBackuper.Dashboard
                     ShowTrayMessage("Folder added", sourcePath + " will be included in your next backup.", Forms.ToolTipIcon.Info);
                 }
             }
-            else
+            else if (isRemove)
             {
                 SetSourceNotice("Folder removed. Rewindle won't back it up any more; backups you already made are kept.", Green, 12);
                 ShowTrayMessage("Folder removed", sourcePath + " won't be backed up any more.", Forms.ToolTipIcon.Info);
             }
+            else
+            {
+                SetSourceNotice("New drive recorded. The next backup reads its folders again; backups you already made are kept.", Green, 12);
+                ShowTrayMessage("New drive recorded", "Rewindle now backs up the drive that is there.", Forms.ToolTipIcon.Info);
+            }
             UpdateSourceButtons();
+        }
+
+        // Whether the installed settings show this change made, for when the folder tool's own answer couldn't be used.
+        private static bool FolderChangeIsInPlace(SourceConfiguration before, string action, string sourcePath)
+        {
+            try
+            {
+                SourceConfiguration now = SourceConfiguration.Load();
+                // The record of an unfinished change is still there: the next folder change would undo it.
+                if (File.Exists(System.IO.Path.Combine(now.StateDirectory, "source-update.journal.json")) ||
+                    !string.Equals(now.PlanId, before.PlanId, StringComparison.Ordinal) ||
+                    now.ConfigGeneration != before.ConfigGeneration + 1)
+                {
+                    return false;
+                }
+                BackupSourceView source = now.Sources.FirstOrDefault(
+                    item => string.Equals(item.SourcePath, sourcePath, StringComparison.OrdinalIgnoreCase));
+                if (string.Equals(action, "Remove", StringComparison.Ordinal))
+                {
+                    return source == null;
+                }
+                return source != null &&
+                    (string.Equals(action, "Add", StringComparison.Ordinal) || !IsOnAnotherDrive(source));
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         private void SetSourceNotice(string message, Brush color, int seconds)
