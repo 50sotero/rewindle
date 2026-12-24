@@ -234,7 +234,8 @@ not report. Provisioning runs `rclone version` on the protected copy (without
 a window, and stops it after a minute), refuses an older build, and records
 the version in `assets-manifest.json` as `rclone_version`. Create a dedicated
 Google Drive remote named `ResticBackuperGoogleReadOnly` and authorize it with
-the `drive.readonly` scope from the beginning. The verifier forces the
+the `drive.readonly` scope from the beginning. (For a remote with another name,
+add `-RemoteName <name>` to the command below.) The verifier forces the
 read-only backend option and My Drive root for every invocation, but it cannot
 retroactively reduce the OAuth grant of a token that was originally issued
 with broader access.
@@ -308,8 +309,13 @@ opens the configuration and that its sign-in reaches the backup: it lists the to
 of the backup folder in Google Drive, read-only, and requires the repository's
 `config` file there. So this PC has to be online, and Google Drive for desktop
 has to have uploaded the backup. If the test fails, the installer says why
-(a wrong password, a sign-in Google no longer accepts, a folder that isn't in
-this account's Drive, or no answer) and nothing is set up.
+(a wrong password, a remote name the configuration doesn't have, a sign-in
+Google no longer accepts, a folder that isn't in this account's Drive, or no
+answer) and nothing is set up.
+
+Until the first check has run, the dashboard's **Off-site copy** card says that
+the copy is waiting for its first check. If no check has worked two days after
+this setup, it says so.
 
 ### Set up the check again
 
@@ -319,11 +325,14 @@ configuration password, another Google account), run the command above with
 tested first. The installer then renames the folder that was there to
 `ResticBackuperCloudVerification.replaced-<UTC time>-<id>` beside it, puts the
 new one in its place and registers the task. It refuses while the check, a
-backup or another protected change is running, and if anything fails, the earlier
-assets stay (or are put back). Its output names the renamed folder in
-`replaced_assets_folder`; delete it once a check has worked. The new assets hold
-no earlier result, so the dashboard shows the copy as not checked until the next
-run.
+backup or another protected change is running, and when the check's task belongs
+to another account. If anything fails before the new folder is in place, the
+earlier assets stay (or are put back). Once it is in place, a warning names the
+renamed folder, as `replaced_assets_folder` in the output does; delete that
+folder once a check has worked. If registering the task fails after that, the new
+assets stay: register the task as described below, without `-ProvisionAssets`.
+The new assets hold no earlier result, so the dashboard shows the copy as waiting
+for its first check until the next run.
 
 Moving the backups to another drive leaves the task registered. It then ends
 without checking anything, removes a failure it recorded before, and checks again
