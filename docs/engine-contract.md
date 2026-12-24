@@ -114,13 +114,16 @@ could not be identified` (only when `restore.py` runs unelevated). The dashboard
 the same system folders at the destination step for both profiles; the legacy engine's own `restore.py` does neither.
 
 **Listings (Rewindle `restore.py`).** `restore.py` writes its JSON and its messages as UTF-8 whatever the Windows code
-page, and the manager decodes them strictly, so any file name can be listed. The `entries` of a `SnapshotTree.v1` payload
-are the items directly in the requested folder, each with only `name`, `type`, `path` and, for a file, `size`. The record
-that describes the snapshot and the folder's own record, which `restic ls --json` also prints, are left out (the dashboard
-skips them too, for the `restore.py` of an engine installed earlier, which passes on everything Restic printed). The
-manager accepts at most 7 MiB from `restore.py`, some tens of thousands of items in one folder, and at most 100,000 items;
-a single request's result is written without indentation and, like a session's message, is at most 8 MiB. A folder past
-those limits fails with a message that says to tick the folder itself or to use Find a file.
+page, and the manager decodes them strictly, so any file name can be listed. The `entries` of a `SnapshotTree.v1`
+payload are the items directly in the requested folder, each with only `name`, `type`, `path` and, for a file, `size`.
+The record that describes the snapshot and the folder's own record, which `restic ls --json` also prints, are left out
+(the dashboard skips them too, for the `restore.py` of an engine installed earlier, which passes on everything Restic
+printed). For a folder the snapshot does not hold, Restic succeeds and lists nothing in it, so the payload's
+`folder_found` is `false` and the dashboard says the folder is not in that backup instead of showing it as empty (in
+what an earlier engine passes on, which has no `folder_found`, it tells by the folder's own record being absent). The
+manager accepts at most 7 MiB from `restore.py`, some tens of thousands of items in one folder, and at most 100,000
+items; a single request's result is written without indentation and, like a session's message, is at most 8 MiB. A
+folder past those limits fails with a message that says to tick the folder itself or to use Find a file.
 
 **Chosen items (Rewindle `restore.py`).** Each `--include` is one item's path as Restic lists it (inside the source with
 `--source`, or inside the folder that a `--snapshot <id>:<folder>` selector names), taken literally: `restore.py` writes
