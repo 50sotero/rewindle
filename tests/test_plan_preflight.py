@@ -669,7 +669,9 @@ class PlanAndPreflightTests(unittest.TestCase):
                 "schema_version": 1,
                 "policy": "strict",
                 "status": "failed",
-                "sources": [{"canonical_path": str(source), "readiness": "missing"}],
+                "sources": [
+                    {"canonical_path": str(source), "readiness": "missing", "overall_status": "missing"}
+                ],
                 "failures": ["source is missing"],
             }
             with (
@@ -688,6 +690,7 @@ class PlanAndPreflightTests(unittest.TestCase):
             restic_stream.assert_not_called()
             status = json.loads((state / "status.json").read_text(encoding="utf-8"))
             self.assertEqual("failed", status["state"])
+            self.assertIn("source is missing", status["failure"])
             self.assertEqual(failed, status["source_preflight"])
 
 
