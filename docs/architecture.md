@@ -496,7 +496,7 @@ The public Windows alpha is distributed as both a transparent ZIP and a
 Rewindle setup executable. The setup executable embeds the same ZIP and
 launches the existing reviewed PowerShell installer; it does not introduce a
 second installer implementation. Both paths embed pinned Windows x64 releases
-of Python 3.14.6 and Restic 0.19.1, so installation does not execute an
+of Python 3.14.6 and Restic 0.20.0, so installation does not execute an
 unpinned Restic or Python download. If WebView2 is missing, the setup flow
 downloads Microsoft's signed WebView2 bootstrapper into a new folder that only
 Administrators and SYSTEM can change, holds the file open from its signature
@@ -734,6 +734,14 @@ last, once everything inside it has them) and is moved into it by handle,
 never replacing a name that appeared there in the meantime. Windows, both
 Program Files folders and ProgramData are never taken from environment
 variables, which the requesting user can set for the elevated process.
+
+What Restic restores can lead outside that folder too. It writes files first and
+links afterwards, and takes two names that differ only in capital letters for two
+items, while Windows takes them for one; a folder Windows treats as case
+sensitive can hold both. So before anything is written, `restore.py` lists what
+is about to be restored and refuses it when a link and another item share a path
+apart from capital letters, or a name holds a colon. Restic refuses a folder
+listing with two identical names itself (from 0.20.0).
 
 Recovery Readiness authenticates the active DPAPI credential and separately
 parses and authenticates the configured recovery key (a backup without a

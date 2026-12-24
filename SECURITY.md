@@ -61,6 +61,10 @@ or backup repository.
   which `gh attestation verify <file> --repo 50sotero/rewindle` checks (the
   README's "Download and verify" also limits it to release tag builds). The
   releases are not code-signed.
+- A restore is refused, before anything is written, when what was chosen holds a
+  link and another item whose paths differ only in capital letters, or a name
+  with a colon: Restic would write through the link, or into another file's
+  stream, with administrator rights and outside the chosen folder.
 - In a backup with a password, the plaintext recovery key is intentionally
   separate. Anyone with that key and the repository can decrypt the backup. A
   backup without a password has no recovery key.

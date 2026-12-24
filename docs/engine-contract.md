@@ -135,6 +135,13 @@ inspection`; when the hand-over also left items, its plain message gets a plain 
 instead. The dashboard words that refusal and the error plainly, and reads N and M to say whether none or only some of
 the chosen items came back.
 
+**Names that would write through a link (Rewindle `restore.py`).** Before a restore (not a recovery drill), `restore.py`
+lists what is about to be restored (`restic ls --json`, with `--recursive` and the chosen items when there are any) and
+compares each path the way Windows does, ignoring capital letters. A link and any other item (or a folder above a chosen
+item) with the same path, or a name with a colon, refuse the restore before anything is written, with an error that
+starts `Nothing was restored.` and names the item. The dashboard shows it as it is. One named backup is picked from the
+whole `snapshots --json` listing; Restic is given neither its ID nor a filter with one.
+
 **Moving the repository (Rewindle `Manage-Repository.ps1`).** The stages `.restic-repository-<nonce>.staging` and
 `.restic-recovery-<nonce>.staging` are held open (list access, read and write sharing, no delete access, no delete
 sharing) from their creation until they have their final names, so neither a stage nor any folder above it can be
@@ -474,7 +481,7 @@ of `src/dashboard/tests/restore-flow-regressions.ps1`.
 ## 11. Backups with a password or without one
 
 Backups are opened either with a password (the default and the recommended way: a generated password kept in a DPAPI
-envelope, and a recovery key) or, when the person chose so for a new backup, without one. Restic 0.19.1 cannot write
+envelope, and a recovery key) or, when the person chose so for a new backup, without one. Restic cannot write
 unencrypted backups: "no password" is Restic's empty password, and every Restic command that opens such backups carries
 `--insecure-no-password`. Anyone who can open the backup folder can then restore every file, including saved sign-ins.
 Rewindle never switches the way existing backups open and builds no switching; `SECURITY.md` ("Switching an existing

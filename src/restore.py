@@ -1210,12 +1210,10 @@ def query_snapshots(
         raise ValueError("invalid internal snapshot binding mode")
     arguments = ["snapshots", "--json"]
     plan = configured_plan(config)
-    if plan is not None and not (
-        binding == "browse" or (binding == "explicit" and allow_legacy_unbound)
-    ):
-        arguments.extend(["--tag", plan_tag(plan[0])])
-        if binding == "current":
-            arguments.extend(["--tag", generation_tag(plan[1])])
+    # A named backup is picked from the whole list here, and checked below: Restic 0.20.0 fails when it is given an ID
+    # the repository does not hold, or an ID together with filters (0.19.1 ignored both).
+    if plan is not None and binding == "current":
+        arguments.extend(["--tag", plan_tag(plan[0]), "--tag", generation_tag(plan[1])])
     if binding == "current" or (binding == "browse" and plan is None):
         hostname = config.get("hostname")
         if isinstance(hostname, str) and hostname.strip():
@@ -1225,8 +1223,6 @@ def query_snapshots(
         for source in config.get("sources") or []:
             if isinstance(source, str) and source.strip():
                 arguments.extend(["--path", source])
-    if selector:
-        arguments.extend(["--", selector])
     snapshots = parse_json_array(
         capture(
             base_command,
@@ -1237,6 +1233,9 @@ def query_snapshots(
         ),
         "snapshot listing",
     )
+    if selector:
+        wanted = selector.casefold()
+        snapshots = [item for item in snapshots if str(item.get("id", "")).casefold().startswith(wanted)]
     if binding == "current" or (binding == "browse" and plan is None):
         snapshots = [
             item for item in snapshots if snapshot_matches_configuration(item, config)
@@ -2556,6 +2555,93 @@ def also_not_restored_message(missing: int, chosen: int) -> str:
     )
 
 
+def _ntfs_name_key(path: str) -> str:
+    """The spelling Windows compares names by: every character in upper case, one for one."""
+    if path.isascii():
+        return path.upper()
+    return "".join(upper if len(upper := character.upper()) == 1 else character for character in path)
+
+
+def unsafe_name_in_restore(entries: Any, chosen: list[str]) -> str | None:
+    """Why restoring these backup entries could write outside the chosen folder, or None.
+
+    `entries` are the nodes `restic ls --json` lists for what is about to be restored, and `chosen` the chosen items
+    (empty for a whole backup); the folders above a chosen item are made too. Restic writes files first and then
+    links, so a link and a folder whose paths differ only in capital letters (which Windows takes for one name, though
+    Restic does not) send what belongs in the folder through the link. A folder Windows treats as case sensitive can
+    hold both, and so can a backup somebody changed. A colon in a name would write into another file's stream.
+    """
+    seen: set[int] = set()
+    links: set[int] = set()
+    for item in chosen:
+        parts = [part for part in item.split("/") if part]
+        for length in range(1, len(parts)):
+            seen.add(hash(_ntfs_name_key("/" + "/".join(parts[:length]))))
+    for entry in entries:
+        path = entry.get("path") if isinstance(entry, dict) else None
+        kind = entry.get("type") if isinstance(entry, dict) else None
+        if not isinstance(path, str) or not isinstance(kind, str):
+            continue
+        if ":" in path:
+            return (
+                "Nothing was restored. This backup holds a name with a colon in it, which Windows does not allow. "
+                f"The item is {path}"
+            )
+        key = hash(_ntfs_name_key(path))
+        is_link = kind not in ("file", "dir")
+        if key in links or (is_link and key in seen):
+            return (
+                "Nothing was restored. In this backup a link and another item have the same name apart from capital "
+                "letters, so restoring both could write outside the folder you chose. Choose files or folders that "
+                f"leave one of them out. The item is {path}"
+            )
+        if is_link:
+            links.add(key)
+        seen.add(key)
+    return None
+
+
+def check_restore_names(
+    base_command: list[str],
+    environment: dict[str, str],
+    interactive_password: bool,
+    exact_selector: str,
+    includes: list[str],
+) -> None:
+    """Refuse, before anything is written, a restore that unsafe_name_in_restore finds unsafe.
+
+    The listing is read line by line, so its size is not limited by memory. Only what is to be restored is listed.
+    """
+    arguments = ["ls", "--json", *(["--recursive"] if includes else []), "--", exact_selector, *includes]
+    assert_no_password_source_with_flag([*base_command, *arguments], environment)
+    process = subprocess.Popen(
+        [*base_command, *arguments],
+        cwd=SCRIPT_DIRECTORY,
+        stdin=None if interactive_password else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        # Restic asks for a password there.
+        stderr=None if interactive_password else subprocess.DEVNULL,
+        env=environment,
+        shell=False,
+        creationflags=CREATE_NO_WINDOW,
+    )
+    try:
+        refusal = unsafe_name_in_restore(
+            (json.loads(line.decode("utf-8", errors="replace")) for line in process.stdout if line.strip()),
+            includes,
+        )
+        if refusal is not None:
+            raise ValueError(refusal)
+        returncode = process.wait()
+        if returncode != 0:
+            raise ResticReadError("restore check", returncode, base_command)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        process.stdout.close()
+
+
 def validate_report_path(
     path: Path,
     repository: Path,
@@ -2927,7 +3013,7 @@ def bounded_restic_capture(deadline: float) -> Any:
 def parse_find_output(output: bytes, batch: set[str]) -> dict[str, list[Any]]:
     """What `restic find --json` printed for one batch: each backup that had matches, with them.
 
-    Restic 0.19.1 prints one array of {"matches": [...], "hits": N, "snapshot": "<id>"}, one object for each backup that
+    Restic prints one array of {"matches": [...], "hits": N, "snapshot": "<id>"}, one object for each backup that
     has a match. Anything else, a count that does not add up or a backup that was not asked for is not used.
     """
     try:
@@ -3508,6 +3594,9 @@ def main(argv: list[str] | None = None) -> int:
         # plainly. Nothing has been restored yet.
         if include_refusal is not None:
             raise include_refusal
+        # A recovery drill restores only files and folders it picked itself, one exact name each.
+        if not args.recovery_drill:
+            check_restore_names(command, environment, interactive_password, exact_selector, includes)
         if args.recovery_drill:
             canary_file = Path(str(config.get("canary_file", "")))
             canary_snapshot_path = windows_snapshot_path(canary_file)

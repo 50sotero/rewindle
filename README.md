@@ -179,7 +179,7 @@ Rewindle has two parts that run separately:
 
 - **The engine** is installed in `C:\Program Files\ResticBackuper`. It contains
   PowerShell managers, Python scripts with an embedded Python 3.14 runtime,
-  Restic 0.19.1, and a small native task launcher. A scheduled task runs it
+  Restic 0.20.0, and a small native task launcher. A scheduled task runs it
   every day and it writes its status to `C:\ProgramData\ResticBackuper`.
 - **The dashboard** (`ResticBackuperDashboard.exe`) is a WPF window that hosts a
   React interface in Microsoft Edge WebView2. It runs as you, reads the
@@ -555,6 +555,12 @@ separate system you have tested.
    destination together, then choose **Restore now** and approve the prompt
    (see [Restore approvals](#why-windows-asks-for-approval)).
 
+A backup that holds a link and another item with the same name apart from
+capital letters (possible in a folder Windows treats as case sensitive, such as
+one made by WSL) is not restored as a whole, because the two would collide and
+write outside the folder you chose; Rewindle says which item, and you can choose
+files or folders without it.
+
 Your original files are never touched. The result screen links to the restored
 folder; check the files before putting them back into use. A restore that has
 started cannot be cancelled from the dashboard.
@@ -793,7 +799,7 @@ Victor Sotero.
 Rewindle is an independent project, not affiliated with or endorsed by the
 projects below. Release packages include:
 
-- [Restic](https://restic.net/) 0.19.1, BSD 2-Clause License.
+- [Restic](https://restic.net/) 0.20.0, BSD 2-Clause License.
 - Python 3.14 embeddable distribution, Python Software Foundation License.
 - [Beautiful UI](https://github.com/slev12397/beautiful-ui) components, MIT
   License (provenance in
