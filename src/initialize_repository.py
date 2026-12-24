@@ -103,6 +103,25 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def recovery_tools_for_relettered_drive(old_manifest: dict, destination: Path, config: dict) -> bool:
+    """Whether the recovery tools already there are this backup folder's own from before Windows gave its drive a new
+    letter: a drive location with the same path after the letter, whose settings name this drive's volume serial number."""
+    old = old_manifest.get("repository")
+    new = config.get("repository")
+    if not isinstance(old, str) or not isinstance(new, str) or repository_storage_mode(config) != "local_ntfs":
+        return False
+    old_drive, old_tail = ntpath.splitdrive(old)
+    new_drive, new_tail = ntpath.splitdrive(new)
+    if len(old_drive) != 2 or len(new_drive) != 2 or ntpath.normcase(old_tail) != ntpath.normcase(new_tail):
+        return False
+    try:
+        old_config = json.loads((destination / "backup-config.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    serial = old_config.get("repository_volume_serial") if isinstance(old_config, dict) else None
+    return isinstance(serial, str) and serial.upper() == str(config.get("repository_volume_serial", "")).upper()
+
+
 def install_recovery_tools(config: dict, config_path: Path) -> dict:
     project = Path(__file__).resolve().parent
     destination = Path(config["recovery_tools_directory"])
@@ -124,7 +143,9 @@ def install_recovery_tools(config: dict, config_path: Path) -> dict:
                     f"refusing to overwrite unowned recovery-tools directory: {destination}"
                 )
             old_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if old_manifest.get("repository") != config["repository"]:
+            if old_manifest.get("repository") != config["repository"] and not recovery_tools_for_relettered_drive(
+                old_manifest, destination, config
+            ):
                 raise RuntimeError("existing recovery-tools manifest names another repository")
             unexpected = sorted(entries - expected_names)
             if unexpected:

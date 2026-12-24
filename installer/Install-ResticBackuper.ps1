@@ -1266,11 +1266,16 @@ function Assert-RecoveryToolsCompatible {
     }
     $manifest = Get-Content -LiteralPath (Join-Path $Path 'recovery-manifest.json') -Raw | ConvertFrom-Json
     $recoveryConfig = Get-Content -LiteralPath (Join-Path $Path 'backup-config.json') -Raw | ConvertFrom-Json
-    if (
-        $manifest.schema_version -ne 1 -or
-        (Get-NormalizedPath ([string]$manifest.repository)) -ne (Get-NormalizedPath $RepositoryPath) -or
-        (Get-NormalizedPath ([string]$recoveryConfig.repository)) -ne (Get-NormalizedPath $RepositoryPath)
-    ) {
+    $named = Get-NormalizedPath ([string]$recoveryConfig.repository)
+    $chosen = Get-NormalizedPath $RepositoryPath
+    $valid = $manifest.schema_version -eq 1 -and (Get-NormalizedPath ([string]$manifest.repository)) -eq $named
+    # The same backup folder after Windows gave its drive a new letter: the same path after the letter, on the drive with
+    # the serial number these tools were made for.
+    $serial = $recoveryConfig.PSObject.Properties['repository_volume_serial']
+    $relettered = $valid -and $named -ne $chosen -and $named.Length -gt 2 -and $chosen.Length -gt 2 -and
+        $named.Substring(1) -eq $chosen.Substring(1) -and $null -ne $serial -and
+        [string]$serial.Value -eq (Get-RepositoryVolume -Path $RepositoryPath).serial
+    if (-not $valid -or ($named -ne $chosen -and -not $relettered)) {
         Stop-InstallValidation -Code 'recovery_tools_conflict' -Field 'repository' -Message $friendly `
             -Console 'RecoveryTools belongs to another repository or has invalid metadata.' -Path $Path
     }
@@ -3643,6 +3648,19 @@ function Write-InstallSummary {
     Write-Host '  First run  : real backup only when explicitly requested'
 }
 
+# A folder change or a move of the backup location that stopped half way, under an installation now removed, describes
+# settings this setup has just written afresh: it can be neither finished nor undone, and it would keep every backup
+# paused. Its record is renamed, never deleted.
+function Set-StaleJournalsAside {
+    foreach ($name in @('source-update.journal.json', 'repository-relocation.journal.json')) {
+        $path = Join-Path $stateRoot $name
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        $aside = '{0}.superseded-{1}' -f $path, [DateTime]::UtcNow.ToString('yyyyMMddHHmmssfff')
+        [IO.File]::Move($path, $aside)
+        Write-Warning "An unfinished change from the previous installation was set aside: $aside"
+    }
+}
+
 function Invoke-InstallPreflight {
     Start-InstallPhase 'preflight'
     Assert-ScheduleValue
@@ -4043,6 +4061,7 @@ try {
     }
     Assert-NormalDirectory -Path $stateRoot
     Assert-StateFolderOwner
+    Set-StaleJournalsAside
     if (-not (Test-Path -LiteralPath $canarySource)) {
         New-Item -ItemType Directory -Path $canarySource | Out-Null
     }
