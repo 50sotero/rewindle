@@ -474,16 +474,26 @@ function Assert-ResultAcl {
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $dangerous = [Security.AccessControl.FileSystemRights]::WriteData -bor `
         [Security.AccessControl.FileSystemRights]::AppendData -bor `
+        [Security.AccessControl.FileSystemRights]::WriteAttributes -bor `
+        [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor `
         [Security.AccessControl.FileSystemRights]::Delete -bor `
+        [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor `
         [Security.AccessControl.FileSystemRights]::ChangePermissions -bor `
         [Security.AccessControl.FileSystemRights]::TakeOwnership
     foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
         $sid = $rule.IdentityReference.Value
         if ($rule.IsInherited -or $rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
             $sid -notin $allowed) { throw "Protected restore result ACL contains unexpected identity: $sid" }
-        if ($sid -notin @('S-1-5-18', 'S-1-5-32-544') -and
-            ($rule.FileSystemRights -band $dangerous) -ne 0) {
-            throw "Protected restore result ACL grants write rights to $sid"
+        if ($sid -in @('S-1-5-18', 'S-1-5-32-544')) {
+            if (($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -ne
+                [Security.AccessControl.FileSystemRights]::FullControl) {
+                throw "Protected restore result ACL lacks full control for $sid"
+            }
+        }
+        elseif (($rule.FileSystemRights -band $dangerous) -ne 0 -or
+            ($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadAndExecute) -ne
+                [Security.AccessControl.FileSystemRights]::ReadAndExecute) {
+            throw "Protected restore result ACL grants unsafe or insufficient rights to $sid"
         }
         [void]$seen.Add($sid)
     }
