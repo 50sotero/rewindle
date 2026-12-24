@@ -432,7 +432,10 @@ beside the repository. For `google_drivefs_stream`, it places that bundle at
 envelope, ProgramData state, and the initially generated recovery key must all
 remain on NTFS outside DriveFS. Protected plan changes refresh the bundle
 transactionally. The tools intentionally do not contain the password. For a
-backup with a password, the user must move the key to separate, secure storage.
+backup with a password, the user must copy the key to separate, secure storage
+and leave the original in place: the dashboard's restore operations require it
+at `recovery_key_file`, with the protected permissions Setup gave it, so a copy
+put back by hand is refused too.
 A backup without a password has no key: its bundle carries the same files, its
 `recovery-manifest.json` and `backup-config.json` name `repository_access`, and
 `RECOVERY.md`'s first paragraph tells a person on another PC which kind of
