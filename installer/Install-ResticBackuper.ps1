@@ -118,6 +118,7 @@ $expectedDriveFsCache = Join-Path $installerRoots.local_app_data 'Google\DriveFS
 $defaultRepositorySuffix = 'ResticBackups\Personal'
 $runtimeCreated = $false
 $backupTaskCreated = $false
+$cloudTaskCreated = $false
 $dashboardTaskCreated = $false
 $shortcutCreated = $false
 $registryCreated = $false
@@ -3867,6 +3868,65 @@ function Add-InstallWarning {
     $script:installWarnings.Add([ordered]@{ code = $Code; message = $Message })
 }
 
+function Register-KeptGoogleDriveCheck {
+    # Updating or reinstalling removes the nightly Google Drive check task and keeps its protected assets (see the
+    # uninstaller), so the installed task installer registers it again with them, as running it by hand would. It runs in a
+    # Windows PowerShell of its own, so that its checks and module loading apply. A failure is a warning: Rewindle is
+    # installed either way. Returns whether the task exists, for the rollback.
+    $assetManifest = Join-Path $programDataRoot 'ResticBackuperCloudVerification\assets-manifest.json'
+    if ($RepositoryStorageMode -cne 'google_drivefs_stream' -or
+        -not (Test-Path -LiteralPath $assetManifest -PathType Leaf)) {
+        return $false
+    }
+    $failure = $null
+    try {
+        $start = [Diagnostics.ProcessStartInfo]::new($windowsPowerShell)
+        $start.Arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f
+            (Join-Path $installRoot 'install_google_drive_sync_task.ps1')
+        $start.WorkingDirectory = $installRoot
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.EnvironmentVariables.Clear()
+        $environment = New-PythonChildEnvironment -TemporaryDirectory $script:protectedTemporaryFolder
+        $environment['PSModulePath'] = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\Modules'
+        foreach ($name in @($environment.Keys)) {
+            $start.EnvironmentVariables[[string]$name] = [string]$environment[$name]
+        }
+        $process = [Diagnostics.Process]::Start($start)
+        try {
+            $process.StandardInput.Close()
+            $output = $process.StandardOutput.ReadToEndAsync()
+            $errors = $process.StandardError.ReadToEndAsync()
+            if (-not $process.WaitForExit(300000)) {
+                try { $process.Kill() } catch { }
+                $failure = 'Registering the check did not finish within five minutes.'
+            }
+            elseif ($process.ExitCode -ne 0) {
+                [void][Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($output, $errors), 10000)
+                $failure = "Registering the check failed with exit code $($process.ExitCode): " +
+                    $(if ($errors.IsCompleted) { $errors.Result.Trim() } else { '' })
+            }
+        }
+        finally {
+            $process.Dispose()
+        }
+    }
+    catch {
+        $failure = $_.Exception.Message
+    }
+    $registered = $null -ne (Get-ScheduledTask -TaskName $cloudVerificationTaskName -ErrorAction SilentlyContinue)
+    if ($null -ne $failure -or -not $registered) {
+        Write-Warning "The Google Drive check was not scheduled again. $failure"
+        Add-InstallWarning -Code 'google_drive_check_not_scheduled' -Message (
+            "Setup couldn't schedule the nightly check of your Google Drive copy again, so the copy isn't being " +
+            "checked. Set the check up again as Rewindle's guide to Google Drive describes.")
+    }
+    return $registered
+}
+
 # ---------------------------------------------------------------------------------------------------------------------------
 # Choosing how the backups open: with a password (recommended) or without one
 # ---------------------------------------------------------------------------------------------------------------------------
@@ -4673,6 +4733,7 @@ try {
     New-ItemProperty -Path $installRegistry -Name QuietUninstallString -Value $quietUninstallCommand -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $installRegistry -Name NoModify -Value 1 -PropertyType DWord -Force | Out-Null
     New-ItemProperty -Path $installRegistry -Name NoRepair -Value 1 -PropertyType DWord -Force | Out-Null
+    $cloudTaskCreated = Register-KeptGoogleDriveCheck
     Complete-InstallPhase 'tasks'
 
     if (-not $SkipDashboard) {
@@ -4816,6 +4877,7 @@ catch {
         $startedTasks = @()
         if ($dashboardTaskCreated) { $startedTasks += $dashboardTaskName }
         if ($backupTaskCreated) { $startedTasks += $backupTaskName }
+        if ($cloudTaskCreated) { $startedTasks += $cloudVerificationTaskName }
         Stop-InstalledPrograms -TaskName $startedTasks
     }
     if ($dashboardTaskCreated) {
@@ -4823,6 +4885,9 @@ catch {
     }
     if ($backupTaskCreated) {
         Unregister-ScheduledTask -TaskName $backupTaskName -Confirm:$false -ErrorAction SilentlyContinue
+    }
+    if ($cloudTaskCreated) {
+        Unregister-ScheduledTask -TaskName $cloudVerificationTaskName -Confirm:$false -ErrorAction SilentlyContinue
     }
     if ($shortcutCreated -and (Test-Path -LiteralPath $startMenuShortcut)) {
         Remove-Item -LiteralPath $startMenuShortcut -Force -ErrorAction SilentlyContinue

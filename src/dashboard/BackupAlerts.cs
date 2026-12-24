@@ -295,7 +295,8 @@ namespace ResticBackuper.Dashboard
         public bool? AwakeAtSlot { get; set; }
         public bool BackupDriveMissing { get; set; }
         public string BackupDrive { get; set; }
-        // The backups are in Google Drive for desktop, whose drive is missing when the app isn't running or signed in.
+        // The backups are kept in Google Drive for desktop. Its drive is not unplugged: it is missing while the program is not
+        // running or not signed in.
         public bool BackupDriveIsGoogle { get; set; }
         public bool RepairNeeded { get; set; }
         // The record of an unfinished move exists but can't be repaired (the repair banner then asks for a problem report).
@@ -336,7 +337,8 @@ namespace ResticBackuper.Dashboard
         public int? ResultCode { get; private set; }
         public string Code { get; private set; }
         public string BackupDrive { get; private set; }
-        public bool BackupDriveIsGoogle { get; set; }
+        // Only with DriveMissing: the missing drive is Google Drive for desktop's.
+        public bool BackupDriveIsGoogle { get; internal set; }
         public bool RepairBlocked { get; private set; }
         public bool FailedRunHasDetails { get; private set; }
         // With RepairPending: None for an unfinished move, otherwise what else is waiting.
@@ -402,7 +404,7 @@ namespace ResticBackuper.Dashboard
             {
                 case MissedRunKind.DriveMissing:
                     return BackupDriveIsGoogle
-                        ? "Start it and sign in, then choose Back up now."
+                        ? "Start Google Drive for desktop and sign in, then choose Back up now."
                         : "Plug it back in, then choose Back up now." + EngineProfile.Current.NewDriveLetterAdvice();
                 case MissedRunKind.RepairPending:
                     if (Change == PendingChangeKind.Folders)
@@ -447,7 +449,7 @@ namespace ResticBackuper.Dashboard
                     return "Open Rewindle and choose Back up now. If it happens again, save a problem report in Settings.";
                 case MissedRunKind.DriveMissing:
                     return BackupDriveIsGoogle
-                        ? "Start it and sign in, then open Rewindle and choose Back up now."
+                        ? "Start Google Drive for desktop and sign in, then open Rewindle and choose Back up now."
                         : "Plug it back in, then open Rewindle and choose Back up now.";
                 case MissedRunKind.RepairPending:
                     if (Change == PendingChangeKind.Folders)
@@ -652,7 +654,7 @@ namespace ResticBackuper.Dashboard
                 kind == MissedRunKind.DriveMissing ? drive : string.Empty,
                 facts.RepairBlocked && !facts.RepairNeeded,
                 facts.FailedRunHasDetails);
-            explanation.BackupDriveIsGoogle = facts.BackupDriveIsGoogle;
+            explanation.BackupDriveIsGoogle = kind == MissedRunKind.DriveMissing && facts.BackupDriveIsGoogle;
             return explanation;
         }
 

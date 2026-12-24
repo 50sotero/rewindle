@@ -693,7 +693,9 @@ window can also remove Rewindle anyway, and the next install then sets the
 unfinished change aside. It removes:
 
 - `C:\Program Files\ResticBackuper`,
-- the backup, dashboard and (if present) Google Drive verification tasks,
+- the backup, dashboard and (if present) Google Drive verification tasks (a
+  later install schedules the Google Drive check again from the kept verifier
+  assets),
 - the Start menu shortcut and the Installed apps entry.
 
 It deliberately keeps your repository, `C:\ProgramData\ResticBackuper` (the

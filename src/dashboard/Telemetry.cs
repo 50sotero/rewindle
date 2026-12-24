@@ -394,6 +394,9 @@ namespace ResticBackuper.Dashboard
         // running one, is more than TelemetryReader.OffsiteCheckOverdueAfter old. The check runs every night, so this is no
         // longer a wait: a check that fails never writes a result, and this is how it shows. The kind stays the same.
         public bool CheckOverdue { get; internal set; }
+        // True when the Google Drive check was set up but its task is gone or turned off (the kind is then StatusUnavailable), so
+        // nothing checks the copy until it is scheduled again.
+        public bool CheckNotScheduled { get; internal set; }
         // The provider the off-site evidence comes from ("Google Drive" for a direct My Drive proof), or empty when no
         // evidence names one. The page names a provider only when this does.
         public string ProviderLabel { get; internal set; }
@@ -516,6 +519,10 @@ namespace ResticBackuper.Dashboard
         // cannot stretch or shorten the grace it is kept for).
         private JsonReadResult lastGoodStatus;
         private long lastGoodStatusTimestamp;
+
+        // Whether the nightly Google Drive check is scheduled (false only when it was set up and its task is gone or turned off),
+        // or null when that can't be told. Only the dashboard sets it; without it no scheduled task is read.
+        internal Func<bool?> CloudCheckScheduled { get; set; }
 
         public TelemetryReader(string stateDirectory, bool allowPersistence)
             : this(stateDirectory, allowPersistence, null)
@@ -1143,6 +1150,49 @@ namespace ResticBackuper.Dashboard
             IDictionary<string, object> currentStatus,
             IDictionary<string, object> lastSuccess)
         {
+            SourceConfiguration plan = ReadInstalledPlan();
+            // Backups moved off Google Drive have no Google Drive copy: what an earlier check left says nothing about them.
+            if (plan != null && plan.RepositoryDeclaredLocal)
+            {
+                return new OffsiteStatusView();
+            }
+            if (plan != null
+                && string.Equals(plan.RepositoryStorageMode, DriveFsStorageMode, StringComparison.Ordinal)
+                && CloudCheckScheduled != null
+                && CloudCheckScheduled() == false)
+            {
+                return CheckNotScheduledStatus(read);
+            }
+            return BuildOffsiteEvidenceStatus(read, failureRead, currentStatus, lastSuccess);
+        }
+
+        // Whatever an earlier check left, nothing checks the copy until the task is back.
+        private static OffsiteStatusView CheckNotScheduledStatus(JsonReadResult proofRead)
+        {
+            OffsiteStatusView result = new OffsiteStatusView();
+            result.Kind = OffsiteStatusKind.StatusUnavailable;
+            result.CheckNotScheduled = true;
+            result.ProviderLabel = DriveFsProviderLabel;
+            result.StatusLabel = "The Google Drive check isn\u2019t scheduled";
+            result.StatusDetail = "Nothing checks the copy in Google Drive, so a problem with it would go unnoticed.";
+            DateTime verifiedUtc;
+            if (proofRead.Document != null && TryGetUtc(proofRead.Document, "verified_utc", out verifiedUtc))
+            {
+                result.StatusDetail += " The last check that worked was on " + FormatOffsiteTime(verifiedUtc) + ".";
+                result.LastUpdatedLocal = verifiedUtc.ToLocalTime();
+            }
+            result.NextStep = EngineProfile.Current.ReinstallAdvice()
+                + " That schedules the check again. If it still isn\u2019t scheduled, set the check up again as Rewindle\u2019s "
+                + "guide to Google Drive describes.";
+            return result;
+        }
+
+        private OffsiteStatusView BuildOffsiteEvidenceStatus(
+            JsonReadResult read,
+            JsonReadResult failureRead,
+            IDictionary<string, object> currentStatus,
+            IDictionary<string, object> lastSuccess)
+        {
             // A check that failed after the last one that worked is what the card is about, whatever the proof still says.
             OffsiteStatusView failed = BuildOffsiteFailureStatus(read, failureRead);
             if (failed != null)
@@ -1384,10 +1434,10 @@ namespace ResticBackuper.Dashboard
                 && cloudObjectsWithIds == files
                 && GetBool(document, "repository_identity_verified", false)
                 && GetBool(document, "exact_file_inventory_verified", false)
-                && GetBool(
-                    document,
-                    "path_case_size_md5_sha256_verified",
-                    false)
+                // A check run before it went by Restic's content names, and the earlier personal edition's check, record
+                // the flag under the older name.
+                && (GetBool(document, "path_case_size_sha256_verified", false)
+                    || GetBool(document, "path_case_size_md5_sha256_verified", false))
                 && !string.IsNullOrEmpty(inventoryFingerprint)
                 && !string.IsNullOrEmpty(cloudInventoryHash)
                 && !string.IsNullOrEmpty(backupConfigHash);
@@ -1443,7 +1493,11 @@ namespace ResticBackuper.Dashboard
                 return result;
             }
 
+            // The check goes by the last verified backup. The backup in status.json is compared only when that run is a verified
+            // one too: a run that saved a backup and then failed its own checks, or was stopped, leaves that backup's ID there, and
+            // no later check moves to it.
             DateTime lastSuccessFinishedUtc;
+            DateTime currentVerifiedUtc;
             if (!TryReadLastVerifiedFinishedUtc(
                     lastSuccess,
                     out lastSuccessFinishedUtc)
@@ -1454,7 +1508,9 @@ namespace ResticBackuper.Dashboard
                     localRepository,
                     repositoryId,
                     snapshotId,
-                    true))
+                    true)
+                || (TryReadLastVerifiedFinishedUtc(currentStatus, out currentVerifiedUtc)
+                    && CanonicalSnapshotId(GetString(currentStatus, "snapshot_id", string.Empty)) != snapshotId))
             {
                 return StaleOffsiteStatus(
                     result,
@@ -1726,6 +1782,19 @@ namespace ResticBackuper.Dashboard
             }
         }
 
+        // The installed backup plan, or null when it cannot be read.
+        private static SourceConfiguration ReadInstalledPlan()
+        {
+            try
+            {
+                return SourceConfiguration.Load();
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
         // The repository's path below the My Drive root, with forward slashes, or an empty string when the
         // repository is not strictly below that root or the relative path has an empty, "." or ".." part.
         private static string CloudPathForLocalRepository(
@@ -1796,15 +1865,9 @@ namespace ResticBackuper.Dashboard
             {
                 return false;
             }
-            if (!requireSnapshot)
-            {
-                string currentSnapshot = CanonicalSnapshotId(
-                    GetString(document, "snapshot_id", string.Empty));
-                return string.IsNullOrEmpty(currentSnapshot)
-                    || currentSnapshot == snapshotId;
-            }
-            return CanonicalSnapshotId(
-                GetString(document, "snapshot_id", string.Empty)) == snapshotId;
+            return !requireSnapshot
+                || CanonicalSnapshotId(
+                    GetString(document, "snapshot_id", string.Empty)) == snapshotId;
         }
 
         private static bool TryGetJsonInteger(

@@ -532,9 +532,12 @@ local mirror.
 The Highest/Interactive verifier takes the existing byte-range run lock, derives
 the cloud path from the protected repository and My Drive configuration, and
 authenticates both the local mount and Google Drive API view as the same Restic
-repository. It requires an exact case-sensitive path, length, MD5, SHA-256, and
-provider-object-ID inventory before restoring the protected canary through the
-`rclone:` backend. That restore bypasses DriveFS, uses the complete snapshot ID
+repository. It requires an exact case-sensitive path, length and
+provider-object-ID inventory, the Drive SHA-256 of every file Restic names after
+its contents to equal that name, and the MD5 and SHA-256 of the rest (`config`)
+to equal the local file's. While the only differences are files still being
+uploaded, it releases the lock, waits and compares again. It then restores the
+protected canary through the `rclone:` backend. That restore bypasses DriveFS, uses the complete snapshot ID
 from the latest successful backup, and selects the canary's own folder
 (`<snapshot ID>:<folder>`), so no parent folder is recreated in the protected
 run folder.

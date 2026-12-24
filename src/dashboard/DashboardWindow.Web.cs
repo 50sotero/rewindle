@@ -2407,9 +2407,9 @@ namespace ResticBackuper.Dashboard
                 : settingsOffsiteEvidence.Text ?? string.Empty;
             OffsiteStatusView status = snapshot == null || !string.IsNullOrEmpty(webTelemetryError)
                 ? null : snapshot.OffsiteStatus;
-            // The page shows a failed check's next step on a line of its own (nextStep below), so the details go without the next
-            // step the settings card adds to them, which the page would otherwise show twice.
-            offsite["detail"] = status != null && status.Kind == OffsiteStatusKind.Failed
+            // The page shows a failed or unscheduled check's next step on a line of its own (nextStep below), so the details go
+            // without the next step the settings card adds to them, which the page would otherwise show twice.
+            offsite["detail"] = status != null && (status.Kind == OffsiteStatusKind.Failed || status.CheckNotScheduled)
                 ? status.StatusDetail ?? string.Empty
                 : settingsOffsiteDetail == null ? string.Empty : settingsOffsiteDetail.Text ?? string.Empty;
             offsite["kind"] = status == null ? "StatusUnavailable" : status.Kind.ToString();
@@ -2418,12 +2418,14 @@ namespace ResticBackuper.Dashboard
                 : string.Empty;
             // A check that is waiting or running, but none has worked for about two days (see OffsiteStatusView.CheckOverdue).
             offsite["checkOverdue"] = status != null && status.CheckOverdue;
+            offsite["checkNotScheduled"] = status != null && status.CheckNotScheduled;
             offsite["providerConfirmed"] = status != null && status.ProviderUploadConfirmed;
             offsite["restoreVerified"] = status != null && status.RestoreVerified;
             // The provider is named only when the evidence names one (a direct My Drive proof is Google Drive's); the page
             // otherwise says "off-site copy" and nothing more.
             offsite["provider"] = status == null ? string.Empty : status.ProviderLabel ?? string.Empty;
-            // What to do about a check that failed (empty for every other state); the page words its own when it is empty.
+            // What to do about a check that failed or isn't scheduled (empty for every other state); the page words its own when it
+            // is empty.
             offsite["nextStep"] = status == null ? string.Empty : status.NextStep ?? string.Empty;
             return offsite;
         }

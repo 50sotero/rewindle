@@ -47,6 +47,12 @@ $networkWait = [TimeSpan]::FromMinutes(15)
 $backupHeadStart = [TimeSpan]::FromMinutes(15)
 # How long the check waits for a backup (or a protected change) that holds the run lock.
 $backupWait = [TimeSpan]::FromHours(6)
+# Google Drive for desktop may still be uploading what the latest backup added. While it is, the check lets go of the run lock
+# and looks again this often, for as long as what is left shrinks. It gives up after this many looks in a row without
+# progress, and early enough for the rest of the check to fit in its time.
+$uploadLookInterval = [TimeSpan]::FromMinutes(10)
+$uploadStalledLooks = 2
+$uploadWaitReserve = [TimeSpan]::FromHours(1)
 # Runs kept besides the new one (and the one that holds the latest proof); older run folders are removed.
 $previousRunsKept = 4
 # Google Drive's SHA-256 checksums, which the inventory compares, need rclone 1.65.0 or later.
@@ -1148,6 +1154,7 @@ function Get-CheckStepLabel {
         'connecting_to_google_drive' { return 'connecting to your backup in Google Drive' }
         'listing_google_drive' { return "listing your backup's files in Google Drive" }
         'comparing_files' { return 'comparing the files in Google Drive with your backup on this PC' }
+        'waiting_for_upload' { return 'waiting for Google Drive to finish uploading' }
         'listing_cloud_backups' { return 'listing the backups in Google Drive' }
         'test_restore' { return 'restoring a test file from Google Drive' }
         'saving_result' { return 'saving its result' }
@@ -1256,6 +1263,10 @@ function Get-CheckFailureDescription {
             return New-CheckFailureDetail -ReasonCode 'compare_failed' -NextStep ($again + ' ' + $report) -Reason (
                 "Rewindle couldn't compare the files in Google Drive with your backup on this PC.")
         }
+        'waiting_for_upload' {
+            return New-CheckFailureDetail -ReasonCode 'upload_wait_failed' -NextStep ($again + ' ' + $report) -Reason (
+                "Rewindle couldn't wait for Google Drive to finish uploading your backup.")
+        }
         'listing_cloud_backups' {
             return New-CheckFailureDetail -ReasonCode 'google_drive_backups_unlisted' -NextStep $online -Reason (
                 "Rewindle couldn't list the backups in Google Drive.")
@@ -1337,6 +1348,84 @@ function Get-InventoryFailureDetail {
         }
     }
     return $null
+}
+
+function Get-PendingUpload {
+    # What the inventory helper counted as still to be uploaded (files Google Drive doesn't have yet or holds shorter, and
+    # files it still has although this PC no longer does), or $null when the differences are not of that kind.
+    param([AllowNull()] [object]$HelperResult)
+
+    if ($null -eq $HelperResult -or
+        $HelperResult.PSObject.Properties.Name -notcontains 'pending' -or
+        $null -eq $HelperResult.pending) {
+        return $null
+    }
+    $pending = $HelperResult.pending
+    foreach ($name in @('missing', 'extra', 'short', 'bytes')) {
+        if ($pending.PSObject.Properties.Name -notcontains $name -or
+            ($pending.$name -isnot [int] -and $pending.$name -isnot [long]) -or
+            [long]$pending.$name -lt 0) {
+            return $null
+        }
+    }
+    return [pscustomobject][ordered]@{
+        files = [long]$pending.missing + [long]$pending.extra + [long]$pending.short
+        bytes = [long]$pending.bytes
+    }
+}
+
+function Get-LatestVerifiedBackup {
+    # The backup's own record of the latest finished, verified backup, which must be one of the current backup settings.
+    param(
+        [Parameter(Mandatory)] [string]$Path,
+        [Parameter(Mandatory)] [string]$PlanId,
+        [Parameter(Mandatory)] [long]$ConfigGeneration,
+        [Parameter(Mandatory)] [string]$Repository
+    )
+
+    $record = Read-Utf8Json -Path $Path
+    if ($record.state -notin @('success', 'success_unchanged') -or
+        $record.verification_complete -ne $true -or
+        [string]$record.plan_id -cne $PlanId -or
+        [long]$record.config_generation -ne $ConfigGeneration -or
+        -not (Test-SamePath `
+            -Left ([string]$record.repository) `
+            -Right $Repository) -or
+        [string]$record.repository_storage_mode -cne
+            'google_drivefs_stream' -or
+        [string]$record.snapshot_id -cnotmatch '^[0-9a-f]{64}$') {
+        Stop-Check `
+            -Message 'The latest successful backup evidence does not match the active My Drive repository.' `
+            -ReasonCode 'no_verified_backup' `
+            -Reason "There's no finished, verified backup of your current backup settings yet." `
+            -NextStep 'Choose Back up now, or wait for the next automatic backup. The check after it covers it.'
+    }
+    return $record
+}
+
+function Assert-NoRepositoryLocks {
+    # The check reads an idle repository: a backup that stopped part way can leave a lock behind.
+    param([Parameter(Mandatory)] [string]$LocksPath)
+
+    if (-not (Test-Path -LiteralPath $LocksPath -PathType Container)) {
+        return
+    }
+    $repositoryLocks = @(
+        Get-ChildItem `
+            -LiteralPath $LocksPath `
+            -File `
+            -Force `
+            -ErrorAction Stop
+    )
+    if ($repositoryLocks.Count -gt 0) {
+        Stop-Check `
+            -Message 'The Restic repository contains a lock; cloud verification requires an idle repository.' `
+            -ReasonCode 'repository_locked' `
+            -Reason 'Your backup was still marked as in use, as happens when a backup stops part way.' `
+            -NextStep (
+                'Choose Check recovery readiness on Protection; if it finds leftover locks, choose Repair stale ' +
+                'locks. Rewindle checks again tonight.')
+    }
 }
 
 function Write-CheckFailureRecord {
@@ -1768,6 +1857,16 @@ if ($configItem.Length -gt 4MB) {
 }
 $config = Read-Utf8Json -Path $configPathFull
 $preLockConfigSha256 = Get-Sha256Hex -Path $configPathFull
+# Moving the backups off Google Drive records local_ntfs and leaves this task registered. There is no copy to check then, so
+# the check ends quietly and removes any failure it recorded before. Moving back to Google Drive resumes it.
+if (-not $ValidateOnly -and
+    $config.PSObject.Properties.Name -contains 'repository_storage_mode' -and
+    [string]$config.repository_storage_mode -ceq 'local_ntfs') {
+    Remove-CheckFailureRecord -Path $failureRecordPath
+    $script:failureRecordTarget = $null
+    Write-Output 'Your backups are no longer in Google Drive, so there is nothing to check.'
+    return
+}
 foreach ($property in @(
     'repository',
     'repository_storage_mode',
@@ -2123,24 +2222,13 @@ try {
             -NextStep 'Rewindle checks again tonight.'
     }
 
-    $lastSuccess = Read-Utf8Json -Path $lastSuccessPath
+    $lastSuccess = Get-LatestVerifiedBackup `
+        -Path $lastSuccessPath `
+        -PlanId $parsedPlanId.ToString('D') `
+        -ConfigGeneration $configGeneration `
+        -Repository $localRepositoryFull
     $lastSnapshotId = [string]$lastSuccess.snapshot_id
-    if ($lastSuccess.state -notin @('success', 'success_unchanged') -or
-        $lastSuccess.verification_complete -ne $true -or
-        [string]$lastSuccess.plan_id -cne $parsedPlanId.ToString('D') -or
-        [long]$lastSuccess.config_generation -ne $configGeneration -or
-        -not (Test-SamePath `
-            -Left ([string]$lastSuccess.repository) `
-            -Right $localRepositoryFull) -or
-        [string]$lastSuccess.repository_storage_mode -cne
-            'google_drivefs_stream' -or
-        $lastSnapshotId -cnotmatch '^[0-9a-f]{64}$') {
-        Stop-Check `
-            -Message 'The latest successful backup evidence does not match the active My Drive repository.' `
-            -ReasonCode 'no_verified_backup' `
-            -Reason "There's no finished, verified backup of your current backup settings yet." `
-            -NextStep 'Choose Back up now, or wait for the next automatic backup. The check after it covers it.'
-    }
+    $snapshotRequested = -not [string]::IsNullOrWhiteSpace($SnapshotId)
     if ([string]::IsNullOrWhiteSpace($SnapshotId)) {
         $SnapshotId = $lastSnapshotId
     }
@@ -2152,24 +2240,7 @@ try {
     # quits.
     Set-CheckStep 'opening_local_backup'
     $repositoryLocksPath = Join-Path $localRepositoryFull 'locks'
-    if (Test-Path -LiteralPath $repositoryLocksPath -PathType Container) {
-        $repositoryLocks = @(
-            Get-ChildItem `
-                -LiteralPath $repositoryLocksPath `
-                -File `
-                -Force `
-                -ErrorAction Stop
-        )
-        if ($repositoryLocks.Count -gt 0) {
-            Stop-Check `
-                -Message 'The Restic repository contains a lock; cloud verification requires an idle repository.' `
-                -ReasonCode 'repository_locked' `
-                -Reason 'Your backup was still marked as in use, as happens when a backup stops part way.' `
-                -NextStep (
-                    'Choose Check recovery readiness on Protection; if it finds leftover locks, choose Repair stale ' +
-                    'locks. Rewindle checks again tonight.')
-        }
-    }
+    Assert-NoRepositoryLocks -LocksPath $repositoryLocksPath
 
     # -f binds tighter than +, so the two halves are joined before -f. Without
     # these inner parentheses only the second half was formatted: rclone was
@@ -2206,9 +2277,9 @@ try {
         -RemoteName $RemoteName `
         -RootFolderId $CloudRootFolderId
 
-    # Each native step's deadline is sized from the repository: its file count for the Google Drive listing, its bytes
-    # for the steps that read it (the inventory helper reads all of it through Google Drive for desktop, which downloads
-    # it). The rates are slow on purpose, so a deadline only stops a step that is stuck.
+    # Each native step's deadline is sized from the repository: its file count for the Google Drive listing and the
+    # comparison (which reads only the files not named after their SHA-256), its bytes for the test restore. The rates are
+    # slow on purpose, so a deadline only stops a step that is stuck.
     try {
         $localRepositorySize = Measure-LocalRepository -Path $localRepositoryFull
     }
@@ -2282,50 +2353,57 @@ try {
             -NextStep 'Choose Back up now, or wait for the next automatic backup. The check after it covers it.'
     }
 
-    Set-CheckStep 'listing_google_drive'
-    Invoke-RequiredNative `
-        -Executable $rcloneExecutable `
-        -Arguments @(
-            'lsjson',
-            ($readOnlyRemote + ':' + $CloudRepositoryPath),
-            '--recursive',
-            '--files-only',
-            '--hash-type', 'MD5',
-            '--hash-type', 'SHA-256'
-        ) `
-        -StdoutPath $cloudInventoryPath `
-        -StderrPath $rcloneStderr `
-        -Environment $cloudEnvironment `
-        -Operation 'Direct Google Drive inventory' `
-        -TimeoutSeconds (Get-NativeTimeoutSeconds `
-            -BaseSeconds 1800 `
-            -Files $localRepositorySize.files `
-            -SecondsPerFile 1 `
-            -CheckDeadlineUtc $checkDeadlineUtc)
+    $previousUpload = $null
+    $stalledLooks = 0
+    while ($true) {
+        Set-CheckStep 'listing_google_drive'
+        Invoke-RequiredNative `
+            -Executable $rcloneExecutable `
+            -Arguments @(
+                'lsjson',
+                ($readOnlyRemote + ':' + $CloudRepositoryPath),
+                '--recursive',
+                '--files-only',
+                '--hash-type', 'MD5',
+                '--hash-type', 'SHA-256'
+            ) `
+            -StdoutPath $cloudInventoryPath `
+            -StderrPath $rcloneStderr `
+            -Environment $cloudEnvironment `
+            -Operation 'Direct Google Drive inventory' `
+            -TimeoutSeconds (Get-NativeTimeoutSeconds `
+                -BaseSeconds 1800 `
+                -Files $localRepositorySize.files `
+                -SecondsPerFile 1 `
+                -CheckDeadlineUtc $checkDeadlineUtc)
 
-    Set-CheckStep 'comparing_files'
-    $inventoryHelperExit = Invoke-NativeToFiles `
-        -Executable $pythonExecutable `
-        -Arguments @(
-            '-I',
-            '-S',
-            '-B',
-            $inventoryHelper,
-            '--local-repository', $localRepositoryFull,
-            '--cloud-inventory', $cloudInventoryPath,
-            '--proof', $inventoryProofPath
-        ) `
-        -StdoutPath $inventoryHelperStdout `
-        -StderrPath $inventoryHelperStderr `
-        -Environment $helperEnvironment `
-        -TimeoutSeconds (Get-NativeTimeoutSeconds `
-            -BaseSeconds 1800 `
-            -Bytes $localRepositorySize.bytes `
-            -BytesPerSecond 2MB `
-            -CheckDeadlineUtc $checkDeadlineUtc)
-    if ($inventoryHelperExit -ne 0) {
+        Set-CheckStep 'comparing_files'
+        $inventoryHelperExit = Invoke-NativeToFiles `
+            -Executable $pythonExecutable `
+            -Arguments @(
+                '-I',
+                '-S',
+                '-B',
+                $inventoryHelper,
+                '--local-repository', $localRepositoryFull,
+                '--cloud-inventory', $cloudInventoryPath,
+                '--proof', $inventoryProofPath
+            ) `
+            -StdoutPath $inventoryHelperStdout `
+            -StderrPath $inventoryHelperStderr `
+            -Environment $helperEnvironment `
+            -TimeoutSeconds (Get-NativeTimeoutSeconds `
+                -BaseSeconds 1800 `
+                -Files $localRepositorySize.files `
+                -SecondsPerFile 1 `
+                -CheckDeadlineUtc $checkDeadlineUtc)
+        if ($inventoryHelperExit -eq 0) {
+            break
+        }
+
         $category = 'inventory_verification_failed_closed'
         $categoryCount = 0L
+        $helperResult = $null
         try {
             $helperResult = Read-Utf8Json -Path $inventoryHelperStdout
             $helperFields = @($helperResult.PSObject.Properties.Name)
@@ -2340,21 +2418,106 @@ try {
             }
         }
         catch { }
-        $inventoryMessage = "Direct Google Drive inventory verification failed closed: $category."
-        $inventoryDetail = Get-InventoryFailureDetail -Category $category -Count $categoryCount
-        if ($null -eq $inventoryDetail) {
-            throw $inventoryMessage
+
+        $pendingUpload = Get-PendingUpload -HelperResult $helperResult
+        $lookAgain = $false
+        if ($null -ne $pendingUpload) {
+            if ($null -ne $previousUpload -and
+                $pendingUpload.files -ge $previousUpload.files -and
+                $pendingUpload.bytes -ge $previousUpload.bytes) {
+                $stalledLooks++
+            }
+            else {
+                $stalledLooks = 0
+            }
+            $previousUpload = $pendingUpload
+            $lookAgain = $stalledLooks -lt $uploadStalledLooks -and
+                [DateTime]::UtcNow.Add($uploadLookInterval) -lt $checkDeadlineUtc.Subtract($uploadWaitReserve)
         }
-        Stop-Check `
-            -Message $inventoryMessage `
-            -ReasonCode ([string]$inventoryDetail.reason_code) `
-            -Reason ([string]$inventoryDetail.reason) `
-            -NextStep ([string]$inventoryDetail.next_step)
+        if (-not $lookAgain) {
+            $inventoryMessage = "Direct Google Drive inventory verification failed closed: $category."
+            $inventoryDetail = Get-InventoryFailureDetail -Category $category -Count $categoryCount
+            if ($null -eq $inventoryDetail) {
+                throw $inventoryMessage
+            }
+            Stop-Check `
+                -Message $inventoryMessage `
+                -ReasonCode ([string]$inventoryDetail.reason_code) `
+                -Reason ([string]$inventoryDetail.reason) `
+                -NextStep ([string]$inventoryDetail.next_step)
+        }
+
+        # Backups and protected changes can run while the check waits. Everything read before the wait is looked at
+        # again after it, under the run lock.
+        Set-CheckStep 'waiting_for_upload'
+        Exit-ProtectedRunLock -Stream $runLock
+        $runLock = $null
+        [System.Threading.Thread]::Sleep([int]$uploadLookInterval.TotalMilliseconds)
+
+        Set-CheckStep 'waiting_for_network'
+        Wait-ForNetwork -DeadlineUtc ([DateTime]::UtcNow.Add($networkWait))
+        Set-CheckStep 'waiting_for_google_drive'
+        Wait-ForMyDriveRepository `
+            -MyDriveRoot $myDriveRootFull `
+            -Repository $localRepositoryFull `
+            -DeadlineUtc ([DateTime]::UtcNow.Add($googleDriveWait))
+        Set-CheckStep 'waiting_for_backup'
+        [void](Wait-ForBackupHeadStart `
+            -StatusPath $backupStatusPath `
+            -CheckStartedUtc ([DateTime]::UtcNow) `
+            -HeadStart $backupHeadStart)
+        $backupWaitDeadlineUtc = [DateTime]::UtcNow.Add($backupWait)
+        if ($backupWaitDeadlineUtc -gt $checkDeadlineUtc) {
+            $backupWaitDeadlineUtc = $checkDeadlineUtc
+        }
+        $runLock = Enter-ProtectedRunLockWhenFree `
+            -Path $runLockPath `
+            -DeadlineUtc $backupWaitDeadlineUtc
+
+        Set-CheckStep 'checking_latest_backup'
+        if ((Get-Sha256Hex -Path $configPathFull) -cne $configSha256) {
+            Stop-Check `
+                -Message 'The protected backup configuration changed during cloud verification.' `
+                -ReasonCode 'settings_changed' `
+                -Reason 'Your backup settings changed while the check was running.' `
+                -NextStep 'Rewindle checks again tonight.'
+        }
+        $lastSuccess = Get-LatestVerifiedBackup `
+            -Path $lastSuccessPath `
+            -PlanId $parsedPlanId.ToString('D') `
+            -ConfigGeneration $configGeneration `
+            -Repository $localRepositoryFull
+        if ([string]$lastSuccess.repository_id -cne $localRepositoryId) {
+            Stop-Check `
+                -Message 'The latest successful backup is bound to a different repository identity.' `
+                -ReasonCode 'no_verified_backup' `
+                -Reason "There's no finished, verified backup of your current backup settings yet." `
+                -NextStep 'Choose Back up now, or wait for the next automatic backup. The check after it covers it.'
+        }
+        if ([string]$lastSuccess.snapshot_id -cne $SnapshotId) {
+            # A newer backup added files to upload, so what is left may have grown: progress is counted afresh.
+            if ($snapshotRequested) {
+                throw 'SnapshotId must match the latest successfully verified backup.'
+            }
+            $SnapshotId = [string]$lastSuccess.snapshot_id
+            $previousUpload = $null
+            $stalledLooks = 0
+        }
+        Set-CheckStep 'opening_local_backup'
+        Assert-NoRepositoryLocks -LocksPath $repositoryLocksPath
+        try {
+            $localRepositorySize = Measure-LocalRepository -Path $localRepositoryFull
+        }
+        catch { }
+        # Each look writes its own listing; the run folder keeps the last one.
+        foreach ($lookFile in @($cloudInventoryPath, $rcloneStderr, $inventoryHelperStdout, $inventoryHelperStderr)) {
+            Remove-RunFile -Path $lookFile
+        }
     }
     $inventoryProof = Read-Utf8Json -Path $inventoryProofPath
     if ([string]$inventoryProof.state -cne 'verified' -or
         $inventoryProof.exact_file_inventory_verified -ne $true -or
-        $inventoryProof.path_case_size_md5_sha256_verified -ne $true) {
+        $inventoryProof.path_case_size_sha256_verified -ne $true) {
         throw 'The inventory helper did not publish complete exact-match evidence.'
     }
 
@@ -2378,9 +2541,11 @@ try {
     $snapshotListing = Get-ResticSnapshotListingFromJson `
         -Json $snapshotListingJson
     $latestSnapshotMatches = $false
+    $verifiedSnapshotPresent = $false
     $verifiedSnapshotTime = ''
     foreach ($snapshotRecord in $snapshotListing.snapshots) {
         if ([string]$snapshotRecord.id -ceq $SnapshotId) {
+            $verifiedSnapshotPresent = $true
             $verifiedSnapshotTime = [string]$snapshotRecord.time
             if ($SnapshotId -in
                 [string[]]$snapshotListing.latest_snapshot_ids) {
@@ -2388,12 +2553,11 @@ try {
             }
         }
     }
-    if (-not $latestSnapshotMatches) {
+    # A backup that Restic could only finish in part, or that failed its own checks, leaves a newer snapshot behind, so the
+    # latest verified one need not be the newest. The file comparison above already covers the newer one.
+    if (-not $verifiedSnapshotPresent) {
         Stop-Check `
-            -Message (
-                'The latest successfully verified backup is not the latest ' +
-                'snapshot in the direct-cloud repository.'
-            ) `
+            -Message 'The latest successfully verified backup is not in the direct-cloud repository.' `
             -ReasonCode 'latest_backup_not_in_google_drive' `
             -Reason "Google Drive doesn't have your latest backup yet." `
             -NextStep (
@@ -2496,7 +2660,7 @@ try {
         cloud_repository_id = $cloudRepositoryId
         repository_version = [int]$cloudConfig.version
         exact_file_inventory_verified = $true
-        path_case_size_md5_sha256_verified = $true
+        path_case_size_sha256_verified = $true
         files = [long]$inventoryProof.files
         bytes = [long]$inventoryProof.bytes
         verified_files = [long]$inventoryProof.files
@@ -2513,7 +2677,7 @@ try {
         snapshot_id = $SnapshotId
         snapshot_time = $verifiedSnapshotTime
         direct_cloud_snapshot_count = [long]$snapshotListing.count
-        direct_cloud_latest_snapshot_verified = $true
+        direct_cloud_latest_snapshot_verified = $latestSnapshotMatches
         canary_snapshot_path = $CanarySnapshotPath
         canary_reference = $canaryReferenceFull
         canary_bytes = $expectedCanaryBytes

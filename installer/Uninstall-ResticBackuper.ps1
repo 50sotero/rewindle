@@ -1220,10 +1220,14 @@ try {
     $cloudTaskCandidate = Get-ScheduledTask `
         -TaskName $cloudVerificationTaskName `
         -ErrorAction SilentlyContinue
-    if ($null -ne $cloudTaskCandidate -and -not $runtimePresent) {
-        # Leftovers of a removed program folder: the configuration that names the repository went with it, so the task is
-        # matched on everything else it must hold: this product's launcher, or its verifier, configuration and protected
-        # evidence folder, a well-formed repository ID, and this account as its principal.
+    # Only while the backup plan is still Google Drive can the task be matched against its repository. Moving the backups to
+    # another drive leaves the task registered, and a removed program folder took its configuration with it.
+    $drivePlan = $runtimePresent -and $null -ne $configuration -and
+        $configuration.PSObject.Properties.Name -contains 'repository_storage_mode' -and
+        [string]$configuration.repository_storage_mode -ceq 'google_drivefs_stream'
+    if ($null -ne $cloudTaskCandidate -and -not $drivePlan) {
+        # The task is then matched on everything else it must hold: this product's launcher, or its verifier, configuration
+        # and protected evidence folder, a well-formed repository ID, and this account as its principal.
         $cloudExpectation = Get-CloudTaskExpectation -Task $cloudTaskCandidate
         $cloudTask = Assert-OwnedTask `
             -TaskName $cloudVerificationTaskName `
@@ -1238,12 +1242,6 @@ try {
     }
     elseif ($null -ne $cloudTaskCandidate) {
         $cloudNotOwned = 'The Google Drive verification task does not belong to this Rewindle installation, so nothing was removed.'
-        if ($null -eq $configuration -or
-            [string]$configuration.repository_storage_mode -cne
-                'google_drivefs_stream') {
-            Stop-UninstallValidation -Code 'cloud_task_not_owned' -Message $cloudNotOwned `
-                -Console 'The Google Drive verification task lacks matching protected configuration.'
-        }
         $repositoryStatePath = Join-Path $stateRoot 'repository.json'
         if (-not (Test-Path -LiteralPath $repositoryStatePath -PathType Leaf)) {
             Stop-UninstallValidation -Code 'cloud_task_not_owned' -Message $cloudNotOwned `

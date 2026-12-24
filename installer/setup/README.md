@@ -73,7 +73,7 @@ dropped unless it comes from the page's own address, is a JSON object under 256 
 | `getPlan` | `inputs` are checked (absolute drive-letter paths without quotes, control characters or `..`; at most 64 folders, none containing `;`; a `HH:mm` time; known storage modes) and become an argument array. |
 | `browseFolder`, `browseRepositoryFolder` | The Windows folder chooser, shown after the message handler returns; the answer must be an existing folder. |
 | `measureFolders`, `cancelMeasure` | Up to 32 checked paths; sizes stream as events, two folders at a time; junctions and symbolic links are not followed. |
-| `install`, `uninstall`, `cancelInstall` | `choices` must be complete and valid; one operation at a time; cancel only before the Windows prompt. `uninstall` with `reinstall: true` is the first half of a reinstall. The installed uninstaller is run only when it leaves running work alone (an earlier release's does not); otherwise this setup's own copy is. |
+| `install`, `uninstall`, `cancelInstall` | `choices` must be complete and valid; one operation at a time; cancel only before the Windows prompt. `uninstall` with `reinstall: true` is the first half of a reinstall. It runs this setup's own uninstaller; the installed one is run only for a release newer than Setup, or one whose version can't be read, and then only when it speaks the progress contract and leaves running work alone. |
 | `openDashboard` | Starts the installed dashboard only: `ResticBackuperDashboard.exe` in `%ProgramFiles%\ResticBackuper`; a path the installer reported is not trusted beyond that. |
 | `saveRecoveryKeyCopy`, `showRecoveryKey` | Work on the key path the installer reported (a `.txt`, under 64 KB, not a link), never one the page names; the copy is read back and compared. If only administrators can read the key, the page is told to show it in Explorer instead. |
 | `copyText` | At most 64 KB to the clipboard. |
@@ -108,9 +108,11 @@ dropped unless it comes from the page's own address, is a JSON object under 256 
   copies the script, the payload manifest and the payload into it (refusing links), checks the copies of the script and
   manifest against the SHA-256 values Setup took while unpacking its own resources, checks the argument file the same
   way, and only then runs the script from there; the installer verifies every payload file against that manifest.
-  Anything that doesn't match ends the run with exit code 70 before the script starts. The uninstaller installed in
-  Program Files is run where it is. The console path (`Install.cmd` from the ZIP) still runs from wherever the ZIP was
-  extracted.
+  Anything that doesn't match ends the run with exit code 70 before the script starts. Setup runs its own bundled
+  uninstaller, which carries this release's fixes, unless the installed release is newer than Setup (or its version
+  can't be read): then the uninstaller installed in Program Files is run where it is, as long as it speaks the progress
+  contract and leaves running work alone. The console path (`Install.cmd` from the ZIP) still runs from wherever the ZIP
+  was extracted.
 
 ## Build and test
 

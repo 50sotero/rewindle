@@ -136,7 +136,8 @@ export interface InstallResult {
   version: string | null;
   /** The mode the backups were made in; null when the installer did not say (older installers, an unreadable value). */
   repositoryAccess: RepositoryAccess | null;
-  /** Non-fatal findings: `dashboard_autostart_failed`, `first_backup_not_started`, `recovery_key_not_readable_by_user`. */
+  /** Non-fatal findings: `dashboard_autostart_failed`, `first_backup_not_started`, `recovery_key_not_readable_by_user`,
+   *  `unfinished_change_set_aside`, `google_drive_check_not_scheduled`. */
   warnings: { code: string; message: string }[];
   /** After an uninstall: what it deliberately kept, so the person can be told where. */
   kept: KeptPaths | null;

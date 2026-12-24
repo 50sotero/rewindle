@@ -205,13 +205,17 @@ ones a home user reads without a glossary.
   too), and saving the schedule repairs one an earlier version wrote. Until it
   is saved, the dashboard works out the times that schedule really runs at,
   shows them, and says how to keep it at the same time all year.
-- **The nightly Google Drive check finds a missing or incomplete file in
-  minutes.** The check used to read every file of the backup on this PC, about
-  an hour for 60 GB, before it compared anything with Google Drive, so a file
-  that was missing or incomplete there showed up only at the very end. It now
-  compares the list of files in Google Drive (names and sizes) with the backup
-  on this PC first and stops at once if they differ. The slow comparison of
-  the contents runs only when the two lists match.
+- **The nightly Google Drive check no longer reads your whole backup.** The
+  check used to read every file of the backup on this PC, about an hour for
+  60 GB, before it compared anything with Google Drive, so a file that was
+  missing or incomplete there showed up only at the very end. It now compares
+  the list of files in Google Drive (names and sizes) with the backup on this
+  PC first. Restic names almost every file after a checksum of its contents, so
+  the check then compares Google Drive's checksum with the name and reads only
+  the few files that aren't named that way. While Google Drive is still
+  uploading what the last backup added, the check lets backups run and looks
+  again every ten minutes, and reports a failure only when the upload stops
+  getting anywhere.
 - With the backups overdue or paused, a pending change review now says why the
   **Confirm these changes** button is there.
 - **The nightly Google Drive check says why it stopped, and copes with a late

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -604,15 +605,86 @@ namespace Rewindle.Setup
                 TaskScheduler.Default);
         }
 
-        // The installed uninstaller sits in the protected install folder, where only administrators can change it, so it is the
-        // one to run elevated, as long as it speaks the progress contract this setup reads and takes the care this setup's own
-        // does. An earlier release's doesn't (0.2.0-alpha.1 has no -ProgressPath and would refuse the call); then, as when there
-        // is none (a broken install), the copy in this setup's own bundle is used.
+        // An update runs the uninstaller first, so this setup's own copy is the one to run: it has this release's fixes (an older
+        // uninstaller refuses an installation that has moved its backups off Google Drive, for one) and is checked against what
+        // this program unpacked before it runs elevated. The installed uninstaller, in the protected install folder where only
+        // administrators can change it, runs only for an installation of a newer release than this setup, which may hold things
+        // this release's uninstaller doesn't know, or one whose version can't be read. Even then it must speak the progress
+        // contract this setup reads (0.2.0-alpha.1 has no -ProgressPath and would refuse the call) and take the care this
+        // setup's own does with running work.
         private string UninstallScriptPath()
         {
-            string installed = Path.Combine(environment.ProgramFilesFolder, InstalledProductFolder, InstallerContract.UninstallScript);
-            return File.Exists(installed) && SupportsProgressFeed(installed) && WaitsForRunningWork(installed)
-                ? installed : environment.BundledUninstallScriptPath;
+            string installRoot = Path.Combine(environment.ProgramFilesFolder, InstalledProductFolder);
+            string installed = Path.Combine(installRoot, InstallerContract.UninstallScript);
+            if (!File.Exists(installed) || !SupportsProgressFeed(installed) || !WaitsForRunningWork(installed))
+            {
+                return environment.BundledUninstallScriptPath;
+            }
+            int? order = CompareReleaseVersions(ReadInstalledVersion(installRoot), environment.ProductVersion);
+            return order.HasValue && order.Value <= 0 ? environment.BundledUninstallScriptPath : installed;
+        }
+
+        private static string ReadInstalledVersion(string installRoot)
+        {
+            try
+            {
+                FileInfo file = new FileInfo(Path.Combine(installRoot, "VERSION"));
+                return file.Exists && file.Length <= 256 ? File.ReadAllText(file.FullName).Trim() : null;
+            }
+            catch (IOException)
+            {
+                return null;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+
+        private static readonly Regex ReleaseVersion =
+            new Regex(@"^([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})(?:-([0-9A-Za-z.-]+))?\z", RegexOptions.CultureInvariant);
+
+        // How two release versions (major.minor.patch with an optional pre-release, as the VERSION file holds them) are ordered:
+        // below zero, zero or above zero; null when either is not one.
+        internal static int? CompareReleaseVersions(string left, string right)
+        {
+            Match first = ReleaseVersion.Match(left ?? string.Empty);
+            Match second = ReleaseVersion.Match(right ?? string.Empty);
+            if (!first.Success || !second.Success)
+            {
+                return null;
+            }
+            for (int part = 1; part <= 3; part++)
+            {
+                int order = int.Parse(first.Groups[part].Value).CompareTo(int.Parse(second.Groups[part].Value));
+                if (order != 0)
+                {
+                    return order;
+                }
+            }
+            // A release comes after its pre-releases; pre-releases compare identifier by identifier, numbers as numbers.
+            if (!first.Groups[4].Success || !second.Groups[4].Success)
+            {
+                return second.Groups[4].Success.CompareTo(first.Groups[4].Success);
+            }
+            string[] mine = first.Groups[4].Value.Split('.');
+            string[] theirs = second.Groups[4].Value.Split('.');
+            for (int index = 0; index < Math.Min(mine.Length, theirs.Length); index++)
+            {
+                long myNumber;
+                long theirNumber;
+                bool myNumeric = long.TryParse(mine[index], NumberStyles.None, CultureInfo.InvariantCulture, out myNumber);
+                bool theirNumeric = long.TryParse(theirs[index], NumberStyles.None, CultureInfo.InvariantCulture, out theirNumber);
+                int order = myNumeric && theirNumeric ? myNumber.CompareTo(theirNumber)
+                    : myNumeric ? -1
+                    : theirNumeric ? 1
+                    : string.CompareOrdinal(mine[index], theirs[index]);
+                if (order != 0)
+                {
+                    return order;
+                }
+            }
+            return mine.Length.CompareTo(theirs.Length);
         }
 
         // How to run a script elevated when it comes from this setup's own unpacked bundle; null for the uninstaller installed in
