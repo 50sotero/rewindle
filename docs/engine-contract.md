@@ -156,7 +156,8 @@ Two journal states are Rewindle's own. `discarding` records, with each folder's 
 rollback or Repair is about to remove, before it removes anything, so a later Repair finishes it. `rebinding` is a change
 of drive letter only: `-Relocate` with the configured path under another letter, where the configured volume serial
 answers at the new letter and not at the old one, copies nothing and rewrites the configuration, the manifest, the
-recovery tools' copy of the configuration and `repository.json` (a new configuration generation); Repair restores them.
+recovery tools' copy of the configuration and `repository.json` (a new configuration generation); Repair restores them,
+and refuses, keeping the journal, while the backup drive is not connected under any letter.
 
 ## 4. Task Scheduler contract
 

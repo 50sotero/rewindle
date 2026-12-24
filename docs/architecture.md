@@ -723,9 +723,11 @@ one, the manager validates the configuration, recovery tools and repository ID
 where they are now, then points the configuration, runtime manifest, the
 recovery tools' copy of the configuration and `repository.json` at the new
 letter under a journal in the state `rebinding`. It starts a new plan
-generation, and Repair of an unfinished one restores the old letter even if the
-drive is gone. Setup accepts the recovery tools beside such a folder the same
-way (same path after the letter, same volume serial).
+generation. Repair of an unfinished one restores the old letter everywhere,
+the recovery tools' copy included, so it needs the backup drive, under any
+letter: without it nothing is changed and the journal, which alone holds the
+originals, is kept. Setup accepts the recovery tools beside such a folder the
+same way (same path after the letter, same volume serial).
 
 Restore requests are reviewed in the limited dashboard and executed through a
 separate elevated manager. Snapshot browsing returns bounded JSON. Plan-bound

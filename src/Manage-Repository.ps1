@@ -2619,7 +2619,7 @@ function Restore-ReboundBundle {
 
 function Repair-PendingRebind {
     # Undoes an unfinished change of drive letter (see the reconnect branch below). Nothing was copied, so the protected
-    # settings and records go back to what they were, whether or not the drive is still connected.
+    # settings and records go back to what they were, and with them the recovery tools' copy on the backup drive.
     param([object]$Journal)
     $journal = $Journal
     foreach ($name in @(
@@ -2673,6 +2673,24 @@ function Repair-PendingRebind {
     $script:planId = [string]$journal.plan_id
     $script:previousConfigGeneration = [long]$journal.previous_config_generation
     $script:newConfigGeneration = [long]$journal.config_generation
+    # The recovery tools on the backup drive have to be put back too, and only this journal holds their originals, so
+    # without the drive nothing is changed and the journal stays. Windows may have given the drive yet another letter.
+    $recoveryOnDrive = $null
+    $roots = @([IO.Path]::GetPathRoot($pendingRecovery), [IO.Path]::GetPathRoot($oldRecovery)) + @(
+        [IO.DriveInfo]::GetDrives() |
+            Where-Object { $_.DriveType -in @([IO.DriveType]::Fixed, [IO.DriveType]::Removable) } |
+            ForEach-Object { $_.Name })
+    foreach ($root in $roots) {
+        $directory = [IO.Path]::Combine($root, $oldRecovery.Substring(3))
+        if ((Test-DestinationPresent -Destination $directory -StorageMode $localNtfsMode `
+                -VolumeSerial ([string]$journal.destination_volume_serial)) -and [IO.Directory]::Exists($directory)) {
+            $recoveryOnDrive = $directory
+            break
+        }
+    }
+    if ($null -eq $recoveryOnDrive) {
+        throw "Nothing was repaired: the drive that holds your backups isn't connected. Connect it, then choose Repair again. If the drive is lost or broken, uninstall Rewindle and run Setup again to start new backups on another drive."
+    }
     if ((Get-FileSha256Hex -File $configPath) -ne $savedConfigHash) { Set-AtomicFileBytes -Target $configPath -Bytes $savedConfig }
     if ((Get-FileSha256Hex -File $runtimeManifestPath) -ne (Get-Sha256Hex -Bytes $savedManifest)) {
         Set-AtomicFileBytes -Target $runtimeManifestPath -Bytes $savedManifest
@@ -2684,16 +2702,9 @@ function Repair-PendingRebind {
             Set-RepositoryRecordBytes -Bytes $savedRecord
         }
     }
-    # The recovery tools are on the backup drive, under whichever letter it has now.
-    foreach ($directory in @($pendingRecovery, $oldRecovery)) {
-        if (Test-DestinationPresent -Destination $directory -StorageMode $localNtfsMode `
-                -VolumeSerial ([string]$journal.destination_volume_serial)) {
-            Restore-ReboundBundle -Directory $directory -ConfigBytes $savedBundleConfig -ManifestBytes $savedBundleManifest `
-                -IntendedConfigSha256 ([string]$journal.intended_bundle_config_sha256) `
-                -IntendedManifestSha256 ([string]$journal.intended_bundle_manifest_sha256)
-            break
-        }
-    }
+    Restore-ReboundBundle -Directory $recoveryOnDrive -ConfigBytes $savedBundleConfig -ManifestBytes $savedBundleManifest `
+        -IntendedConfigSha256 ([string]$journal.intended_bundle_config_sha256) `
+        -IntendedManifestSha256 ([string]$journal.intended_bundle_manifest_sha256)
 }
 
 function Repair-PendingRelocation {
