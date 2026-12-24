@@ -1350,6 +1350,8 @@ function Test-ExactPathNames {
         if ($name -cne '.' -and $name -cne '..' -and ($name.EndsWith(' ') -or $name.EndsWith('.'))) { return $false }
     }
     if ($Value -match '[\x00-\x1f]') { return $false }
+    # .NET also drops a no-break space or U+0085 from the end of a whole path, which would then name another item.
+    if ($Value -match '[\x85\xa0][\\/]*$') { return $false }
     try { [void][Text.UTF8Encoding]::new($false, $true).GetByteCount($Value) } catch { return $false }
     return $true
 }

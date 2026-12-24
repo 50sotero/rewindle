@@ -268,8 +268,17 @@ namespace ResticBackuper.Dashboard
 
             foreach (BackupSourceView source in configuration.Sources)
             {
+                // What was left out of a protected folder is not backed up, so nothing here may call it included.
+                string includeAgain = "choose Include again under \"" + source.DisplayName + "\" on the Protection page.";
                 if (string.Equals(source.SourcePath, normalized, StringComparison.OrdinalIgnoreCase))
                 {
+                    if (source.LeftOut.Count > 0)
+                    {
+                        return InvalidSourcePickerPath(
+                            normalized,
+                            "This folder is already in your backup, except for what you left out of it. To back that up again, " +
+                                includeAgain);
+                    }
                     return new SourcePickerValidation
                     {
                         Status = "duplicate",
@@ -285,6 +294,20 @@ namespace ResticBackuper.Dashboard
                 {
                     if (IsWithinPath(normalized, source.SourcePath))
                     {
+                        if (source.LeftOut.Any(item => IsWithinPath(normalized, item)))
+                        {
+                            return InvalidSourcePickerPath(
+                                normalized,
+                                "This folder isn't being backed up: you left it out of \"" + source.DisplayName +
+                                    "\". To back it up again, " + includeAgain);
+                        }
+                        if (source.LeftOut.Any(item => IsWithinPath(item, normalized)))
+                        {
+                            return InvalidSourcePickerPath(
+                                normalized,
+                                "This folder is inside \"" + source.DisplayName + "\", but some things in it are left out " +
+                                    "of your backup. You don't need to add it. To back those up again, " + includeAgain);
+                        }
                         return new SourcePickerValidation
                         {
                             Status = "covered",
@@ -856,8 +879,10 @@ namespace ResticBackuper.Dashboard
             {
                 return;
             }
+            // A usual folder that was left out is not marked as included: choosing it says how to include it again.
             bool protectedPath = configuration != null && configuration.Sources.Any(
-                source => IsWithinPath(normalized, source.SourcePath));
+                source => IsWithinPath(normalized, source.SourcePath) &&
+                    !source.LeftOut.Any(item => IsWithinPath(normalized, item)));
             suggestions.Add(new SourcePickerSuggestion
             {
                 Name = name,
@@ -1219,6 +1244,13 @@ namespace ResticBackuper.Dashboard
             {
                 return "That folder or file can't be left out: its path is not one Rewindle can use.";
             }
+            // NormalizePath drops a dot, a space or a no-break space from the end of a path, which would then name another
+            // folder or file. Only a choice it leaves exactly as picked goes on.
+            if (!string.Equals(normalized.TrimEnd('\\'), chosen.TrimEnd('\\'), StringComparison.Ordinal))
+            {
+                return "A name in that path ends in a character that can't be left out exactly, such as a space or a dot. " +
+                    "Rename it, or leave out a folder that holds it.";
+            }
             if (string.Equals(normalized, source.SourcePath, StringComparison.OrdinalIgnoreCase))
             {
                 return "That's the whole folder. To stop backing it up, choose Stop backing up instead.";
@@ -1273,7 +1305,8 @@ namespace ResticBackuper.Dashboard
             if (!ConfirmFolderChange(
                     "Leave this out of future backups?",
                     "Rewindle will stop backing up this " + (file ? "file" : "folder and everything in it") +
-                        ". Backups you've already made are kept, and you can still restore it from them. " +
+                        ". Backups you've already made still hold it. If you use clean-up of old backups, it offers those " +
+                        "for removal as they age, and once you remove them, it is gone from your backups. " +
                         "You can include it again at any time. Windows will ask for your permission.",
                     new BackupSourceView(path, false).DisplayName,
                     path,

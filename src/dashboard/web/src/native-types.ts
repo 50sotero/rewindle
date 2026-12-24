@@ -57,6 +57,8 @@ export interface SourceState {
   leftOut?: { path: string; relative: string }[];
   /** Whether that list can be changed now. */
   canLeaveOut?: boolean;
+  /** Set when the backup program cannot leave anything out (the earlier personal edition), so nothing is offered. */
+  leaveOutUnsupported?: boolean;
 }
 export interface SourcePickerState {
   open: boolean; path: string; name: string;

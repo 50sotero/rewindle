@@ -6613,7 +6613,7 @@ namespace ResticBackuper.Dashboard
             }
             else if (isExclude)
             {
-                SetSourceNotice("Left out. Rewindle won't back it up any more; backups you already made are kept.", Green, 12);
+                SetSourceNotice("Left out. Rewindle won't back it up any more. Backups you already made keep it, unless clean-up of old backups removes them.", Green, 12);
                 ShowTrayMessage("Left out of your backups", sourcePath + " won't be backed up any more.", Forms.ToolTipIcon.Info);
             }
             else if (isInclude)

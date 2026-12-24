@@ -2772,7 +2772,7 @@ function Get-KeptExclusions {
         $total = 0
         foreach ($value in @($saved.excluded_paths)) {
             if ($value -isnot [string] -or $value.Length -gt 4096 -or $value -cnotmatch '^[A-Za-z]:(\\[^\\/:*?"<>|]+)+$' -or
-                $value -match '[\x00-\x1f]' -or @($value.Split('\') | Where-Object { $_.EndsWith(' ') -or $_.EndsWith('.') }).Count -gt 0) {
+                $value -match '[\x00-\x1f]|[\x85\xa0]$' -or @($value.Split('\') | Where-Object { $_.EndsWith(' ') -or $_.EndsWith('.') }).Count -gt 0) {
                 continue
             }
             # A lone surrogate can't be written into Restic's exclusion file.

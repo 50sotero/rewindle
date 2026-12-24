@@ -233,20 +233,27 @@ engine hold each entry to the same rules: it lies strictly inside one protected
 folder (never a protected folder itself, and never the restore test file or a
 folder holding it), no two entries overlap, no name on it ends in a dot or a
 space, and there are at most 200 entries of 4,096 characters each, 32,768
-characters together. The tool also requires a new entry to exist and not to be,
-or be inside, a junction or symbolic link. Each run writes one line per entry to
-`user-excludes.txt` in the state folder, escaped as the WSL lines below are, and
-passes it with `--iexclude-file`; the source check doesn't walk into an entry,
-so nothing in it (an online-only cloud file, say) can fail the run. Restic
-ignores letter case in these lines, so an entry that has a case twin beside it
-is backed up, not left out, and `status.json` says so
+characters together. The tool also requires a new entry to exist, not to be, or
+be inside, a junction or symbolic link, and not to end in a no-break space or
+U+0085, which .NET drops from the end of a path (the dashboard likewise refuses
+a chosen item whose path it cannot keep exactly). Each run writes one line per
+entry to `user-excludes.txt` in the state folder, escaped as the WSL lines below
+are, and passes it with `--iexclude-file`; the source check doesn't walk into an
+entry, so nothing in it (an online-only cloud file, say) can fail the run.
+Restic ignores letter case in these lines, so an entry that has a case twin
+beside it is backed up, not left out, and `status.json` says so
 (`excluded_paths_kept_in`). An entry that no longer exists stays listed and
 matches nothing. The folder list in the dashboard shows every entry under its
 folder, so nothing is left out unseen. Removing a protected folder drops its
 entries; including an entry again is the same kind of change in reverse.
 Uninstall saves the list in the state folder and a reinstall of the same plan
 applies the entries that still fit (see
-[the setup contract](setup-contract.md)).
+[the setup contract](setup-contract.md)). Leaving something out does not change
+the snapshot paths, so [clean-up of old backups](#clean-up-of-old-backups)
+treats the older snapshots that hold it like any others and offers them for
+removal as they age (a removed folder's snapshots, by contrast, form their own
+group). The dashboard says so when something is left out, and again in the
+clean-up dialogs while anything is.
 
 Each run also leaves out the special files that WSL (Windows Subsystem for
 Linux) keeps on an NTFS drive: its symbolic links, FIFOs, and character and

@@ -103,7 +103,8 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
 - **Leave something out…** under a protected folder stops backing up one folder
   or file inside it, such as virtual machine disks or raw recordings. What is
   left out is listed under its folder, where **Include again** brings it back.
-  Older snapshots keep it.
+  Older snapshots still hold it. If you turn on **Old backups**, it offers
+  them for removal as they age.
 - An unusually large set of deletions or changes is held for **Review
   changes**. Reviewing never deletes or rewrites a snapshot.
 

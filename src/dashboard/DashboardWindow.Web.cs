@@ -1209,6 +1209,14 @@ namespace ResticBackuper.Dashboard
                 OnRemoveSourceClick(remove, new RoutedEventArgs());
                 return true;
             }
+            // Only Rewindle's folder tool takes these two; the earlier personal edition's would stop without saying why.
+            if ((string.Equals(command, "leaveOut", StringComparison.Ordinal) ||
+                    string.Equals(command, "includeAgain", StringComparison.Ordinal)) &&
+                !EngineProfile.Current.LeavesItemsOut)
+            {
+                error = "Leaving things out isn't available with this backup program.";
+                return false;
+            }
             // The add button is off for exactly as long as any change to the protected folders has to wait, so it gates these two.
             if (string.Equals(command, "leaveOut", StringComparison.Ordinal))
             {
@@ -2021,14 +2029,22 @@ namespace ResticBackuper.Dashboard
                     FindRemoveSourceButton(source.SourcePath).IsEnabled;
                 item["detail"] = source.RoleLabel + "  •  " + source.ShortPath;
                 // What the person left out of this folder, each with its path inside it, and whether that list can be changed now.
-                int prefix = (source.SourcePath ?? string.Empty).TrimEnd(Path.DirectorySeparatorChar).Length + 1;
-                item["leftOut"] = source.LeftOut.Select(path => new Dictionary<string, object>
+                // The earlier personal edition cannot leave anything out, so the page offers nothing for it.
+                if (EngineProfile.Current.LeavesItemsOut)
                 {
-                    { "path", path },
-                    { "relative", path.Substring(prefix) }
-                }).ToList();
-                item["canLeaveOut"] = !source.IsProtectedCanary &&
-                    addSourceButton != null && addSourceButton.IsEnabled;
+                    int prefix = (source.SourcePath ?? string.Empty).TrimEnd(Path.DirectorySeparatorChar).Length + 1;
+                    item["leftOut"] = source.LeftOut.Select(path => new Dictionary<string, object>
+                    {
+                        { "path", path },
+                        { "relative", path.Substring(prefix) }
+                    }).ToList();
+                    item["canLeaveOut"] = !source.IsProtectedCanary &&
+                        addSourceButton != null && addSourceButton.IsEnabled;
+                }
+                else
+                {
+                    item["leaveOutUnsupported"] = true;
+                }
                 result.Add(item);
             }
             return result;

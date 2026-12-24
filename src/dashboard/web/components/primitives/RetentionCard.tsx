@@ -19,6 +19,8 @@ export default function RetentionCard({ state, send, quiet = false }: { state: D
   const titleId = useId();
   if (!retention) return null;
   const locale = usableLocale(state.locale);
+  // Only the older backups hold what was left out of a folder, so the dialogs that lead to removing them say so.
+  const leftOut = state.sources.some(source => (source.leftOut?.length ?? 0) > 0);
   const model = cardModel(retention, locale);
   const toneClass = `old-backups-tone-${model.tone}`;
   const Icon = retention.notice ? noticeIcons[retention.notice.tone] ?? Info : Info;
@@ -56,9 +58,9 @@ export default function RetentionCard({ state, send, quiet = false }: { state: D
         </span>;
       })}
     </div>}
-    <RetentionCountsDialog open={dialog === 'counts'} retention={retention} send={send} onClose={() => setDialog(null)} reducedMotion={state.reducedMotion} />
+    <RetentionCountsDialog open={dialog === 'counts'} retention={retention} send={send} onClose={() => setDialog(null)} reducedMotion={state.reducedMotion} leftOut={leftOut} />
     <RetentionTurnOffDialog open={dialog === 'turnOff'} send={send} onClose={() => setDialog(null)} />
-    <RetentionReviewDialog retention={retention} send={send} locale={locale} />
+    <RetentionReviewDialog retention={retention} send={send} locale={locale} leftOut={leftOut} />
   </section>;
 }
 
