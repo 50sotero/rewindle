@@ -47,6 +47,8 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 DRIVE_REMOVABLE = 2
 # Written by backup.py after a passed check of a sample of the stored data.
 DATA_CHECK_STATE_NAME = "data-check.json"
+# Left by backup.py while a part that failed its check has not passed since.
+DATA_CHECK_PENDING_NAME = "data-check-pending.json"
 MAX_DATA_CHECK_BYTES = 64 * 1024
 # The check runs about once a week, so two weeks allows one missed week.
 DATA_CHECK_FRESH_DAYS = 14
@@ -597,7 +599,27 @@ def inspect(
                 if report["repository_id"] is not None and record.get("repository_id") != report["repository_id"]:
                     # A record left by an earlier backup location says nothing about this one.
                     record = None
-            if record is None:
+            pending_path = state_directory / DATA_CHECK_PENDING_NAME
+            pending = None
+            if pending_path.exists() or pending_path.is_symlink():
+                pending = load_object(pending_path, MAX_DATA_CHECK_BYTES)
+                if (
+                    pending.get("schema_version") != 1
+                    or pending.get("subset_parts") != subset_parts
+                    or (report["repository_id"] is not None and pending.get("repository_id") != report["repository_id"])
+                ):
+                    pending = None
+            if pending is not None:
+                # An earlier pass says nothing while the latest check of a part failed.
+                if record is not None:
+                    report["last_data_subset_check_utc"] = record["last_data_subset_check_utc"]
+                add_check(
+                    checks,
+                    "data_check",
+                    "fail",
+                    "The last check of a sample of your saved backup data found a problem. Each scheduled backup, and Back up now, reads that part again until it passes.",
+                )
+            elif record is None:
                 add_check(
                     checks,
                     "data_check",
