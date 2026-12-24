@@ -107,6 +107,8 @@ namespace ResticBackuper.Dashboard
         public string EntryPath { get; private set; }
         public string EntryType { get; private set; }
         public long Size { get; private set; }
+        // When the item was last changed, as the backup records it.
+        public DateTimeOffset? Modified { get; private set; }
 
         public string SizeDisplay
         {
@@ -135,6 +137,12 @@ namespace ResticBackuper.Dashboard
             EntryType = type;
             Size = size;
         }
+
+        internal RestoreTreeEntry(string name, string path, string type, long size, DateTimeOffset? modified)
+            : this(name, path, type, size)
+        {
+            Modified = modified;
+        }
     }
 
     internal sealed class ProtectedRestoreReport
@@ -147,6 +155,10 @@ namespace ResticBackuper.Dashboard
         public int ResticExitCode { get; private set; }
         public string ErrorMessage { get; private set; }
         public string SnapshotBinding { get; private set; }
+        // What restore.py kept of the items Restic could not restore: how many, the first of them, and why.
+        public long FailedCount { get; internal set; }
+        public IList<string> FailedItems { get; internal set; }
+        public string FailureReason { get; internal set; }
 
         internal ProtectedRestoreReport(
             string result,
@@ -166,6 +178,8 @@ namespace ResticBackuper.Dashboard
             ResticExitCode = resticExitCode;
             ErrorMessage = errorMessage;
             SnapshotBinding = snapshotBinding;
+            FailedItems = new List<string>();
+            FailureReason = string.Empty;
         }
     }
 
@@ -1023,7 +1037,7 @@ namespace ResticBackuper.Dashboard
                 {
                     return RestoreManagerResult.PartialRestore(
                         report,
-                        Sanitize(error ?? report.ErrorMessage),
+                        Sanitize(DescribeResticFailure(error ?? report.ErrorMessage, report)),
                         exitCode,
                         historyRecorded,
                         Sanitize(historyError));
@@ -1168,9 +1182,34 @@ namespace ResticBackuper.Dashboard
                     ReadOptionalString(entry, "name") ?? string.Empty,
                     ReadOptionalString(entry, "path") ?? string.Empty,
                     type,
-                    ReadOptionalLong(entry, "size") ?? 0));
+                    ReadOptionalLong(entry, "size") ?? 0,
+                    ReadOptionalTime(entry, "mtime")));
             }
+            // Folders first, then names as Explorer orders them: without regard to capitals, and "file2" before "file10".
+            entries.Sort(delegate(RestoreTreeEntry left, RestoreTreeEntry right)
+            {
+                int order = (left.EntryType == "dir" ? 0 : 1).CompareTo(right.EntryType == "dir" ? 0 : 1);
+                if (order == 0)
+                {
+                    order = StrCmpLogicalW(left.Name, right.Name);
+                }
+                return order != 0 ? order : string.CompareOrdinal(left.Name, right.Name);
+            });
             return entries;
+        }
+
+        [DllImport("shlwapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int StrCmpLogicalW(string left, string right);
+
+        private static DateTimeOffset? ReadOptionalTime(IDictionary<string, object> document, string name)
+        {
+            object value;
+            DateTimeOffset parsed;
+            return document.TryGetValue(name, out value) && value is string &&
+                DateTimeOffset.TryParse((string)value, CultureInfo.InvariantCulture, DateTimeStyles.None, out parsed) &&
+                parsed.Year > 1
+                    ? parsed
+                    : (DateTimeOffset?)null;
         }
 
         private static ProtectedRestoreReport ParseReport(
@@ -1197,7 +1236,7 @@ namespace ResticBackuper.Dashboard
             {
                 throw new InvalidDataException("The protected restore report result is invalid.");
             }
-            return new ProtectedRestoreReport(
+            ProtectedRestoreReport report = new ProtectedRestoreReport(
                 result,
                 snapshotId,
                 target,
@@ -1206,6 +1245,21 @@ namespace ResticBackuper.Dashboard
                 checked((int)(ReadOptionalLong(payload, "restic_exit_code") ?? -1)),
                 ReadOptionalString(payload, "error"),
                 expectedBinding);
+            report.FailedCount = Math.Max(0, ReadOptionalLong(payload, "failed_item_count") ?? 0);
+            report.FailureReason = ReadOptionalString(payload, "failure_reason") ?? string.Empty;
+            object listed;
+            if (payload.TryGetValue("failed_items", out listed) && listed != null)
+            {
+                foreach (object item in ReadItems(payload, "failed_items"))
+                {
+                    string path = item as string;
+                    if (path != null && report.FailedItems.Count < 10)
+                    {
+                        report.FailedItems.Add(Regex.Replace(path, @"[\p{Cc}]", " "));
+                    }
+                }
+            }
+            return report;
         }
 
         // The credential a restore drill used, by how the bound configuration opens its backups: a backup with a password is drilled with
@@ -1600,7 +1654,83 @@ namespace ResticBackuper.Dashboard
             {
                 return "Choose a folder on the drive, not the top of the drive itself. A new folder named Rewindle restore works well.";
             }
-            return message;
+            // What stops a restore before it chooses a backup.
+            if (text.Contains("repository volume mismatch"))
+            {
+                return "The drive holding your backups is not the one Rewindle set them up on, so nothing was restored. Connect your usual backup drive and try again.";
+            }
+            if (text.Contains("not an initialized restic repository") || text.Contains("the backup location could not be opened"))
+            {
+                return "Rewindle could not open your backup location. Check that the backup drive or Google Drive folder is connected, then try again.";
+            }
+            return DescribeResticFailure(message, null);
+        }
+
+        private static readonly Regex ResticExitFailure = new Regex(
+            @"^Restic (restore|repository query|snapshot query|tree query|bounded representative sample query) failed with exit code (\d{1,4})(; the alternate target was retained for inspection)?(; (.*))?$",
+            RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline);
+
+        // restore.py's words for a Restic that failed name an exit code. This says why in plain words, with how many items were
+        // left out when restore.py counted them, and keeps what it wrote after that; anything else is returned as it is.
+        internal static string DescribeResticFailure(string message, ProtectedRestoreReport report)
+        {
+            Match match = ResticExitFailure.Match((message ?? string.Empty).Trim());
+            if (!match.Success)
+            {
+                return message;
+            }
+            int code = int.Parse(match.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture);
+            bool restore = string.Equals(match.Groups[1].Value, "restore", StringComparison.OrdinalIgnoreCase);
+            string text;
+            switch (report == null ? string.Empty : report.FailureReason)
+            {
+                case "disk_full":
+                    text = "The drive you restored to ran out of space.";
+                    break;
+                case "antivirus":
+                    text = "Antivirus software stopped some files from being written.";
+                    break;
+                case "backup_unreadable":
+                    text = "Some of your backup could not be read. Check that the backup drive or Google Drive folder is connected, then restore again.";
+                    break;
+                case "access_denied":
+                    text = "Windows did not allow some items to be written.";
+                    break;
+                case "in_use":
+                    text = "Another program was using some of the files.";
+                    break;
+                case "drive_error":
+                    text = "A drive stopped responding. Check that it is still connected.";
+                    break;
+                default:
+                    if (code == 10)
+                    {
+                        text = "Rewindle did not find your backups where it keeps them. Check that the backup drive or Google Drive folder is connected, then try again.";
+                    }
+                    else if (code == 11)
+                    {
+                        text = "Your backups are locked, usually because another task is still working with them. Wait a few minutes and try again. If it keeps happening, open the Restore page, choose Check recovery readiness, then Repair stale locks.";
+                    }
+                    else if (code == 12)
+                    {
+                        text = "Your backups did not accept their saved password or recovery key. Open the Restore page and choose Check recovery readiness.";
+                    }
+                    else
+                    {
+                        text = restore
+                            ? "The restore stopped before it finished."
+                            : "Rewindle could not read your backups. Check that the backup drive or Google Drive folder is connected, then try again.";
+                    }
+                    break;
+            }
+            if (report != null && report.FailedCount > 0)
+            {
+                text += report.FailedCount == 1
+                    ? " 1 item could not be restored."
+                    : " " + report.FailedCount.ToString("N0", CultureInfo.CurrentCulture) + " items could not be restored.";
+            }
+            string rest = match.Groups[5].Value.Trim();
+            return rest.Length == 0 ? text : text + " " + rest;
         }
 
         private static readonly Regex MissingChosenItemsCount = new Regex(
@@ -1623,13 +1753,14 @@ namespace ResticBackuper.Dashboard
         }
 
         // A restore that Restic finished without bringing back any of the chosen items: none of them is in the folder, so nothing
-        // that describes the result may say that some files were copied there.
+        // that describes the result may say that some files were copied there. Nor may it when Restic could not open the backups
+        // at all (locked, exit code 11, or their password refused, 12).
         internal static bool NoChosenItemRestored(ProtectedRestoreReport report)
         {
             int missing;
             int chosen;
-            return report != null && report.ResticExitCode == 0 &&
-                TryReadMissingChosenItems(report.ErrorMessage, out missing, out chosen) && missing == chosen;
+            return report != null && (report.ResticExitCode == 11 || report.ResticExitCode == 12 || report.ResticExitCode == 0 &&
+                TryReadMissingChosenItems(report.ErrorMessage, out missing, out chosen) && missing == chosen);
         }
 
         private static bool PathOrEmptyEquals(string left, string right)

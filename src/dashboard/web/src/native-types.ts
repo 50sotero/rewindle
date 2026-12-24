@@ -80,6 +80,8 @@ export interface RestoreEntry {
   type: 'file' | 'dir' | string;
   size: number;
   sizeDisplay: string;
+  /** When the item was last changed (ISO 8601), or empty when the backup does not say. */
+  modified?: string;
 }
 export interface RestoreValidation {
   ready: boolean;
@@ -103,6 +105,9 @@ export interface RestoreResult {
   error: string | null;
   /** An incomplete restore that brought back none of the chosen items, so the page does not say some files were copied. */
   nothingRestored?: boolean;
+  /** How many items an incomplete restore could not restore, and the first of them as Windows paths. */
+  failedCount?: number;
+  failedItems?: string[];
   snapshotId: string;
   title?: string;
   message?: string;
