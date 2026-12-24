@@ -4,6 +4,9 @@ param(
     [string]$Add,
     [Parameter(Mandatory = $true, ParameterSetName = 'Remove')]
     [string]$Remove,
+    # A protected folder whose drive was replaced or reformatted: record the drive it is on now.
+    [Parameter(Mandatory = $true, ParameterSetName = 'AcceptDrive')]
+    [string]$AcceptDrive,
     [string]$ExpectedUserSid,
     [string]$ResultPath,
     [string]$RequestNonce,
@@ -1274,6 +1277,58 @@ function Assert-SourceDrive {
     }
 }
 
+# A whole drive holds folders that only Windows can open (System Volume Information, the Recycle Bin and, on some drives,
+# apps), so every backup of one fails. Only drives that keep permissions (NTFS, ReFS) have that problem.
+function Assert-SourceIsNotWholeDrive {
+    param([string]$Directory)
+    $root = [IO.Path]::GetPathRoot($Directory)
+    if (-not (Test-PathEqual -Left $Directory -Right $root)) { return }
+    if ([IO.DriveInfo]::new($root).DriveFormat -in @('NTFS', 'ReFS')) {
+        throw "A whole drive can't be backed up, because Windows keeps folders on it that no backup can open. Choose the folders on it instead: $Directory"
+    }
+}
+
+# Whether the names of a path, from the drive down, hold a run that an exclusion rule matches, as Restic matches an
+# --iexclude-file line: any run of names, "**" standing for any number of them, "*", "?" and "[...]" within one name, in
+# any letter case.
+function Test-SourceRuleMatch {
+    param([string]$Directory, [string]$Rule)
+    $expression = '(?:^|(?<=/))'
+    foreach ($part in $Rule.Replace('\', '/').Split([char[]]@('/'), [StringSplitOptions]::RemoveEmptyEntries)) {
+        if ($part -eq '**') {
+            $expression += '(?:[^/]+/)*'
+            continue
+        }
+        for ($index = 0; $index -lt $part.Length; $index++) {
+            $character = [string]$part[$index]
+            $end = if ($character -eq '[') { $part.IndexOf(']', $index + 1) } else { -1 }
+            if ($character -eq '*') { $expression += '[^/]*' }
+            elseif ($character -eq '?') { $expression += '[^/]' }
+            elseif ($end -gt $index + 1) {
+                $expression += '[' + $part.Substring($index + 1, $end - $index - 1).Replace('\', '\\').Replace('[', '\[') + ']'
+                $index = $end
+            }
+            else { $expression += [regex]::Escape($character) }
+        }
+        $expression += '/'
+    }
+    $names = $Directory.Replace('\', '/').TrimEnd('/') + '/'
+    return [regex]::IsMatch($names, $expression, [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
+}
+
+# The rule of the exclusion list that leaves out everything in a folder chosen as a source, or $null. Restic keeps a folder
+# named on its command line, but matches each item below it by its full path, so a folder that is, or is inside, something a
+# rule names would be backed up empty. Negated rules are not read (the list has none).
+function Find-SourceExclusionRule {
+    param([string]$Directory, [string]$ExcludeFile)
+    foreach ($line in [IO.File]::ReadAllLines($ExcludeFile)) {
+        $rule = $line.Trim()
+        if ($rule.Length -eq 0 -or $rule.StartsWith('#') -or $rule.StartsWith('!')) { continue }
+        if (Test-SourceRuleMatch -Directory $Directory -Rule $rule) { return $rule }
+    }
+    return $null
+}
+
 function Get-LocalVolumeSerialHex {
     param([string]$Directory)
     $root = [IO.Path]::GetPathRoot($Directory)
@@ -1775,7 +1830,7 @@ function Set-ConfigurationAndRecovery {
 }
 
 try {
-    $Path = if ($Action -eq 'Add') { $Add } elseif ($Action -eq 'Remove') { $Remove } else { $null }
+    $Path = switch ($Action) { 'Add' { $Add } 'Remove' { $Remove } 'AcceptDrive' { $AcceptDrive } default { $null } }
     if (-not [Environment]::Is64BitOperatingSystem -or -not [Environment]::Is64BitProcess) {
         throw 'ResticBackuper source management requires 64-bit Windows PowerShell.'
     }
@@ -1817,7 +1872,7 @@ try {
     }
 
     if ($Action -ne 'List' -and [string]::IsNullOrWhiteSpace($Path)) {
-        throw 'The add or remove path must not be empty.'
+        throw 'The folder path must not be empty.'
     }
     # Bind the result to the exact request before any protected state is touched. An installed run
     # always needs the dashboard's nonce-bound result channel; a disposable test may pass a nonce to
@@ -1836,18 +1891,25 @@ try {
     [void](Invoke-SourceUpdateRecovery -UserSid $currentSid)
     $removalCandidate = if ($Action -eq 'Remove') { Get-CanonicalLocalPath -Value $Path } else { $null }
     $validated = Get-ValidatedConfiguration -File $configPath -RemovalCandidate $removalCandidate `
-        -AllowOfflineNonCanary:($Action -in @('Add', 'Remove'))
+        -AllowOfflineNonCanary:($Action -in @('Add', 'Remove', 'AcceptDrive'))
     $runtime = Get-ValidatedRuntimeManifest -Validated $validated
     $recovery = Get-ValidatedRecoveryBundle -Validated $validated
     $sources = [Collections.Generic.List[string]]::new()
     foreach ($source in $validated.Sources) { $sources.Add($source) }
     $changedPath = $null
     $changed = $false
+    # Folders whose recorded drive serial is read again (AcceptDrive).
+    $acceptedDrive = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 
     if ($Action -eq 'Add') {
         $candidate = Get-CanonicalLocalPath -Value $Path -RequireDirectory
         Assert-NormalDirectoryChain -Directory $candidate
         Assert-SourceDrive -Directory $candidate -UseVss $validated.UseVss
+        Assert-SourceIsNotWholeDrive -Directory $candidate
+        $exclusionRule = Find-SourceExclusionRule -Directory $candidate -ExcludeFile ([string]$validated.Json.exclude_file)
+        if ($null -ne $exclusionRule) {
+            throw "Nothing in this folder would be backed up, because Rewindle always leaves out '$exclusionRule': $candidate"
+        }
         Assert-NoOverlap -Candidate $candidate -Other $validated.Repository -Message 'Source overlaps the repository'
         Assert-NoOverlap -Candidate $candidate -Other $installRoot -Message 'Source overlaps the app runtime'
         Assert-NoOverlap -Candidate $candidate -Other $stateRoot -Message 'Source overlaps the app state'
@@ -1890,6 +1952,30 @@ try {
         $sources.RemoveAt($matchIndex)
         $changed = $true
     }
+    elseif ($Action -eq 'AcceptDrive') {
+        # The drive a protected folder is on was replaced or reformatted, and the person confirmed the one that is there
+        # now. A serial belongs to the drive, so every protected folder on that drive letter is recorded on it at once.
+        $candidate = Get-CanonicalLocalPath -Value $Path -RequireDirectory
+        $configured = @($sources | Where-Object { Test-PathEqual -Left $_ -Right $candidate })
+        if ($configured.Count -ne 1) {
+            throw "Only a protected folder's drive can be accepted: $candidate"
+        }
+        Assert-NormalDirectoryChain -Directory $candidate
+        Assert-SourceDrive -Directory $candidate -UseVss $validated.UseVss
+        $root = [IO.Path]::GetPathRoot($candidate)
+        $driveSerial = Get-LocalVolumeSerialHex -Directory $candidate
+        foreach ($source in $sources) {
+            if ((Test-PathEqual -Left ([IO.Path]::GetPathRoot($source)) -Right $root) -and
+                [string]$validated.SourceIdentities.PSObject.Properties[$source].Value.expected_volume_serial -cne $driveSerial) {
+                [void]$acceptedDrive.Add($source)
+            }
+        }
+        if ($acceptedDrive.Count -eq 0) {
+            throw "This folder's drive is already the one Rewindle expects, so nothing was changed: $candidate"
+        }
+        $changedPath = $configured[0]
+        $changed = $true
+    }
 
     if ($changed) {
         $validated.Json.sources = @($sources)
@@ -1898,7 +1984,7 @@ try {
             $existingIdentity = @($validated.SourceIdentities.PSObject.Properties | Where-Object {
                 [string]::Equals($_.Name, $source, [StringComparison]::OrdinalIgnoreCase)
             })
-            $serial = if ($existingIdentity.Count -eq 1) {
+            $serial = if ($existingIdentity.Count -eq 1 -and -not $acceptedDrive.Contains($source)) {
                 [string]$existingIdentity[0].Value.expected_volume_serial
             }
             else {

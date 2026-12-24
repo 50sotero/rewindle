@@ -750,7 +750,9 @@ function Assert-NoReparsePath {
         [switch]$Recurse,
         [string]$Code,
         [string]$Field,
-        [string]$Message
+        [string]$Message,
+        # What the finding names instead of the link itself, which may be a folder above the one the person chose.
+        [string]$FindingPath
     )
     $current = [IO.Path]::GetFullPath($Path)
     while ($current) {
@@ -759,7 +761,8 @@ function Assert-NoReparsePath {
             if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
                 $console = "Reparse points are not accepted in protected paths: $current"
                 if ($Code) {
-                    Stop-InstallValidation -Code $Code -Field $Field -Message $Message -Console $console -Path $current
+                    Stop-InstallValidation -Code $Code -Field $Field -Message $Message -Console $console `
+                        -Path $(if ($FindingPath) { $FindingPath } else { $current })
                 }
                 throw $console
             }
@@ -2584,6 +2587,77 @@ function Get-SourceCandidates {
     return $candidates
 }
 
+# The top of a drive that keeps permissions holds System Volume Information and other folders that no backup can open, so every
+# backup of it would fail (the same refusal as Assert-SourceIsNotWholeDrive in Manage-Sources.ps1).
+function Assert-SourceIsNotWholeDrive {
+    param([string]$Directory)
+    $root = [IO.Path]::GetPathRoot($Directory)
+    if (-not [string]::Equals($Directory, $root, [StringComparison]::OrdinalIgnoreCase)) { return }
+    if ([IO.DriveInfo]::new($root).DriveFormat -in @('NTFS', 'ReFS')) {
+        Stop-InstallValidation -Code 'source_whole_drive' -Field 'sources' `
+            -Message "Rewindle can't back up the whole of drive $($root.TrimEnd('\')), because Windows keeps folders on it that no backup can open. Choose the folders on it instead." `
+            -Console "A whole NTFS or ReFS drive cannot be a backup source: $Directory" -Path $Directory
+    }
+}
+
+# Whether the names of a path, from the drive down, hold a run that an exclusion rule matches, as Restic matches an
+# --iexclude-file line. The same as Test-SourceRuleMatch in Manage-Sources.ps1.
+function Test-SourceRuleMatch {
+    param([string]$Directory, [string]$Rule)
+    $expression = '(?:^|(?<=/))'
+    foreach ($part in $Rule.Replace('\', '/').Split([char[]]@('/'), [StringSplitOptions]::RemoveEmptyEntries)) {
+        if ($part -eq '**') {
+            $expression += '(?:[^/]+/)*'
+            continue
+        }
+        for ($index = 0; $index -lt $part.Length; $index++) {
+            $character = [string]$part[$index]
+            $end = if ($character -eq '[') { $part.IndexOf(']', $index + 1) } else { -1 }
+            if ($character -eq '*') { $expression += '[^/]*' }
+            elseif ($character -eq '?') { $expression += '[^/]' }
+            elseif ($end -gt $index + 1) {
+                $expression += '[' + $part.Substring($index + 1, $end - $index - 1).Replace('\', '\\').Replace('[', '\[') + ']'
+                $index = $end
+            }
+            else { $expression += [regex]::Escape($character) }
+        }
+        $expression += '/'
+    }
+    $names = $Directory.Replace('\', '/').TrimEnd('/') + '/'
+    return [regex]::IsMatch($names, $expression, [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
+}
+
+# A folder that is, or is inside, something the exclusion list names would be backed up empty: Restic keeps a folder it is given,
+# but leaves out each item below it that a rule matches by its full path.
+function Assert-SourceIsNotExcluded {
+    param([string]$Directory)
+    # The list that is about to be installed. A payload without one is reported by the payload checks.
+    $excludeFile = Join-Path $payloadRoot 'excludes.txt'
+    if (-not (Test-Path -LiteralPath $excludeFile -PathType Leaf)) { return }
+    foreach ($line in [IO.File]::ReadAllLines($excludeFile)) {
+        $rule = $line.Trim()
+        if ($rule.Length -eq 0 -or $rule.StartsWith('#') -or $rule.StartsWith('!')) { continue }
+        if (Test-SourceRuleMatch -Directory $Directory -Rule $rule) {
+            $name = if ($rule.StartsWith('**/')) { $rule.Substring(3) } else { $rule }
+            Stop-InstallValidation -Code 'source_excluded' -Field 'sources' `
+                -Message "Nothing in $Directory would be backed up: Rewindle always leaves out `"$name`", and this folder is one, or is inside one. Choose a folder outside it." `
+                -Console "The source is left out by the exclusion rule '$rule': $Directory" -Path $Directory
+        }
+    }
+}
+
+# Whether this account's OneDrive holds the folder. OneDrive keeps its folders as links that the backup won't follow.
+function Test-IsInOneDrive {
+    param([string]$Directory)
+    foreach ($root in @($env:OneDrive, $env:OneDriveConsumer, $env:OneDriveCommercial)) {
+        if (-not [string]::IsNullOrWhiteSpace($root) -and [IO.Path]::IsPathRooted($root) -and
+            (Test-IsWithin -Candidate $Directory -Parent $root)) {
+            return $true
+        }
+    }
+    return $false
+}
+
 function Test-SourceCandidate {
     param(
         [string]$Candidate,
@@ -2603,6 +2677,7 @@ function Test-SourceCandidate {
             -Message "The folder $source can't be found, or Windows won't let setup open it." `
             -Console "Source directory does not exist: $source" -Path $source
     }
+    Assert-SourceIsNotWholeDrive -Directory $source
     if (-not $Seen.Add($source)) {
         Stop-InstallValidation -Code 'source_duplicate' -Field 'sources' `
             -Message "The folder $source is in the list more than once." `
@@ -2615,8 +2690,15 @@ function Test-SourceCandidate {
                 -Console "Configured sources must not contain one another: $source and $existingSource" -Path $source
         }
     }
-    Assert-NoReparsePath -Path $source -Code 'source_has_reparse_point' -Field 'sources' `
-        -Message "The folder $source (or a folder above it) is a link that Rewindle won't follow. Choose the real folder instead."
+    # OneDrive's folders are links too, and there is no "real folder" to choose for them.
+    $linkMessage = if (Test-IsInOneDrive -Directory $source) {
+        "The folder $source is inside OneDrive, and Rewindle can't back up OneDrive folders yet. Choose a folder that isn't in OneDrive, or move the files out of OneDrive first."
+    }
+    else {
+        "The folder $source (or a folder above it) is a link that Rewindle won't follow. Choose the real folder instead."
+    }
+    Assert-NoReparsePath -Path $source -Code 'source_has_reparse_point' -Field 'sources' -Message $linkMessage -FindingPath $source
+    Assert-SourceIsNotExcluded -Directory $source
     if ($repositoryPath -and
         ((Test-IsWithin -Candidate $repositoryPath -Parent $source) -or (Test-IsWithin -Candidate $source -Parent $repositoryPath))) {
         Stop-InstallValidation -Code 'source_overlaps_repository' -Field 'sources' `
