@@ -98,7 +98,6 @@ namespace ResticBackuper.Dashboard
         // backup location report no progress while they work, and can take hours on a large or a cloud drive.
         internal static readonly TimeSpan StallLimit = TimeSpan.FromHours(3);
         internal static readonly TimeSpan CheckStallLimit = TimeSpan.FromHours(12);
-        internal static readonly string[] CheckStates = { "checking_repository", "checking_data_subset" };
         // A run still going when this many later slots have fallen due holds them all back, whatever its counters say.
         internal const int LongRunSlots = 2;
         // Refreshes come every second; a gap this long means the PC or the app was stopped, which is not the run standing still.
@@ -768,8 +767,8 @@ namespace ResticBackuper.Dashboard
         public bool BackupRunning { get; set; }
         // Changes whenever the run gets anywhere: its phase and counters.
         public string ProgressKey { get; set; }
-        // The engine's state of the run, or empty when there is no status of it.
-        public string RunStateKey { get; set; }
+        // The run is in a check of the backup location, which reports no progress while it works.
+        public bool RunIsChecking { get; set; }
         public DateTime? RunStartedUtc { get; set; }
         // Cancel backup is offered for this run.
         public bool RunCanBeCancelled { get; set; }
@@ -1362,9 +1361,7 @@ namespace ResticBackuper.Dashboard
                 runProgressAt = now;
             }
             runSeenAt = now;
-            TimeSpan limit = BackupAlertPolicy.CheckStates.Contains(inputs.RunStateKey ?? string.Empty)
-                ? BackupAlertPolicy.CheckStallLimit
-                : BackupAlertPolicy.StallLimit;
+            TimeSpan limit = inputs.RunIsChecking ? BackupAlertPolicy.CheckStallLimit : BackupAlertPolicy.StallLimit;
             if (Elapsed(runProgressAt, now) >= limit)
             {
                 return BackupRunProblem.Stalled;

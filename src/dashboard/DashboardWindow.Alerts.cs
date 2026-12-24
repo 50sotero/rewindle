@@ -178,7 +178,7 @@ namespace ResticBackuper.Dashboard
             {
                 return;
             }
-            inputs.RunStateKey = statusActive ? snapshot.StateKey : string.Empty;
+            inputs.RunIsChecking = statusActive && snapshot.IsCheckingBackups;
             inputs.ProgressKey = statusActive
                 ? string.Join("|", new object[]
                 {

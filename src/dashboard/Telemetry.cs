@@ -228,6 +228,15 @@ namespace ResticBackuper.Dashboard
         public DateTime LastUpdatedLocal { get; set; }
         // When the run shown started, or null when the status doesn't say.
         public DateTime? StartedUtc { get; set; }
+        // The run is checking the backup location, which can take hours and reports no progress while it works.
+        public bool IsCheckingBackups
+        {
+            get
+            {
+                return string.Equals(StateKey, "checking_repository", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(StateKey, "checking_data_subset", StringComparison.OrdinalIgnoreCase);
+            }
+        }
         public DateTime? LastVerifiedFinishedUtc { get; set; }
         // What the backups take on the backup location after the latest verified backup, or -1 when nothing recorded it (see
         // TelemetryReader.ReadBackupsBytes). Estimated: worked out from Google Drive's count before that backup plus what it saved.
