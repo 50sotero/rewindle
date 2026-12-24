@@ -126,8 +126,9 @@ so it does not stop a restore elsewhere.
 `restore.py` runs Restic's restore with `--json` and reads its output itself, so the protected manager never refuses a
 restore for the size of that output. When Restic names items it could not restore, the `partial` report also has
 `failed_item_count`, `failed_items` (the first 10, as Windows paths) and, when its words are recognised,
-`failure_reason` (`disk_full`, `antivirus`, `backup_unreadable`, `access_denied`, `in_use` or `drive_error`); a report
-over its 64 KiB limit drops these lists. With `--progress`, which the manager passes for a restore, `restore.py` prints
+`failure_reason` (`disk_full`, `antivirus`, `backup_unreadable`, `access_denied`, `in_use` or `drive_error`; Windows
+errors are recognised in English and in the system's language); a report over its 64 KiB limit drops these lists.
+With `--progress`, which the manager passes for a restore, `restore.py` prints
 one JSON line every few seconds, `{"restore_progress":{"phase":"copying","percent","items_done","items_total",`
 `"bytes_done","bytes_total"}}`, then `{"restore_progress":{"phase":"verifying"}}`; the manager turns them into the
 progress stages `copying` and `verifying`. The computer is kept from sleeping while Restic restores. A restore or drill

@@ -112,15 +112,33 @@ RESTORE_FOLDER_PREFIX = ".rewindle-restore-"
 MAX_FAILED_ITEMS = 10
 MAX_FAILED_ITEM_CHARS = 300
 MAX_FAILED_ITEMS_COUNTED = 200_000
+
+
+def system_error_texts(*codes: int) -> tuple[str, ...]:
+    """What this PC calls these Windows errors. Restic asks Windows for English and, where no English messages are
+    installed, prints them in the system's own language."""
+    if os.name != "nt":
+        return ()
+    return tuple(ctypes.FormatError(code).strip().casefold() for code in codes)
+
+
 # Why Restic could not restore items, recognised in its own error text. The dashboard puts each plainly.
 RESTORE_FAILURE_REASONS = (
-    ("disk_full", ("not enough space on the disk", "the disk is full", "no space left", "disk quota")),
-    ("antivirus", ("contains a virus", "potentially unwanted software")),
+    (
+        "disk_full",
+        ("not enough space on the disk", "the disk is full", "no space left", "disk quota")
+        + system_error_texts(112, 39),
+    ),
+    ("antivirus", ("contains a virus", "potentially unwanted software", *system_error_texts(225))),
     # Before the rest: a failure to read the backup says why in the same words as a failure to write.
     ("backup_unreadable", ("ciphertext verification failed", "not found in index", "load(<", "streampack")),
-    ("access_denied", ("access is denied",)),
-    ("in_use", ("being used by another process",)),
-    ("drive_error", ("the device is not ready", "i/o device error", "device which does not exist")),
+    ("access_denied", ("access is denied", *system_error_texts(5))),
+    ("in_use", ("being used by another process", *system_error_texts(32, 33))),
+    (
+        "drive_error",
+        ("the device is not ready", "i/o device error", "device which does not exist")
+        + system_error_texts(21, 1117, 433),
+    ),
 )
 # A restore drive with less than this free after items failed has run out of room, whatever the errors say.
 FULL_DRIVE_FREE_BYTES = 16 * 1024 * 1024
