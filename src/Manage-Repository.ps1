@@ -123,6 +123,7 @@ $originalConfigBytes = $null
 $originalManifestBytes = $null
 $originalRepositoryRecordBytes = $null
 $newRepositoryRecordBytes = $null
+$recoveryKeys = @()
 $filesTotal = 0L
 $bytesTotal = 0L
 $filesCopied = 0L
@@ -2409,6 +2410,94 @@ function Get-JournalProperty {
     return $property.Value
 }
 
+function Test-SameLocation {
+    param([string]$Left, [string]$Right)
+    try { return Test-PathEqual -Left (Get-CanonicalLocalPath -Value $Left) -Right (Get-CanonicalLocalPath -Value $Right) }
+    catch { return $false }
+}
+
+# The recovery key, and the keys kept from earlier key changes, name the folder the backups are in. A move rewrites that
+# one line in those that named the old folder. The password in them is never put in the journal, and never changed.
+function Get-RecoveryKeyLine {
+    param([string]$File)
+    [void](Assert-NormalFile -File $File)
+    [byte[]]$bytes = [IO.File]::ReadAllBytes($File)
+    if ($bytes.Length -le 0 -or $bytes.Length -gt 64KB) { return $null }
+    $text = [Text.UTF8Encoding]::new($false, $true).GetString($bytes)
+    $found = [regex]::Matches($text, '(?m)^Repository:[ \t]*([^\r\n]+?)[ \t]*(?=\r?$)')
+    if ($found.Count -ne 1) { return $null }
+    return [pscustomobject]@{ Text = $text; Value = $found[0].Groups[1] }
+}
+
+function Get-RecoveryKeyPaths {
+    param([string]$RecoveryKey)
+    if (-not [IO.File]::Exists($RecoveryKey)) { return }
+    $RecoveryKey
+    $previous = [IO.Path]::GetFileNameWithoutExtension($RecoveryKey) + '.previous-'
+    $extension = [IO.Path]::GetExtension($RecoveryKey)
+    Get-ChildItem -LiteralPath (Split-Path -Parent $RecoveryKey) -File -Force |
+        Where-Object { $_.Name.StartsWith($previous, [StringComparison]::OrdinalIgnoreCase) -and $_.Extension -eq $extension } |
+        ForEach-Object { $_.FullName }
+}
+
+function Get-RecoveryKeysNaming {
+    param([string]$RecoveryKey, [string]$Repository)
+    try { $paths = @(Get-RecoveryKeyPaths -RecoveryKey $RecoveryKey) }
+    catch { return }
+    foreach ($path in $paths) {
+        # A key that can't be read is left as it is; the readiness checks offer to update it.
+        try {
+            $line = Get-RecoveryKeyLine -File $path
+            if ($null -ne $line -and (Test-SameLocation -Left $line.Value.Value -Right $Repository)) {
+                [ordered]@{ path = $path; original_repository = $line.Value.Value }
+            }
+        }
+        catch { }
+    }
+}
+
+# Changes the line only while it says $From, so doing it again, or undoing what was never done, changes nothing.
+function Set-RecoveryKeyLocation {
+    param([string]$File, [string]$From, [string]$To)
+    $line = Get-RecoveryKeyLine -File $File
+    if ($null -eq $line -or -not (Test-SameLocation -Left $line.Value.Value -Right $From)) { return }
+    $text = $line.Text.Substring(0, $line.Value.Index) + $To + $line.Text.Substring($line.Value.Index + $line.Value.Length)
+    [byte[]]$bytes = [Text.UTF8Encoding]::new($false).GetBytes($text)
+    $parent = Split-Path -Parent $File
+    Assert-NormalDirectoryChain -Directory $parent
+    $temporary = Join-Path $parent ('.{0}.{1}.tmp' -f ([IO.Path]::GetFileName($File)), [Guid]::NewGuid().ToString('N'))
+    $stream = $null
+    try {
+        # The key's own access list from the start, so the password is never in a file more accounts can read.
+        $stream = [IO.FileStream]::new($temporary, [IO.FileMode]::CreateNew,
+            [Security.AccessControl.FileSystemRights]::Write, [IO.FileShare]::None, 4096,
+            [IO.FileOptions]::WriteThrough, [IO.File]::GetAccessControl($File, [Security.AccessControl.AccessControlSections]::Access))
+        $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true); $stream.Dispose(); $stream = $null
+        [void][IO.File].GetMethod('Replace', [type[]]@([string], [string], [string])).Invoke(
+            $null, [object[]]@([string]$temporary, [string]$File, $null))
+    }
+    finally {
+        if ($null -ne $stream) { $stream.Dispose() }
+        if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+    }
+}
+
+# What the journal lists, limited to the configured recovery key and the keys kept beside it. Best effort: a key left
+# naming the other folder still opens the backups, and the readiness checks offer to update it.
+function Restore-RecoveryKeyLocations {
+    param([object[]]$Keys, [string]$RecoveryKey, [string]$From)
+    try { $allowed = @(Get-RecoveryKeyPaths -RecoveryKey $RecoveryKey) }
+    catch { return }
+    foreach ($key in $Keys) {
+        try {
+            if ($allowed -contains [string]$key.path) {
+                Set-RecoveryKeyLocation -File ([string]$key.path) -From $From -To ([string]$key.original_repository)
+            }
+        }
+        catch { }
+    }
+}
+
 function Repair-PendingRelocation {
     if (-not [IO.File]::Exists($journalPath)) {
         if ([IO.Directory]::Exists($journalPath)) { throw 'The pending relocation journal path is a directory.' }
@@ -2582,6 +2671,11 @@ function Repair-PendingRelocation {
     if ($currentManifestHash -ne $savedManifestHash) { Set-AtomicFileBytes -Target $runtimeManifestPath -Bytes $savedManifest }
     if ($null -ne $savedRecord -and $currentRecordHash -cne $savedRecordHash) {
         Set-RepositoryRecordBytes -Bytes $savedRecord
+    }
+    $recordedKeys = $journal.PSObject.Properties['recovery_keys']
+    if ($null -ne $recordedKeys -and $null -ne $savedConfigJson.PSObject.Properties['recovery_key_file']) {
+        Restore-RecoveryKeyLocations -Keys @($recordedKeys.Value) `
+            -RecoveryKey ([string]$savedConfigJson.recovery_key_file) -From $pendingNew
     }
 
     $savedCanonicalCurrent = $canonicalCurrent
@@ -2998,6 +3092,11 @@ try {
     $originalConfigBytes = $validated.RawBytes
     $originalManifestBytes = $runtime.RawBytes
     if ($null -ne $repositoryRecord) { $originalRepositoryRecordBytes = $repositoryRecord.RawBytes }
+    # A backup without a password has no recovery key; an older install's file is left alone.
+    if ((Get-RepositoryAccess -Configuration $validated.Json) -ceq 'password') {
+        $recoveryKeys = @(Get-RecoveryKeysNaming -RecoveryKey ([string]$validated.Json.recovery_key_file) `
+            -Repository $validated.Repository)
+    }
     $script:journalDocument = [ordered]@{
         schema_version = 1
         action = 'relocate'
@@ -3038,6 +3137,8 @@ try {
             [Convert]::ToBase64String($originalRepositoryRecordBytes)
         }
         intended_repository_record_sha256 = $null
+        # Also optional: the recovery keys this move rewrites, by path and the folder each one named.
+        recovery_keys = @($recoveryKeys)
         owner_process_id = $PID
         owner_process_creation_filetime_utc = Get-CurrentProcessCreationFileTime
         state = 'copying'
@@ -3176,6 +3277,11 @@ try {
             throw 'The record of the new backup location could not be written, so the move was undone. Try again.'
         }
     }
+    # The move stands even if a key can't be rewritten: the readiness checks then offer to update it.
+    foreach ($key in $recoveryKeys) {
+        try { Set-RecoveryKeyLocation -File $key.path -From $key.original_repository -To $canonicalNew }
+        catch { }
+    }
     Assert-InjectionAllowed -Point 5
     Write-Journal -State committed
     [IO.File]::Delete($journalPath)
@@ -3215,6 +3321,10 @@ catch {
             }
         }
         catch { $rollbackErrors.Add("backup location record: $($_.Exception.Message)") }
+        if ($recoveryKeys.Count -gt 0) {
+            Restore-RecoveryKeyLocations -Keys $recoveryKeys -From $canonicalNew `
+                -RecoveryKey ([string]$validated.Json.recovery_key_file)
+        }
         try {
             if ($repositoryPromoted) {
                 Remove-OwnedTree -Path $canonicalNew -ExpectedParent (Split-Path -Parent $canonicalNew) `
