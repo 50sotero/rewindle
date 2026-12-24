@@ -85,6 +85,15 @@ namespace ResticBackuper.Dashboard
                 ? "Open Rewindle Setup and choose Reinstall or repair."
                 : "Reinstall the backup program (Rewindle Setup doesn't change the earlier personal edition).";
         }
+
+        // Added where the backup drive is missing: Windows may only have given it another letter, which the Rewindle
+        // manager's Change location can follow. The earlier personal edition can't, so it says nothing more.
+        public string NewDriveLetterAdvice()
+        {
+            return Id == RewindleId
+                ? " If Windows gave the drive a new letter, choose Change location and pick your backup folder on it."
+                : string.Empty;
+        }
         // The folder name under Program Files (install root) and under ProgramData (protected state).
         public string ProductDirectoryName { get; private set; }
         public string BackupTaskName { get; private set; }

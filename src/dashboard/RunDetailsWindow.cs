@@ -441,11 +441,13 @@ namespace ResticBackuper.Dashboard
                 case "source_preflight_failed":
                     return "Plug in the drive that holds these folders and make sure you can open them, then choose Back up now.";
                 case "volume_identity_mismatch":
-                    return "Reconnect the original drive. Rewindle stopped because the drive using this letter looks like a different one; don't carry on until you're sure it's the right drive.";
+                    return "Reconnect the original drive. Rewindle stopped because the drive using this letter looks like a different one; don't carry on until you're sure it's the right drive." +
+                        EngineProfile.Current.NewDriveLetterAdvice();
                 case "repository_low_space":
                     return "The backup drive is almost full. Free up space on it by removing other files (never anything inside the backup folder), or choose Change location to move your backups to a bigger drive.";
                 case "repository_storage_unavailable":
-                    return "Reconnect the backup drive (if your backups are in Google Drive, make sure Google Drive for desktop is running and signed in), then choose Back up now.";
+                    return "Reconnect the backup drive (if your backups are in Google Drive, make sure Google Drive for desktop is running and signed in), then choose Back up now." +
+                        EngineProfile.Current.NewDriveLetterAdvice();
                 case "repository_authentication_failed":
                     if (!string.Equals(repositoryAccess, "password", StringComparison.Ordinal))
                         return "Rewindle couldn't open your backups. Check that the backup drive or Google Drive folder is connected, then choose Back up now. If it still fails, open the Restore page and choose Check recovery readiness.";

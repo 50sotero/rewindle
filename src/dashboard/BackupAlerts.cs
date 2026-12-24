@@ -17,7 +17,7 @@ using DrawingImaging = System.Drawing.Imaging;
 // reads: the run history, the freshness of the last verified backup, what Task Scheduler recorded for the task's last run, and
 // whether someone is at the PC. The only thing it writes is alerts.json in the dashboard's own per-user settings folder (the
 // notification switch and which problems were already told). Nothing here names an engine or depends on the engine profile, except
-// the reinstall advice, which comes from EngineProfile.
+// the reinstall and new drive letter advice, which come from EngineProfile.
 namespace ResticBackuper.Dashboard
 {
     internal enum BackupAlertLevel
@@ -354,7 +354,7 @@ namespace ResticBackuper.Dashboard
             switch (Kind)
             {
                 case MissedRunKind.DriveMissing:
-                    return "Plug it back in, then choose Back up now.";
+                    return "Plug it back in, then choose Back up now." + EngineProfile.Current.NewDriveLetterAdvice();
                 case MissedRunKind.RepairPending:
                     return RepairBlocked
                         ? "Choose Save problem report in Settings."
