@@ -893,6 +893,7 @@ namespace ResticBackuper.Dashboard
                 case "policy_inactive": return "clean-up is off";
                 case "preview_mismatch": return "the list is out of date";
                 case "earlier_changes_not_confirmed": return "your files need checking first";
+                case "repository_locked": return "your backups are locked";
                 default: return "something it needs wasn't ready";
             }
         }
@@ -914,6 +915,7 @@ namespace ResticBackuper.Dashboard
                 case "policy_inactive": return "Turn it on again to use it.";
                 case "preview_mismatch": return "Close the list and choose Check now.";
                 case "earlier_changes_not_confirmed": return "Tick the box to say your files look right, then try again.";
+                case "repository_locked": return "Try again later. If it keeps happening, choose Check recovery readiness on Protection, then Repair stale locks.";
                 default: return "Try again later.";
             }
         }

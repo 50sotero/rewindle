@@ -450,6 +450,10 @@ namespace ResticBackuper.Dashboard
                     if (!string.Equals(repositoryAccess, "password", StringComparison.Ordinal))
                         return "Rewindle couldn't open your backups. Check that the backup drive or Google Drive folder is connected, then choose Back up now. If it still fails, open the Restore page and choose Check recovery readiness.";
                     return "Rewindle couldn't unlock your backups with its saved password. Open the Restore page and choose Check recovery readiness.";
+                case "repository_locked":
+                    return "Choose Back up now, which clears a leftover lock. If it stops the same way, wait until nothing else is using your backups, then open the Restore page, choose Check recovery readiness and then Repair stale locks.";
+                case "repository_open_failed":
+                    return "Rewindle couldn't open your backups. Check that the backup drive or Google Drive folder is connected, then choose Back up now. If it still fails, open the Restore page and choose Check recovery readiness.";
                 case "repository_access_mismatch":
                     return "These backups now ask for a password that Rewindle doesn't have, usually because they were changed outside Rewindle. Rewindle can't carry on with them. To keep backing up, start new backups in another place.";
                 case "source_data_unreadable":

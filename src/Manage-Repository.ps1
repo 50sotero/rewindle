@@ -644,7 +644,8 @@ function Get-RepositoryNativeMethods {
         @('CreateFileW', $handleType, [Type[]]@([string], [uint32], [uint32], [IntPtr], [uint32], [uint32], [IntPtr])),
         @('GetFileInformationByHandle', [bool], [Type[]]@($handleType, [byte[]])),
         @('GetFinalPathNameByHandleW', [uint32], [Type[]]@($handleType, [byte[]], [uint32], [uint32])),
-        @('SetFileInformationByHandle', [bool], [Type[]]@($handleType, [int], [byte[]], [uint32]))
+        @('SetFileInformationByHandle', [bool], [Type[]]@($handleType, [int], [byte[]], [uint32])),
+        @('SetThreadExecutionState', [uint32], [Type[]]@([uint32]))
     )) {
         $method = $type.DefineMethod($signature[0], [Reflection.MethodAttributes]'Public, Static, PinvokeImpl, HideBySig',
             $signature[1], $signature[2])
@@ -2131,6 +2132,12 @@ function Invoke-ResticCapture {
     if ($utf8.GetByteCount($stdout) -gt 32MB -or $utf8.GetByteCount($stderr) -gt 4MB) {
         throw 'The backup service returned more output than the move accepts.'
     }
+    # Restic exit code 11: the backups are locked, so nothing about them was found wrong.
+    if ($exitCode -eq 11) {
+        throw ('Your backups are locked, so they could not be checked. Another backup task may be using them, or one that ' +
+            'was cut off left its lock behind. Choose Back up now, which clears a leftover lock, or open Check recovery ' +
+            'readiness and choose Repair stale locks, then try again.')
+    }
     if ($exitCode -ne 0) {
         $message = (($stderr.Trim() + ' ' + $stdout.Trim()).Trim()) -replace '\s+', ' '
         if ($message.Length -gt 1000) { $message = $message.Substring(0, 1000) }
@@ -2843,6 +2850,9 @@ try {
     } else { 'Validating the protected repository and destination.' }) -Percent 1 -Cancellable $false
 
     $lockStream = Enter-RunLock -File $lockPath
+    # Copying and checking the backups can take hours, and the person may walk away: Windows is asked not to sleep on its
+    # own (ES_CONTINUOUS with ES_SYSTEM_REQUIRED). The request belongs to this thread, so it ends with the manager.
+    [void](Get-RepositoryNativeMethods)::SetThreadExecutionState([uint32]2147483649)
     $credentialRotationJournal = Join-Path $stateRoot 'credential-rotation.journal.json'
     if ([IO.File]::Exists($credentialRotationJournal) -or [IO.Directory]::Exists($credentialRotationJournal)) {
         throw 'A pending credential rotation must be recovered before repository relocation.'

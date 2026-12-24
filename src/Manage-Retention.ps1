@@ -121,7 +121,7 @@ $outcome = $null
 $countBounds = @{ daily = @(7, 90); weekly = @(4, 104); monthly = @(6, 120) }
 $refusalCodes = @('busy', 'google_drive_not_supported', 'pending_change', 'no_verified_backup', 'last_backup_not_verified',
     'folders_changed', 'change_review_open', 'clock_problem', 'future_dated_backup', 'backup_location_unavailable',
-    'policy_inactive', 'preview_mismatch', 'earlier_changes_not_confirmed')
+    'policy_inactive', 'preview_mismatch', 'earlier_changes_not_confirmed', 'repository_locked')
 
 function Test-Administrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -715,6 +715,33 @@ function New-RetentionBackendEnvironment {
     return $environment
 }
 
+$script:powerNative = $null
+
+function Get-PowerNativeMethods {
+    # SetThreadExecutionState, emitted in memory (Reflection.Emit, run only) and never compiled: csc.exe would work through
+    # files in %TEMP%, which the requesting account's unelevated programs can change while this manager runs elevated.
+    if ($null -ne $script:powerNative) { return $script:powerNative }
+    $assemblyName = [Reflection.AssemblyName]::new('ResticBackuper.RetentionManager.Native.' + [Guid]::NewGuid().ToString('N'))
+    $assembly = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly($assemblyName, [Reflection.Emit.AssemblyBuilderAccess]::Run)
+    $module = $assembly.DefineDynamicModule($assemblyName.Name)
+    $type = $module.DefineType('ResticBackuper.RetentionManager.NativeMethods', [Reflection.TypeAttributes]'Public, Class, Sealed, Abstract')
+    $method = $type.DefinePInvokeMethod('SetThreadExecutionState', 'kernel32.dll',
+        [Reflection.MethodAttributes]'Public, Static, PinvokeImpl', [Reflection.CallingConventions]::Standard,
+        [uint32], [Type[]]@([uint32]), [Runtime.InteropServices.CallingConvention]::Winapi,
+        [Runtime.InteropServices.CharSet]::Unicode)
+    $method.SetImplementationFlags([Reflection.MethodImplAttributes]::PreserveSig)
+    $script:powerNative = $type.CreateType()
+    return $script:powerNative
+}
+
+function Set-SystemKeptAwake {
+    # Asks Windows not to sleep on its own while this manager works, and lets go afterwards. A sleep the person asks for
+    # still happens, and the screen is left alone. The request belongs to this thread, so it ends with the manager.
+    param([bool]$Awake)
+    [uint32]$flags = if ($Awake) { 2147483649 } else { 2147483648 }  # ES_CONTINUOUS, with ES_SYSTEM_REQUIRED to hold
+    [void](Get-PowerNativeMethods)::SetThreadExecutionState($flags)
+}
+
 function Stop-ProcessTree {
     # Ends a helper that ran past its time limit and every process it started (Restic among them): taskkill /T follows the
     # parent links. retention.py also runs Restic in a job that Windows ends with it.
@@ -1025,6 +1052,12 @@ function Invoke-RetentionApply {
                 Write-ProgressResult -Stage 'verifying' -Message 'Checking the remaining backups.' -Percent 90 -Count $removedCount
                 $check = Invoke-RetentionStep -Step 'apply-check'
                 $values.check_completed = [bool](Get-StepValue -Step $check -Name 'check_completed')
+                # Restic exit code 11: the backups were locked, so the check never ran and found nothing wrong. A partial
+                # removal ends as 'partial' whatever the check did, and the dashboard takes this mark on 'check_failed' only.
+                if (-not $values.check_completed -and $forget.State -cne 'partial' -and
+                    (Get-StepValue -Step $check -Name 'restic_exit_code') -eq 11) {
+                    $values.check_unfinished = $true
+                }
             }
             if ($forget.State -ceq 'partial') { $finalState = 'partial' }
             elseif (-not $values.prune_completed) { $finalState = 'space_pending' }
@@ -1070,6 +1103,8 @@ function Invoke-RetentionOperation {
             Set-Outcome -State 'refused' -ExitCode 2 -RefusalCode 'busy'
             return
         }
+        # Removing and tidying up can take hours; the person may walk away meanwhile.
+        Set-SystemKeptAwake -Awake $true
         $disabling = $Action -ceq 'configure' -and $Enabled -ceq '0'
         $configuration = Get-ValidatedConfiguration -Light:$disabling
         if (-not $disabling) {
@@ -1120,7 +1155,10 @@ function Invoke-RetentionOperation {
         Set-Outcome -State 'failed' -ExitCode 1 -ErrorMessage $failure -BackendExitCode -1
     }
     finally {
-        if ($null -ne $lockStream) { Exit-RunLock -Stream $lockStream }
+        if ($null -ne $lockStream) {
+            Set-SystemKeptAwake -Awake $false
+            Exit-RunLock -Stream $lockStream
+        }
     }
 }
 

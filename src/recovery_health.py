@@ -31,6 +31,7 @@ from refresh_recovery_tools import (
 from restic_common import (
     DRIVE_FIXED,
     NO_PASSWORD_FLAG,
+    RESTIC_LOCK_NAME,
     canonical_windows_path,
     probe_repository_access,
     repository_access,
@@ -271,7 +272,6 @@ def lock_count(
             str(repository),
             "--no-cache",
             "--no-lock",
-            "--json",
             *authentication,
             "list",
             "locks",
@@ -280,17 +280,11 @@ def lock_count(
     )
     if result.returncode != 0:
         raise RuntimeError(f"Repository lock inspection failed with Restic exit code {result.returncode}.")
-    try:
-        value = json.loads(result.stdout or "[]")
-    except json.JSONDecodeError as error:
-        raise RuntimeError("Restic returned invalid lock metadata.") from error
-    if isinstance(value, list):
-        return len(value)
-    if isinstance(value, dict):
-        locks = value.get("locks")
-        if isinstance(locks, list):
-            return len(locks)
-    raise RuntimeError("Restic returned an unsupported lock response.")
+    # `restic list` has no JSON output: it prints one lock ID per line, and nothing when there is no lock.
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if not all(RESTIC_LOCK_NAME.fullmatch(line) for line in lines):
+        raise RuntimeError("Restic returned invalid lock metadata.")
+    return len(lines)
 
 
 def backups_now_open_without_password(

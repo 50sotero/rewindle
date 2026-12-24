@@ -6,7 +6,6 @@ Backups set up without a password are opened with --insecure-no-password and no 
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 from pathlib import Path
 import re
@@ -20,7 +19,7 @@ from credential_repair import (
     validate_runtime_manifest,
 )
 from recovery_health import authenticate, command_result, credential_arguments, lock_count, utc_now
-from restic_common import load_config_under_lock, windows_directory
+from restic_common import load_config_under_lock, running_restic_processes
 from secret_store import _current_user_sid
 
 
@@ -35,43 +34,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--expected-generation", type=int, required=True)
     parser.add_argument("--expected-user-sid", required=True)
     return parser.parse_args(argv)
-
-
-def running_restic_processes(
-    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
-) -> list[int]:
-    # The elevated helper's SystemRoot comes from the user's profile; the
-    # Windows API names the real system folder.
-    tasklist = windows_directory() / "System32" / "tasklist.exe"
-    result = runner(
-        [str(tasklist), "/FI", "IMAGENAME eq restic.exe", "/FO", "CSV", "/NH"],
-        check=False,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        shell=False,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    if result.returncode != 0:
-        raise RuntimeError("Windows process inspection failed; stale-lock repair is blocked.")
-    processes: list[int] = []
-    for line in result.stdout.splitlines():
-        if not line.strip() or line.lstrip().startswith("INFO:"):
-            continue
-        try:
-            row = next(csv.reader([line]))
-        except (csv.Error, StopIteration) as error:
-            raise RuntimeError("Windows returned invalid process metadata.") from error
-        if len(row) < 2 or row[0].casefold() != "restic.exe":
-            continue
-        try:
-            processes.append(int(row[1].replace(",", "")))
-        except ValueError as error:
-            raise RuntimeError("Windows returned an invalid Restic process ID.") from error
-    return processes
 
 
 def repair(

@@ -208,11 +208,11 @@ class AuthenticationRefusalTests(unittest.TestCase):
             self.assertEqual(line, retention.sanitize(line))
         self.assertEqual("restic init failed with exit 1", retention.sanitize("restic init failed with exit 1"))
 
-    def test_another_failure_to_open_backups_without_a_password_keeps_its_code_and_text(self) -> None:
+    def test_another_failure_to_open_backups_without_a_password_is_not_an_authentication_failure(self) -> None:
         for exit_code in (1, 2, 10, 130):
             with self.subTest(exit=exit_code):
                 _run, status = self.run_refused(access="no_password", opens_as="no_password", answer=(exit_code, "Fatal: something"))
-                self.assertEqual("repository_authentication_failed", status["failure_code"])
+                self.assertEqual("repository_open_failed", status["failure_code"])
                 self.assertEqual("could not authenticate repository identity: Fatal: something", status["failure"])
 
     def test_backups_with_a_password_that_answer_exit_12_are_what_they_always_were(self) -> None:

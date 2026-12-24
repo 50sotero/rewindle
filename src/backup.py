@@ -22,7 +22,11 @@ from restic_common import (
     CancellationToken,
     DEFAULT_CONFIG,
     EngineFailure,
+    RESTIC_EXIT_LOCKED,
+    RESTIC_PASSWORD_UNREADABLE,
     RepositoryAccessMismatch,
+    RepositoryLocked,
+    SavedPasswordFailed,
     RunLockUnavailable,
     SourcePreflightFailed,
     SourceUpdateJournalPresent,
@@ -38,6 +42,7 @@ from restic_common import (
     process_start_filetime,
     read_pinned_restic_version,
     read_recorded_repository_id,
+    remove_stale_locks,
     repository_access,
     restic_base,
     run_capture,
@@ -766,7 +771,8 @@ def classify_failure(
 
     A problem the engine recognises where it happens (a full backup drive, a
     different drive at the backup location's letter, a protected folder that
-    is missing or on another drive) raises an ``EngineFailure`` that carries
+    is missing or on another drive, a repository Restic cannot lock, a saved
+    password that does not open it) raises an ``EngineFailure`` that carries
     its own code. Everything else is classified by the phase it stopped in.
     """
     phase = {
@@ -790,7 +796,7 @@ def classify_failure(
     elif phase == "source_preflight":
         code = "source_preflight_failed"
     elif phase == "repository_authentication":
-        code = "repository_authentication_failed"
+        code = "repository_open_failed"
     elif phase == "backup":
         code = "restic_backup_failed"
     elif phase == "snapshot_verification":
@@ -806,6 +812,13 @@ def classify_failure(
     else:
         code = "wrapper_failed"
     return phase, code
+
+
+def restic_failure(exit_code: int, message: str) -> RuntimeError:
+    """The failure of a Restic step. A lock is told apart, so the run names it instead of blaming the step."""
+    if exit_code == RESTIC_EXIT_LOCKED:
+        return RepositoryLocked(f"{message}: the repository is locked")
+    return RuntimeError(message)
 
 
 def authenticate_repository_id(
@@ -829,10 +842,16 @@ def authenticate_repository_id(
             raise RepositoryAccessMismatch(
                 "these backups now ask for a key that Rewindle doesn't have"
             )
-        raise RuntimeError(
-            "could not authenticate repository identity: "
-            + (result.stderr.strip() or f"Restic exited {result.returncode}")
+        message = "could not authenticate repository identity: " + (
+            result.stderr.strip() or f"Restic exited {result.returncode}"
         )
+        # Only these two say the saved password did not open the backups; anything else (a drive that stopped
+        # answering, a damaged file) is not blamed on it.
+        if repository_access(config) == "password" and (
+            result.returncode == RESTIC_EXIT_WRONG_PASSWORD or RESTIC_PASSWORD_UNREADABLE in result.stderr
+        ):
+            raise SavedPasswordFailed(message)
+        raise restic_failure(result.returncode, message)
     try:
         document = json.loads(result.stdout)
     except json.JSONDecodeError as error:
@@ -905,7 +924,7 @@ def verify_canary(
         on_cancellation=on_cancellation,
     )
     if return_code != 0:
-        raise RuntimeError(f"canary restore failed with exit {return_code}")
+        raise restic_failure(return_code, f"canary restore failed with exit {return_code}")
     cancellation_checkpoint(cancellation, on_cancellation)
 
     candidates = list(target.rglob(canary.name))
@@ -1149,6 +1168,29 @@ def _run_locked(
 
             status["state"] = "authenticating_repository"
             atomic_write_json(status_path, status)
+            # A backup, check or clean-up that was cut off can leave its lock behind, and every later run would meet it.
+            # The run lock is held, so no other Rewindle task is using the backups now.
+            unlocked = remove_stale_locks(
+                Path(config["repository"]),
+                restic_base(config) + ["unlock"],
+                lambda command: run_capture(
+                    command,
+                    cancellation=cancellation,
+                    on_cancellation=on_cancellation,
+                ),
+            )
+            if unlocked is not None:
+                log_handle.write(
+                    json.dumps(
+                        {
+                            "wrapper_event": "stale_lock_removal",
+                            "run_id": run_id,
+                            "utc": utc_now(),
+                            **unlocked,
+                        }
+                    )
+                    + "\n"
+                )
             status["repository_id"] = authenticate_repository_id(
                 config,
                 status["repository_id"],
@@ -1164,9 +1206,10 @@ def _run_locked(
                 on_cancellation=on_cancellation,
             )
             if prior_snapshots_result.returncode != 0:
-                raise RuntimeError(
+                raise restic_failure(
+                    prior_snapshots_result.returncode,
                     "could not query snapshots before backup: "
-                    + prior_snapshots_result.stderr.strip()
+                    + prior_snapshots_result.stderr.strip(),
                 )
             prior_snapshots = json.loads(prior_snapshots_result.stdout)
             prior_matching_snapshot_ids = {
@@ -1328,7 +1371,9 @@ def _run_locked(
                 )
             if backup_return_code != 0:
                 status["exit_code"] = backup_return_code
-                raise RuntimeError(f"Restic backup failed with exit {backup_return_code}")
+                raise restic_failure(
+                    backup_return_code, f"Restic backup failed with exit {backup_return_code}"
+                )
             # If WSL put a real file or folder where a left-out link was before
             # Restic got there, this backup left it out: it is not complete.
             replaced = unarchivable_links_replaced(unarchivable_paths)
@@ -1368,8 +1413,9 @@ def _run_locked(
             )
             log_handle.write(snapshots_result.stderr)
             if snapshots_result.returncode != 0:
-                raise RuntimeError(
-                    f"could not query snapshots: {snapshots_result.stderr.strip()}"
+                raise restic_failure(
+                    snapshots_result.returncode,
+                    f"could not query snapshots: {snapshots_result.stderr.strip()}",
                 )
             snapshots = json.loads(snapshots_result.stdout)
             summary = status.get("summary")
@@ -1434,13 +1480,14 @@ def _run_locked(
                     )
                     + "\n"
                 )
-                if stream_command(
+                check_exit = stream_command(
                     check_command,
                     log_handle,
                     cancellation=cancellation,
                     on_cancellation=on_cancellation,
-                ) != 0:
-                    raise RuntimeError("repository structural check failed")
+                )
+                if check_exit != 0:
+                    raise restic_failure(check_exit, "repository structural check failed")
                 status["verification"]["repository_structure"] = True
                 cancellation_checkpoint(cancellation, on_cancellation)
 
@@ -1496,13 +1543,14 @@ def _run_locked(
                 status["state"] = "checking_data_subset"
                 status["verification"]["data_subset"] = f"{subset}/{subset_parts}"
                 atomic_write_json(status_path, status)
-                if stream_command(
+                subset_exit = stream_command(
                     subset_command,
                     log_handle,
                     cancellation=cancellation,
                     on_cancellation=on_cancellation,
-                ) != 0:
-                    raise RuntimeError("repository data-subset check failed")
+                )
+                if subset_exit != 0:
+                    raise restic_failure(subset_exit, "repository data-subset check failed")
                 cancellation_checkpoint(cancellation, on_cancellation)
                 # Recorded only once the check has passed: a failed or
                 # cancelled check is retried by the next run.

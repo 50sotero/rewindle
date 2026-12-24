@@ -2368,6 +2368,10 @@ namespace ResticBackuper.Dashboard
                     if (!string.Equals(repositoryAccess, "password", StringComparison.Ordinal))
                         return "Rewindle couldn\u2019t open your backups, so the backup stopped before it began. Check that the backup drive or Google Drive folder is connected, then try again. Your earlier backups are not affected.";
                     return "Rewindle couldn\u2019t unlock the backup location, so the backup stopped before it began. Your earlier backups are not affected.";
+                case "repository_locked":
+                    return "The backups were locked, so this backup couldn\u2019t finish. Another task may still be using them, or one that was cut off left its lock behind. The next backup tries again.";
+                case "repository_open_failed":
+                    return "Rewindle couldn\u2019t open your backups, so the backup stopped before it began. Check that the backup drive or Google Drive folder is connected, then try again. Your earlier backups are not affected.";
                 case "repository_access_mismatch":
                     return "These backups now ask for a password that Rewindle doesn\u2019t have, usually because they were changed outside Rewindle. Rewindle can\u2019t carry on with them. To keep backing up, start new backups in another place.";
                 case "restic_backup_failed":

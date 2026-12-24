@@ -23,6 +23,7 @@ from restic_common import (
     ensure_free_space,
     load_config,
     probe_repository_access,
+    remove_stale_locks,
     repository_access,
     repository_storage_mode,
     restic_base,
@@ -343,6 +344,8 @@ def main(argv: list[str] | None = None) -> int:
             secret_created = True
 
         if config_file.is_file():
+            # A reinstall or repair must not stop at a lock that a cut-off backup or clean-up left behind.
+            remove_stale_locks(repository, restic_base(config) + ["unlock"], run_capture)
             cat_result = run_capture(restic_base(config) + ["cat", "config"])
             if cat_result.returncode != 0:
                 if not with_password:

@@ -100,7 +100,8 @@ class StatefulRunner:
         if command[-2:] == ["cat", "config"]:
             return subprocess.CompletedProcess(command, 0, json.dumps({"id": REPOSITORY_ID, "version": 2}), "")
         if command[-2:] == ["list", "locks"]:
-            return subprocess.CompletedProcess(command, 0, json.dumps(["e" * 64] * self.locks), "")
+            # Restic has no JSON listing: one lock ID per line, and nothing when there is none.
+            return subprocess.CompletedProcess(command, 0, ("e" * 64 + "\n") * self.locks, "")
         if command[-1:] == ["unlock"]:
             self.locks = self.locks_after
             return subprocess.CompletedProcess(command, 0, "successfully removed locks\n", "")

@@ -220,7 +220,8 @@ class FakeRunner:
                 "",
             )
         if command[-2:] == ["list", "locks"]:
-            return subprocess.CompletedProcess(command, 0, json.dumps(["a" * 64] * self.locks), "")
+            # Restic has no JSON listing: one lock ID per line, and nothing when there is none.
+            return subprocess.CompletedProcess(command, 0, ("a" * 64 + "\n") * self.locks, "")
         return subprocess.CompletedProcess(command, 1, "", "unexpected")
 
 

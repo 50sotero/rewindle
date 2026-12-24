@@ -1542,6 +1542,9 @@ function Invoke-RestoreOperation {
                 } else { 'Restoring the canary and a bounded representative sample with the recovery key.' }) -Percent 25
             }
             else {
+                # The run lock held here keeps backups and maintenance out, so a lock a cut-off one left behind is cleared
+                # before the restore meets it (restore.py runs plain `unlock`, only when no Restic is running).
+                $arguments += '--remove-stale-locks'
                 foreach ($include in $includes) { $arguments += @('--include',[string]$include) }
                 Write-ProgressResult -Stage restoring -Message 'Restoring to the new location and verifying every restored file.' -Percent 25
             }
