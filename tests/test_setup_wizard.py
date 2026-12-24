@@ -555,7 +555,7 @@ console.log(JSON.stringify(report));
         self.assertIn("keptPlace(plan, preferredRepository)", choices)
         place = self.wizard[self.wizard.index("export function keptPlace("):self.wizard.index("function initialDrive(")]
         self.assertIn("isWithin(kept, myDrive)", place)
-        self.assertIn("volume.eligible && samePath(volume.root, driveRoot(kept))", place)
+        self.assertIn("(volume.eligible || volume.ineligibleReason === 'low_free_space') && samePath(volume.root, driveRoot(kept))", place)
         back = self.wizard[self.wizard.index("chooseKeptRepository: () =>"):self.wizard.index("chooseDriveFs: () =>")]
         self.assertIn("keptPlace(base, keptRepository)", back)
 
