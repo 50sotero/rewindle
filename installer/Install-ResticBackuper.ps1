@@ -923,7 +923,9 @@ function Assert-TreeMatchesManifest {
         [string]$Root,
         [object]$Manifest,
         [string]$Label,
-        [string]$Code = 'payload_corrupt'
+        [string]$Code = 'payload_corrupt',
+        # A file the tree may hold on top of the manifest, as a path relative to the root.
+        [string]$Also
     )
     Assert-NormalDirectory -Path $Root
     Assert-NoReparsePath -Path $Root -Recurse
@@ -950,7 +952,7 @@ function Assert-TreeMatchesManifest {
             Stop-PayloadFinding -Code $Code -Console "$Label integrity check failed: $relative"
         }
     }
-    $actual = @(Get-ChildItem -LiteralPath $Root -Recurse -File -Force)
+    $actual = @(Get-ChildItem -LiteralPath $Root -Recurse -File -Force | Where-Object { $_.FullName.Substring($Root.Length + 1) -ne $Also })
     if ($actual.Count -ne $Manifest.file_count) {
         Stop-PayloadFinding -Code $Code -Console "$Label has unmanifested or missing files."
     }
@@ -960,6 +962,33 @@ function Assert-TreeMatchesManifest {
             Stop-PayloadFinding -Code $Code -Console "$Label contains an unmanifested file: $relative"
         }
     }
+}
+
+# The list of files the program folder is about to get. It is written before anything is copied, so that an install cut off
+# half way (a restart, a killed process) leaves a folder the uninstaller still knows is Rewindle's and can remove.
+# New-RuntimeManifest replaces it once everything is there.
+function Write-ProvisionalRuntimeManifest {
+    param(
+        [string]$Root,
+        [object]$Payload,
+        [string]$Version
+    )
+    $files = @(
+        foreach ($entry in $Payload.files) {
+            [ordered]@{ relative_path = [string]$entry.relative_path; bytes = [long]$entry.bytes; sha256 = [string]$entry.sha256 }
+        }
+        # Written after the copy, before the full list is.
+        [ordered]@{ relative_path = 'backup-config.json'; bytes = 0; sha256 = '' }
+    )
+    $manifest = [ordered]@{
+        schema_version = 1
+        product = $productName
+        version = $Version
+        created_utc = [DateTime]::UtcNow.ToString('o')
+        file_count = $files.Count
+        files = $files
+    }
+    Write-Utf8NoBom -Path (Join-Path $Root 'runtime-manifest.json') -Text ($manifest | ConvertTo-Json -Depth 7)
 }
 
 function Assert-DashboardAssetsManifest {
@@ -4008,10 +4037,12 @@ try {
     }
     New-Item -ItemType Directory -Path $installRoot | Out-Null
     $runtimeCreated = $true
+    Write-ProvisionalRuntimeManifest -Root $installRoot -Payload $payloadManifest -Version $version
     foreach ($item in Get-ChildItem -LiteralPath $payloadRoot -Force) {
         Copy-Item -LiteralPath $item.FullName -Destination $installRoot -Recurse -Force
     }
-    Assert-TreeMatchesManifest -Root $installRoot -Manifest $payloadManifest -Label 'Installed payload' -Code 'payload_copy_failed'
+    Assert-TreeMatchesManifest -Root $installRoot -Manifest $payloadManifest -Label 'Installed payload' -Code 'payload_copy_failed' `
+        -Also 'runtime-manifest.json'
     $python = Join-Path $installRoot 'Python\python.exe'
     $initializer = Join-Path $installRoot 'initialize_repository.py'
     # Backups already in the folder that no record describes are asked about now, by the program just installed and before the
