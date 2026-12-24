@@ -58,7 +58,7 @@ export function Maintenance({ wizard, onReinstall, onUninstall, openDashboard }:
       )}
       {wizard.notice?.screen === 'maintenance' && (
         <div role="alert">
-          <Callout tone="error" title="Nothing was removed">Setup checked first and couldn’t set Rewindle up again right now. {wizard.notice.text}</Callout>
+          <Callout tone="error" title="Setup didn’t go ahead">It checked first and couldn’t set Rewindle up again right now. {wizard.notice.text}</Callout>
         </div>
       )}
 

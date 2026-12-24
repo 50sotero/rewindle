@@ -8,7 +8,7 @@ import {
   type RepositoryAccess, type StorageMode,
 } from './contract';
 import {
-  bridge, messageOf, type HostEvent, type HostInfo, type MeasureUpdate, type Operation, type OperationFinished,
+  bridge, BridgeError, messageOf, type HostEvent, type HostInfo, type MeasureUpdate, type Operation, type OperationFinished,
   type OperationStage, type ProjectLink, type ThemeInfo,
 } from './bridge';
 import { driveRoot, folderName, isUsablePath, isWithin, joinPath, samePath } from './format';
@@ -690,14 +690,26 @@ export function useWizard() {
       setOperation(null);
       setScreen('maintenance');
       setCheckingReinstall(true);
-      let problem: string | null;
-      try {
-        problem = reinstallProblem(parsePlan(await bridge.request('getPlan', { inputs: reinstallInputs(base) })));
-      } catch (error) {
-        problem = messageOf(error);
+      // The host drops a plan when a newer one is asked for, so the background check is set aside, and this one is asked
+      // again if a check that was about to start replaced it.
+      planSequence.current += 1;
+      let problem: string | null = null;
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          const planned = parsePlan(await bridge.request('getPlan', { inputs: reinstallInputs(base) }));
+          problem = reinstallProblem(planned, !!base.environment.existingInstall.keptRepository);
+        } catch (error) {
+          if (attempt < 3 && error instanceof BridgeError && error.code === 'superseded') continue;
+          problem = messageOf(error);
+        }
+        break;
       }
       setCheckingReinstall(false);
-      if (problem) { setNotice({ screen: 'maintenance', text: problem }); return; }
+      if (problem) {
+        setRevalidation(count => count + 1);
+        setNotice({ screen: 'maintenance', text: problem });
+        return;
+      }
     }
     await runOperation('uninstall', { reinstall: true });
   }, [base, runOperation, setScreen]);

@@ -546,10 +546,12 @@ const EXPECTED_WHILE_INSTALLED = ['already_installed', 'stale_registration', 'st
 
 /**
  * Why setting Rewindle up again would stop, from a plan of it made while the installed copy is still there, or null. Problems
- * with a folder or the time don't count: those are chosen after the removal.
+ * with a folder or the time don't count: those are chosen after the removal. So is the location when none is kept
+ * (`keptChecked` false): the plan was then only about setup's own suggestion.
  */
-export function reinstallProblem(plan: InstallPlan): string | null {
-  const stops = plan.errors.filter(issue => !EXPECTED_WHILE_INSTALLED.includes(issue.code) && issue.field !== 'sources' && issue.field !== 'schedule');
+export function reinstallProblem(plan: InstallPlan, keptChecked: boolean): string | null {
+  const chosenLater: IssueField[] = keptChecked ? ['sources', 'schedule'] : ['sources', 'schedule', 'repository', 'storage_mode'];
+  const stops = plan.errors.filter(issue => !EXPECTED_WHILE_INSTALLED.includes(issue.code) && !chosenLater.includes(issue.field));
   return stops.length > 0 ? stops.map(issue => issue.message).join(' ') : null;
 }
 

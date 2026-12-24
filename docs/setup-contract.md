@@ -654,7 +654,8 @@ saves and a printout are the supported ways to keep it.
   prompts.
 * **Before removing for a reinstall.** While the program is still installed, plan the kept backup location first, and
   remove nothing when that plan has errors other than `already_installed`, `stale_registration`,
-  `start_menu_shortcut_exists`, `task_name_in_use` and those of the folders or the time, which can be chosen afterwards.
+  `start_menu_shortcut_exists`, `task_name_in_use` and those of the folders or the time (and, when no kept location is
+  known, of the location), which can be chosen afterwards.
   After the removal, say that backups are off until setup finishes, in particular when the install is cancelled or
   fails and when the window is closed.
 * **The password choice.** Offer it only when the plan's `resolved.existing_repository_access` is null (the backup folder
