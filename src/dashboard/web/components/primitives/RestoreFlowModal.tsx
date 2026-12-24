@@ -326,8 +326,10 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
     }
     if (previousStepRef.current === activeStep) return;
     previousStepRef.current = activeStep;
-    // Focus is moved without scrolling, so a step opens at its top as well, not wherever the one before it was scrolled to.
+    // Focus is moved without scrolling, so a step opens at its top as well, not wherever the one before it was scrolled to. In a
+    // very short window it is the whole panel that scrolls, not the body (restore-flow.css).
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
+    if (panelRef.current) panelRef.current.scrollTop = 0;
     const frame = window.requestAnimationFrame(() => stepHeadingRef.current?.focus({ preventScroll: true }));
     return () => window.cancelAnimationFrame(frame);
   }, [activeStep]);

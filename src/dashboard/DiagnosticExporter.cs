@@ -70,9 +70,10 @@ namespace ResticBackuper.Dashboard
                 // Every document that could not go in, and why (a fixed code, never an exception's words). A file that is locked or
                 // damaged used to be left out without a word, which made a bundle with a gap look like a complete one.
                 List<object> skipped = new List<object>();
-                documents["configuration.json"] = redactor.Sanitize(
-                    rawConfiguration,
-                    "configuration");
+                // Each is read and observed first, and made safe only once all of them have been: a value that one document names
+                // as an identity (the canary's hash, in the Drive check's proof) can stand under another name in an earlier one
+                // (status.json), where it has to be replaced too or the self-check below refuses the whole bundle.
+                documents["configuration.json"] = rawConfiguration;
                 AddProtectedDocument(
                     documents,
                     redactor,
@@ -132,26 +133,23 @@ namespace ResticBackuper.Dashboard
                     "runtime-manifest.json",
                     Path.Combine(configuration.InstallRoot, "runtime-manifest.json"));
 
-                documents["schedule.json"] = redactor.Sanitize(
-                    BuildSchedule(schedule),
-                    "schedule");
-                documents["dashboard-state.json"] = redactor.Sanitize(
-                    BuildDashboardState(snapshot),
-                    "dashboard_state");
+                documents["schedule.json"] = BuildSchedule(schedule);
+                documents["dashboard-state.json"] = BuildDashboardState(snapshot);
                 string logSkipReason;
                 object logEvents = BuildLatestLogEvents(configuration, snapshot, out logSkipReason);
                 if (logEvents != null)
                 {
                     redactor.Observe(logEvents);
-                    documents["latest-run-log-events.json"] = redactor.Sanitize(
-                        logEvents,
-                        "log_events");
+                    documents["latest-run-log-events.json"] = logEvents;
                 }
                 else
                 {
                     skipped.Add(SkippedDocument("latest-run-log-events.json", logSkipReason));
                 }
+                // The self-test observes what it holds and comes back already safe, so it is built before the others are made safe.
                 object selfTest = BuildTelemetrySelfTest(configuration, redactor);
+                foreach (string name in documents.Keys.ToArray())
+                    documents[name] = redactor.Sanitize(documents[name], name);
                 if (selfTest != null)
                 {
                     documents["telemetry-self-test.json"] = selfTest;
@@ -337,7 +335,7 @@ namespace ResticBackuper.Dashboard
             if (document != null)
             {
                 redactor.Observe(document);
-                documents[name] = redactor.Sanitize(document, name);
+                documents[name] = document;
             }
             else
             {
@@ -697,7 +695,7 @@ namespace ResticBackuper.Dashboard
             }
         }
 
-        private static JavaScriptSerializer Serializer()
+        internal static JavaScriptSerializer Serializer()
         {
             JavaScriptSerializer serializer = new JavaScriptSerializer();
             serializer.MaxJsonLength = MaximumJsonBytes;
@@ -759,12 +757,24 @@ namespace ResticBackuper.Dashboard
         // drive letter that closes a word ("https:/") is not one when the slash leans forward; with a backslash it always is.
         private const string PathStart =
             @"(?:[A-Za-z]:\\|(?<![A-Za-z0-9])[A-Za-z]:/|\\\\[^\\/\s""]+[\\/]|(?<![:A-Za-z0-9\\/])//[^\\/\s""]+[\\/])";
-        // A whole path: its start, then everything up to a quote, a semicolon, the end of the line, or a colon that is
-        // followed by a space or by nothing (the ": Access is denied." an error message puts after the path). A colon
-        // inside the path ("\\?\C:\") belongs to it, and so does an apostrophe inside a word ("Bob's Files"). A path can
-        // hold spaces, so words that follow it without one of those separators are taken with it.
+        // What a path goes on with: anything but a double quote, the end of the line, or a colon that is followed by a space
+        // or by nothing (the ": Access is denied." an error message puts after the path). A colon inside the path
+        // ("\\?\C:\") belongs to it. So do an apostrophe and a semicolon, which folder names hold ("Kids' school",
+        // "Tax; divorce"): stopping at one left the names after it in the text.
+        private const string PathRest = @"(?:[^\r\n"":]|:(?!\s|\z))";
+        // A whole path: its start and everything it goes on with. A path can hold spaces, so words that follow it without one
+        // of those separators are taken with it. One written between single quotes ('C:\x'. Try again.) ends at the last
+        // quote that closes a word and has no more of a path after it.
         private static readonly Regex AnyPath = new Regex(
-            PathStart + @"(?:[^\r\n"";:']|:(?!\s|\z)|'(?=[A-Za-z0-9]))*",
+            "(?<=')" + PathStart + PathRest +
+            @"*(?='(?![\p{L}\p{Nd}])(?!(?:[^\r\n"":\\/]|:(?!\s|\z))*[\\/]))|" +
+            PathStart + PathRest + "*",
+            RegexOptions.CultureInvariant);
+        // A field name of the documents themselves (run_id, long_tokens_redacted): plain words that nothing on this PC put
+        // there, so it is neither rewritten nor checked. A key that carries data (source_identities is keyed by folder) has
+        // other characters in it.
+        private static readonly Regex FieldName = new Regex(
+            @"^[A-Za-z][A-Za-z0-9_]{0,63}\z",
             RegexOptions.CultureInvariant);
         // What the self-check adds for paths written with forward slashes: the backslash forms are the two patterns above.
         private static readonly Regex ForwardSlashPath = new Regex(
@@ -781,6 +791,15 @@ namespace ResticBackuper.Dashboard
             StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> identityTokens =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // Every token this redactor can write. What is inside one is its own, not something from this PC: "<windows-user>"
+        // holds "user", and "<source-path:1>" holds "path", which are account names too.
+        private readonly HashSet<string> tokens = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "<redacted>", "<windows-path>", "<network-path>", "<sid>", "<email>", "<long-token>"
+        };
+        // The replacements that name a person or a computer. Each is looked for only where it stands on its own, not inside
+        // another word: the account "Ken" is not in "tokens", nor "Ted" in "redacted".
+        private readonly HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private int pathRedactions;
         private int secretRedactions;
         private int identityRedactions;
@@ -790,8 +809,8 @@ namespace ResticBackuper.Dashboard
             SourceConfiguration configuration,
             IDictionary<string, object> rawConfiguration)
         {
-            AddReplacement(Environment.UserName, "<windows-user>");
-            AddReplacement(Environment.MachineName, "<computer>");
+            AddName(Environment.UserName, "<windows-user>");
+            AddName(Environment.MachineName, "<computer>");
             AddPath(Environment.GetFolderPath(
                 Environment.SpecialFolder.UserProfile), "<user-profile>");
             AddPath(configuration.InstallRoot, "<runtime-path>");
@@ -825,9 +844,9 @@ namespace ResticBackuper.Dashboard
                 foreach (KeyValuePair<string, object> item in dictionary)
                 {
                     // Keys can carry paths too (source_identities is keyed by every protected folder),
-                    // so they are scrubbed like values. Decisions about the value still use the original
-                    // key, and originals that scrub to the same text stay distinct.
-                    clean[UniqueKey(clean, SanitizeString(item.Key))] =
+                    // so they are scrubbed like values; a field name stays as it is. Decisions about the
+                    // value still use the original key, and originals that scrub to the same text stay distinct.
+                    clean[UniqueKey(clean, FieldName.IsMatch(item.Key) ? item.Key : SanitizeString(item.Key))] =
                         SanitizeValue(item.Value, item.Key);
                 }
                 return clean;
@@ -864,31 +883,107 @@ namespace ResticBackuper.Dashboard
             return value;
         }
 
+        // The serialized document is read back, so every string is looked at as it reads (JSON writes a backslash twice and
+        // an apostrophe as \u0027). Values are checked, and keys that carry data, but not the documents' own field names and
+        // not the tokens this redactor wrote: neither came from this PC, and a name can be part of either.
         internal void AssertSafe(string payload)
+        {
+            AssertSafeValue(DiagnosticExporter.Serializer().DeserializeObject(payload));
+        }
+
+        private void AssertSafeValue(object value)
+        {
+            IDictionary<string, object> dictionary = value as IDictionary<string, object>;
+            if (dictionary != null)
+            {
+                foreach (KeyValuePair<string, object> item in dictionary)
+                {
+                    if (!FieldName.IsMatch(item.Key)) AssertSafeText(item.Key);
+                    AssertSafeValue(item.Value);
+                }
+                return;
+            }
+            IEnumerable sequence = value as IEnumerable;
+            if (sequence != null && !(value is string))
+            {
+                foreach (object item in sequence) AssertSafeValue(item);
+                return;
+            }
+            string text = value as string;
+            if (text != null) AssertSafeText(text);
+        }
+
+        private void AssertSafeText(string text)
         {
             foreach (KeyValuePair<string, string> replacement in replacements)
             {
-                if (payload.IndexOf(replacement.Key, StringComparison.OrdinalIgnoreCase) >= 0)
+                if (Find(text, replacement.Key, 0) >= 0)
                     throw new InvalidDataException(
                         "Diagnostic redaction self-check found an original identity or path for " +
                         replacement.Value + ".");
             }
             foreach (string secret in secretValues)
             {
-                if (payload.IndexOf(secret, StringComparison.OrdinalIgnoreCase) >= 0)
+                if (Find(text, secret, 0) >= 0)
                     throw new InvalidDataException(
                         "Diagnostic redaction self-check found a protected value.");
             }
-            // The payload is JSON, which writes every backslash twice. A redacted path that keeps its tail,
-            // like "<state-path>\logs\run.log", therefore has two backslashes in a row in the text. Read
-            // it back as the strings read before looking for a UNC path, so only a real "\\server\share"
-            // counts and not the doubled separators of a safe remainder.
-            string readable = payload.Replace("\\\\", "\\");
-            if (DrivePath.IsMatch(payload) || UncPath.IsMatch(readable) ||
-                ForwardSlashPath.IsMatch(payload) || Sid.IsMatch(payload) ||
-                Email.IsMatch(payload) || LongToken.IsMatch(payload))
+            if (DrivePath.IsMatch(text) || UncPath.IsMatch(text) ||
+                ForwardSlashPath.IsMatch(text) || Sid.IsMatch(text) ||
+                Email.IsMatch(text) || LongToken.IsMatch(text))
                 throw new InvalidDataException(
                     "Diagnostic redaction self-check found an unredacted path, identity, or token.");
+        }
+
+        // Where `value` next stands in `text`, from `start`, outside the tokens written here; -1 when it does not. A name
+        // has to stand on its own, not inside a longer word. The redaction and its self-check both look with this, so they agree.
+        private int Find(string text, string value, int start)
+        {
+            bool name = names.Contains(value);
+            while (start <= text.Length - value.Length)
+            {
+                int at = text.IndexOf(value, start, StringComparison.OrdinalIgnoreCase);
+                if (at < 0) return -1;
+                int end = at + value.Length;
+                bool partOfWord = name &&
+                    ((at > 0 && InOneWord(text[at - 1], text[at])) ||
+                    (end < text.Length && InOneWord(text[end - 1], text[end])));
+                if (!partOfWord && !InsideToken(text, at, end)) return at;
+                start = at + 1;
+            }
+            return -1;
+        }
+
+        // Whether two neighbouring characters belong to one word: both are Latin letters or digits. Chinese, Japanese and Korean
+        // text sets other words straight against a name ("alice님의", "用户alice"), which must not keep it in the report.
+        private static bool InOneWord(char first, char second)
+        {
+            return first < '\u0250' && second < '\u0250' &&
+                char.IsLetterOrDigit(first) && char.IsLetterOrDigit(second);
+        }
+
+        private bool InsideToken(string text, int start, int end)
+        {
+            int open = text.LastIndexOf('<', start);
+            if (open < 0) return false;
+            int close = text.IndexOf('>', open);
+            return close >= end - 1 && tokens.Contains(text.Substring(open, close - open + 1));
+        }
+
+        private string ReplaceFound(string input, string value, string token)
+        {
+            int at = Find(input, value, 0);
+            if (at < 0) return input;
+            StringBuilder result = new StringBuilder();
+            int copied = 0;
+            do
+            {
+                result.Append(input, copied, at - copied).Append(token);
+                copied = at + value.Length;
+                at = Find(input, value, copied);
+            }
+            while (at >= 0);
+            return result.Append(input, copied, input.Length - copied).ToString();
         }
 
         private object SanitizeValue(object value, string key)
@@ -927,12 +1022,7 @@ namespace ResticBackuper.Dashboard
             result = AnyPath.Replace(result, ReplacePath);
             foreach (KeyValuePair<string, string> replacement in replacements)
             {
-                int before = result.Length;
-                string next = Regex.Replace(
-                    result,
-                    Regex.Escape(replacement.Key),
-                    replacement.Value.Replace("$", "$$"),
-                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                string next = ReplaceFound(result, replacement.Key, replacement.Value);
                 if (!string.Equals(result, next, StringComparison.Ordinal))
                 {
                     if (replacement.Value.IndexOf("path", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -967,9 +1057,19 @@ namespace ResticBackuper.Dashboard
             }
             string text = value as string;
             if (string.IsNullOrWhiteSpace(text)) return;
-            if (SensitiveKey(key)) secretValues.Add(text);
-            if (IdentityKey(key)) AddReplacement(text, "<identity>");
-            if (LooksLikeRootedPath(text)) AddPath(
+            bool rooted = LooksLikeRootedPath(text);
+            // A recorded command line is hidden whole where it stands (SanitizeValue) and its arguments are not secrets: "5m",
+            // "2", "backup" and every protected folder are among them. A path is not a plain-text secret either. Secrets are
+            // swapped out before AnyPath runs, so a path would lose its start and keep the names under it. AddPath, below,
+            // covers the paths of both.
+            if (SensitiveKey(key) && !CommandKey(key) && !(rooted && StartsLikeAbsolutePath(text)))
+                secretValues.Add(text);
+            if (IdentityKey(key))
+            {
+                if (NameKey(key)) AddName(text, "<identity>");
+                else AddReplacement(text, "<identity>");
+            }
+            if (rooted) AddPath(
                 text,
                 "<configured-path:" + (replacements.Count + 1).ToString(
                     CultureInfo.InvariantCulture) + ">");
@@ -1063,8 +1163,15 @@ namespace ResticBackuper.Dashboard
             return false;
         }
 
+        private void AddName(string value, string token)
+        {
+            AddReplacement(value, token);
+            if (!string.IsNullOrWhiteSpace(value)) names.Add(value);
+        }
+
         private void AddReplacement(string value, string token)
         {
+            tokens.Add(token);
             if (string.IsNullOrWhiteSpace(value) || value.Length < 3) return;
             if (replacements.Any(item => string.Equals(
                 item.Key,
@@ -1099,6 +1206,7 @@ namespace ResticBackuper.Dashboard
                 token = "<" + key.Replace('_', '-') + ":" +
                     (identityTokens.Count + 1).ToString(CultureInfo.InvariantCulture) + ">";
                 identityTokens[combined] = token;
+                tokens.Add(token);
             }
             return token;
         }
@@ -1108,11 +1216,26 @@ namespace ResticBackuper.Dashboard
             string value = (key ?? string.Empty).ToLowerInvariant();
             if (value == "secrets_included" || value == "command_lines_included")
                 return false;
-            return value == "command" || value == "arguments" ||
+            return CommandKey(value) ||
                 value.Contains("password") || value.Contains("secret") ||
                 value.Contains("credential") || value.Contains("dpapi") ||
                 value.Contains("recovery_key") || value.Contains("reviewer_sid") ||
                 value == "sid" || value.EndsWith("_sid", StringComparison.Ordinal);
+        }
+
+        private static bool CommandKey(string key)
+        {
+            string value = (key ?? string.Empty).ToLowerInvariant();
+            return value == "command" || value == "arguments";
+        }
+
+        // The identity keys whose values are what a person or a computer is called.
+        private static bool NameKey(string key)
+        {
+            string value = (key ?? string.Empty).ToLowerInvariant();
+            return value == "hostname" || value == "host" ||
+                value == "username" || value == "user" ||
+                value == "account" || value == "owner";
         }
 
         private static bool IdentityKey(string key)

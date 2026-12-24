@@ -144,9 +144,11 @@ export default function SetupApp() {
         const count = selectedPaths(choices!).length;
         const errors = issuesFor(plan, 'sources').errors.length > 0;
         const onlineOnly = onlineOnlyPaths(choices!, wizard.sizes).length > 0;
+        // The hint is read aloud as it changes, so a figure that moves while folders are measured is kept out of that (aria-hidden):
+        // the Folders page says the totals once, when measuring ends.
         return {
           back: back('welcome'), next: next('location', count === 0 || errors || onlineOnly),
-          hint: count === 0 ? 'Choose at least one folder' : onlineOnly ? 'Fix the OneDrive files above to continue' : <>{total.measuring && <Spinner size={12} />}<span>{plural(count, 'folder', 'folders')} · {formatBytes(total.bytes, wizard.host?.locale)}</span></>,
+          hint: count === 0 ? 'Choose at least one folder' : onlineOnly ? 'Fix the OneDrive files above to continue' : <>{total.measuring && <Spinner size={12} />}<span>{plural(count, 'folder', 'folders')}<span aria-hidden="true"> · {formatBytes(total.bytes, wizard.host?.locale)}</span></span></>,
         };
       }
       case 'location': {
@@ -193,8 +195,8 @@ export default function SetupApp() {
           next: { label: 'Install', icon: <ShieldIcon size={16} />, onClick: () => wizard.install(), disabled: problems || scanning || checking, variant: 'primary' },
           hint: checking ? <><Spinner size={12} /><span>Checking this location…</span></>
             : problems ? 'Fix the problems above to install'
-            // The count is what shows a long scan (a big photo library) is moving.
-            : wizard.checkingBeforeInstall ? <><Spinner size={12} /><span>Checking your folders once more… {formatCount(scan.files, wizard.host?.locale)} files so far</span></>
+            // The count is what shows a long scan (a big photo library) is moving. It is not read aloud each time it changes.
+            : wizard.checkingBeforeInstall ? <><Spinner size={12} /><span>Checking your folders once more…<span aria-hidden="true"> {formatCount(scan.files, wizard.host?.locale)} files so far</span></span></>
               : scanning ? <><Spinner size={12} /><span>Checking your folders for files that are only in OneDrive…</span></>
                 : 'Windows will ask for permission once',
         };

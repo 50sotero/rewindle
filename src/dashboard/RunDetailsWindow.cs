@@ -198,9 +198,9 @@ namespace ResticBackuper.Dashboard
 
         private static void ApplyLog(RunDetails details, string logPath)
         {
-            // A long run reports progress many times a second. Consecutive progress updates collapse into
-            // the newest one, so the newest 250 events reach back through the whole run instead of being a
-            // single stretch of ticks.
+            // A run's log holds progress updates: one a minute, or many times a second in a log an earlier version
+            // wrote. Consecutive ones collapse into the newest, so the newest 250 events reach back through the
+            // whole run instead of being a single stretch of ticks.
             LinkedList<string> events = new LinkedList<string>();
             bool lastWasProgress = false;
             try
