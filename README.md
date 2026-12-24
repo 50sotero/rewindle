@@ -131,8 +131,11 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
   the recovery key, the recovery-tools folder, locks, free space and when a
   sample of the backup data was last read back, without a prompt. From there
   you can **Run restore drill** (restore a sample with the recovery key into a
-  new folder and check it), repair a credential or stale locks, and **Rotate
-  keys**. Backups made without a password have no credential or recovery key,
+  new folder and check it), repair a credential or stale locks, **Rotate
+  keys**, finish an interrupted key change, and update a recovery key that still
+  names the folder your backups were moved from. If a folder change or key
+  change stopped part-way, backups pause and Protection says what to do.
+  Backups made without a password have no credential or recovery key,
   so for them there is no key row and no credential repair or key rotation,
   and the drill restores its sample with no key (see
   [Backups without a password](#backups-without-a-password)).
