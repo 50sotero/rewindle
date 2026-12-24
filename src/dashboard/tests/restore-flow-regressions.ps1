@@ -3706,7 +3706,7 @@ namespace RewindleRegression {
         Set-PrivateField $retention 'retentionReviewOpen' $false
         Set-PrivateField $retention 'retentionReviewCapture' $null
 
-        # Clean-up and the Backup location card: its forecast takes away the space each recorded clean-up freed, so backups kept at a
+        # Clean-up and the Backup location card: its forecast takes away the space that recurring clean-ups freed, so backups kept at a
         # steady size by removing old ones are not "full in N weeks"; a clean-up whose freed space was not measured leaves it
         # learning, and until the clean-up records are read there is no forecast at all. Daily backups add 1 GiB each here, and
         # 50 GiB are free above the reserve: about 7 weeks, amber, when nothing was removed.
@@ -3775,12 +3775,16 @@ namespace RewindleRegression {
         Set-PrivateField $cleanSpace 'retentionView' $cleanView
         Assert-True ((Get-CleanForecast) -eq 'growing//low/forecast') ('with no clean-up recorded the forecast changed: ' + (Get-CleanForecast))
         $cleanChange = [Activator]::CreateInstance($spaceChangeType, $true)
-        Set-ObjectField $cleanChange 'FinishedUtc' $cleanStart.AddDays(7.5)
-        Set-ObjectField $cleanChange 'FreedBytes' ([long](14 * $cleanGiB))
-        # Read straight from the field: a function's empty list would reach the caller as nothing.
-        [void]$cleanView.GetType().GetField('SpaceChanges', $flags).GetValue($cleanView).Add($cleanChange)
+        Set-ObjectField $cleanChange 'FinishedUtc' $cleanStart.AddDays(3.5)
+        $laterChange = [Activator]::CreateInstance($spaceChangeType, $true)
+        Set-ObjectField $laterChange 'FinishedUtc' $cleanStart.AddDays(10.5)
+        foreach ($change in @($cleanChange, $laterChange)) {
+            Set-ObjectField $change 'FreedBytes' ([long](7 * $cleanGiB))
+            # Read straight from the field: a function's empty list would reach the caller as nothing.
+            [void]$cleanView.GetType().GetField('SpaceChanges', $flags).GetValue($cleanView).Add($change)
+        }
         Assert-True ((Get-CleanForecast) -eq 'flat/counted/ok/') ('backups kept the same size by clean-up were still filling the drive: ' + (Get-CleanForecast))
-        Set-ObjectField $cleanChange 'FreedBytes' ([long](7 * $cleanGiB))
+        foreach ($change in @($cleanChange, $laterChange)) { Set-ObjectField $change 'FreedBytes' ([long](3.5 * $cleanGiB)) }
         $halfGrowth = Invoke-Private $cleanSpace 'BuildWebSpaceState'
         Assert-True ([string]$halfGrowth['forecast']['state'] -eq 'growing' -and [long]$halfGrowth['forecast']['weeklyBytes'] -eq [long](3.5 * $cleanGiB) -and [int]$halfGrowth['forecast']['weeksRounded'] -eq 14 -and [string]$halfGrowth['level'] -eq 'ok') ('the forecast did not take away half the growth: ' + $halfGrowth['forecast']['weeklyBytes'])
         Set-ObjectField $cleanChange 'FreedBytes' ([long]-1)

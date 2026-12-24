@@ -293,8 +293,8 @@ namespace ResticBackuper.Dashboard
             trayBadgeShown = BackupAlertLevel.None;
         }
 
-        // Selecting a balloon opens Rewindle. An alert also opens Protection, where it is explained, unless a restore, run details or
-        // the folder chooser is open: those keep the page they are on.
+        // Selecting a balloon opens Rewindle. An alert also opens Protection, where it is explained, unless a restore, run details,
+        // the folder chooser or the list of old backups is open: those keep the page they are on.
         private void OnTrayBalloonClicked(object sender, EventArgs args)
         {
             bool alert = NewestBalloonIsAlert();
@@ -312,7 +312,7 @@ namespace ResticBackuper.Dashboard
 
         private bool AlertBalloonOpensProtection(bool alertBalloon)
         {
-            return alertBalloon && !restoreFlowOpen && webRunDetails == null && !sourcePickerOpen;
+            return alertBalloon && !restoreFlowOpen && webRunDetails == null && !sourcePickerOpen && !retentionReviewOpen;
         }
 
         // Whether the newest balloon is the alert. A click doesn't say which balloon was selected; it is taken as the newest one's.

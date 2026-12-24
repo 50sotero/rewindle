@@ -73,9 +73,10 @@ namespace ResticBackuper.Dashboard
     // What clean-up of old backups did to the forecast.
     internal enum BackupSpaceCleanUpEffect
     {
-        // No clean-up freed space within the forecast's weeks.
+        // Nothing was taken away: no clean-up freed space within the forecast's weeks, or one did and there was no other within
+        // twice that, which says nothing about the weeks to come (the free space already shows what it freed).
         None = 0,
-        // The forecast is net growth: what the backups added, less what clean-up freed in the same weeks.
+        // The forecast is net growth: what the backups added, less what clean-ups that recur freed in the same weeks.
         Counted = 1,
         // A clean-up within the forecast's weeks freed space that was not measured, so there is no forecast until it is further back.
         Unmeasured = 2
@@ -120,6 +121,8 @@ namespace ResticBackuper.Dashboard
         public int WarnWeeks { get; set; }
         // The latest run failed because the drive was too full, so the Protection hero already says it.
         public bool RunStoppedForSpace { get; set; }
+        // Clean-up of old backups can make room here, so the advice to free space points to Old backups too.
+        public bool CleanUpOffered { get; set; }
     }
 
     internal sealed class BackupSpaceResult
@@ -167,6 +170,11 @@ namespace ResticBackuper.Dashboard
         internal const double MaximumWeeks = 10000.0;
         internal static readonly TimeSpan Window = TimeSpan.FromDays(56);
         internal static readonly TimeSpan MinimumSpan = TimeSpan.FromDays(7);
+        // Clean-ups less than this long after one another are one: a removal that stopped part-way and was finished, say.
+        internal static readonly TimeSpan CleanUpOccasion = TimeSpan.FromDays(7);
+        // How far back a clean-up still shows that clean-ups recur: two windows, so that a monthly habit has an earlier occasion
+        // behind it also in the days when only one of its clean-ups is inside the window.
+        internal static readonly TimeSpan CleanUpLookBack = TimeSpan.FromDays(112);
 
         internal static bool IsAllowedWarnWeeks(int weeks)
         {
@@ -292,11 +300,12 @@ namespace ResticBackuper.Dashboard
         }
 
         // The same, net of clean-up of old backups. What the backups added is all they grow by, except where clean-up removed old
-        // backups and freed their space, so the forecast takes away what each clean-up freed after the oldest backup in the window
-        // opened it (one after the newest backup included: its space is already free). Backups that stay about the same size because
-        // the person keeps removing old ones are then flat, not filling the drive. A clean-up in those weeks whose freed space was not
-        // measured leaves nothing to take away, so the forecast is still learning until that clean-up is older than the window: it
-        // never says "full in N weeks" from what was added alone.
+        // backups and freed their space, so the forecast takes away what the clean-ups after the oldest backup in the window opened it
+        // freed (one after the newest backup included: its space is already free). Backups that stay about the same size because the
+        // person keeps removing old ones are then flat, not filling the drive. Only clean-ups that recur count (RecurringFreedBytes,
+        // which looks back twice as far): a single large removal is already in the free space, and taking it away from the growth as
+        // well would hide that the drive is filling again. A clean-up in the window's weeks whose freed space was not measured leaves
+        // nothing to take away, so the forecast is still learning until that clean-up is older than the window.
         internal static long EstimateWeeklyGrowth(
             IList<BackupSpaceSample> samples,
             IList<BackupSpaceCleanUp> cleanUps,
@@ -334,17 +343,20 @@ namespace ResticBackuper.Dashboard
                 return -1;
             }
             DateTime opened = window[0].FinishedUtc;
-            double freed = 0;
-            foreach (BackupSpaceCleanUp done in (cleanUps ?? new List<BackupSpaceCleanUp>())
-                .Where(item => item != null && item.FinishedUtc > opened))
+            // Those after the window opened are what may be taken away; the earlier ones only show whether clean-ups recur.
+            List<BackupSpaceCleanUp> done = (cleanUps ?? new List<BackupSpaceCleanUp>())
+                .Where(item => item != null && item.FinishedUtc > newest - CleanUpLookBack)
+                .OrderBy(item => item.FinishedUtc)
+                .ToList();
+            if (done.Any(item => item.FinishedUtc > opened && item.FreedBytes < 0))
             {
-                if (done.FreedBytes < 0)
-                {
-                    state = BackupSpaceForecastState.Learning;
-                    cleanUp = BackupSpaceCleanUpEffect.Unmeasured;
-                    return -1;
-                }
-                freed += done.FreedBytes;
+                state = BackupSpaceForecastState.Learning;
+                cleanUp = BackupSpaceCleanUpEffect.Unmeasured;
+                return -1;
+            }
+            double freed = RecurringFreedBytes(done, opened);
+            if (freed > 0)
+            {
                 cleanUp = BackupSpaceCleanUpEffect.Counted;
             }
             // The oldest backup in the window opens the span: what it saved was made before the span began.
@@ -365,6 +377,48 @@ namespace ResticBackuper.Dashboard
             }
             state = BackupSpaceForecastState.Growing;
             return weekly >= long.MaxValue ? long.MaxValue : (long)weekly;
+        }
+
+        // What clean-ups can be expected to free again, judged from the measured ones given, oldest first: nothing when they were a
+        // single occasion, and otherwise what was freed after the window opened, with the biggest occasion of all counted as no more
+        // than the average of the others (the same way the growth leaves out the biggest backup), so a large removal next to a small
+        // one does not pass for a habit of removing that much.
+        private static double RecurringFreedBytes(IList<BackupSpaceCleanUp> measured, DateTime opened)
+        {
+            // Per occasion: all it freed, and the part of that freed after the window opened.
+            List<double> occasions = new List<double>();
+            List<double> inWindow = new List<double>();
+            DateTime began = DateTime.MinValue;
+            foreach (BackupSpaceCleanUp done in measured.Where(item => item.FreedBytes > 0))
+            {
+                if (occasions.Count == 0 || done.FinishedUtc - began >= CleanUpOccasion)
+                {
+                    occasions.Add(0);
+                    inWindow.Add(0);
+                    began = done.FinishedUtc;
+                }
+                occasions[occasions.Count - 1] += done.FreedBytes;
+                if (done.FinishedUtc > opened)
+                {
+                    inWindow[inWindow.Count - 1] += done.FreedBytes;
+                }
+            }
+            if (occasions.Count < 2)
+            {
+                return 0;
+            }
+            double biggest = occasions.Max();
+            double others = (occasions.Sum() - biggest) / (occasions.Count - 1);
+            // Of equally big occasions, the one with the most inside the window gives way.
+            double over = 0;
+            for (int index = 0; index < occasions.Count; index++)
+            {
+                if (occasions[index] == biggest)
+                {
+                    over = Math.Max(over, inWindow[index] - others);
+                }
+            }
+            return inWindow.Sum() - over;
         }
     }
 }

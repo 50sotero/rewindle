@@ -561,6 +561,13 @@ namespace ResticBackuper.Dashboard
             get { return Id == RewindleId ? "Manage-Retention.ps1" : null; }
         }
 
+        // Whether advice about a full backup drive can point to Old backups: this engine has a clean-up manager, and the
+        // backups are on a local drive, the only place clean-up works.
+        internal bool OffersCleanUp(string repositoryStorageMode)
+        {
+            return RetentionManagerFileName != null && string.Equals(repositoryStorageMode, "local_ntfs", StringComparison.Ordinal);
+        }
+
         internal string RetentionRequestDomain
         {
             get { return Id == RewindleId ? ProductDirectoryName + ".RetentionRequest.v1" : null; }

@@ -2315,7 +2315,8 @@ namespace ResticBackuper.Dashboard
                 // informational, so a record without it reads as a backup with a password, as it always has.
                 string described = DescribeFailureCode(
                     GetString(document, "failure_code", string.Empty),
-                    SourceConfiguration.ReadRepositoryAccess(document));
+                    SourceConfiguration.ReadRepositoryAccess(document),
+                    EngineProfile.Current.OffersCleanUp(GetString(document, "repository_storage_mode", "local_ntfs")));
                 if (described.Length > 0)
                 {
                     return described;
@@ -2363,15 +2364,18 @@ namespace ResticBackuper.Dashboard
         // sentence never depends on an exception's own text, which can name a path. Each says what happened and, where the person can do
         // something about it, what. Empty for a code this version does not know; the run's recorded failure stays in its details.
         // repositoryAccess is how the run's backups are opened ("password", "no_password", or null when not known): only a backup with
-        // a password has anything to unlock, so every other value gets the words that claim nothing about one.
-        private static string DescribeFailureCode(string code, string repositoryAccess)
+        // a password has anything to unlock, so every other value gets the words that claim nothing about one. offersCleanUp is
+        // whether Old backups can make room on this run's backup location.
+        private static string DescribeFailureCode(string code, string repositoryAccess, bool offersCleanUp)
         {
             switch ((code ?? string.Empty).Trim().ToLowerInvariant())
             {
                 case "source_data_unreadable":
                     return "Some files couldn\u2019t be read (a program may have had them open), so this backup is incomplete. The next backup tries again.";
                 case "repository_low_space":
-                    return "The backup drive doesn\u2019t have enough free space. Free up some space on it by removing other files (never anything inside the backup folder), then try again.";
+                    return offersCleanUp
+                        ? "The backup drive doesn\u2019t have enough free space. Free up some space on it by removing other files (never anything inside the backup folder), or remove old backups under Old backups in Settings, then try again."
+                        : "The backup drive doesn\u2019t have enough free space. Free up some space on it by removing other files (never anything inside the backup folder), then try again.";
                 case "volume_identity_mismatch":
                     return "The drive that holds your backups is not the one Rewindle expects. Plug in the original backup drive.";
                 case "repository_storage_unavailable":

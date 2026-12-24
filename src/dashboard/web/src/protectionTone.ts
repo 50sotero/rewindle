@@ -184,12 +184,13 @@ export function forecastWords(weeks: number, rounded?: number | null): string {
 }
 
 const NEVER_INSIDE = '(never anything inside the backup folder)';
+// Said only where clean-up of old backups can make room (the host's `cleanUpOffered`).
+const OLD_BACKUPS = 'remove old backups under Old backups in Settings';
 const ONCE_THERES_ROOM = 'Once there’s room, the next scheduled backup runs, or choose Back up now.';
 
-function freeUpStep(google: boolean, onDrive: string): string {
-  return google
-    ? `Free up Google storage by removing other files ${NEVER_INSIDE}, get more storage from Google, or choose Change location to move your backups to a drive.`
-    : `Free up space on ${onDrive} by removing other files ${NEVER_INSIDE}, or choose Change location to move your backups to a bigger drive.`;
+function freeUpStep(google: boolean, onDrive: string, cleanUp: boolean): string {
+  if (google) return `Free up Google storage by removing other files ${NEVER_INSIDE}, get more storage from Google, or choose Change location to move your backups to a drive.`;
+  return `Free up space on ${onDrive} by removing other files ${NEVER_INSIDE},${cleanUp ? ` ${OLD_BACKUPS},` : ''} or choose Change location to move your backups to a bigger drive.`;
 }
 
 /** Every line the Backup location card shows about space. Without `space` (an older host) it is today's volume text. */
@@ -222,13 +223,13 @@ export function describeSpace(repository: SpaceRepository): SpaceView {
     const status = google
       ? reserve ? `Your Google storage is too full to back up. Rewindle needs at least ${reserve} of it free, and ${space.freeDisplay} is free.` : 'Your Google storage is full, so backups can’t run.'
       : reserve ? `The backup drive is too full to back up. Rewindle needs at least ${reserve} free on ${onDrive}, and ${space.freeDisplay} is free.` : 'The backup drive is full, so backups can’t run.';
-    return { ...quiet, usage, status, tone: 'danger', nextStep: `${freeUpStep(google, onDrive)} ${ONCE_THERES_ROOM}` };
+    return { ...quiet, usage, status, tone: 'danger', nextStep: `${freeUpStep(google, onDrive, !!space.cleanUpOffered)} ${ONCE_THERES_ROOM}` };
   }
   if (space.level === 'low') {
     const status = space.reason === 'forecast' && when
       ? `Space is running low: ${google ? 'your Google storage' : 'the backup drive'} will be full in ${when} at this rate.`
       : `Space is running low: only ${space.freeDisplay} is free ${google ? 'in your Google storage' : `on ${onDrive}`}${reserve ? `, and backups stop below ${reserve}` : ''}.`;
-    return { ...quiet, usage, status, tone: 'warning', nextStep: freeUpStep(google, onDrive), how: spaceHow(space) };
+    return { ...quiet, usage, status, tone: 'warning', nextStep: freeUpStep(google, onDrive, !!space.cleanUpOffered), how: spaceHow(space) };
   }
   if (space.level !== 'ok') return { ...quiet, usage };
   const fills = google ? 'your Google storage will be full' : 'the drive will be full';
@@ -281,7 +282,7 @@ export function spaceConcern(repository: SpaceRepository): HeroConcern | null {
     if (space.runStoppedForSpace) return null;
     return { tone: 'danger', text: google
       ? `Your Google storage is too full for the next backup. Free some up by removing other files ${NEVER_INSIDE}, or get more storage from Google (see Backup location below).`
-      : `The backup drive is too full for the next backup. Free up space on ${space.drive || 'it'} by removing other files ${NEVER_INSIDE}, or move your backups to a bigger drive (see Backup location below).` };
+      : `The backup drive is too full for the next backup. Free up space on ${space.drive || 'it'} by removing other files ${NEVER_INSIDE},${space.cleanUpOffered ? ` ${OLD_BACKUPS},` : ''} or move your backups to a bigger drive (see Backup location below).` };
   }
   const weeks = space.forecast.weeksLeft;
   if (space.level === 'low' && space.reason === 'forecast' && weeks != null) {

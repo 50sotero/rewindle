@@ -27,6 +27,7 @@ from restic_common import (
     RESTIC_PASSWORD_UNREADABLE,
     RepositoryAccessMismatch,
     RepositoryLocked,
+    RepositoryLowSpace,
     SavedPasswordFailed,
     RunLockUnavailable,
     SourceFolderLinked,
@@ -845,6 +846,17 @@ def restic_failure(exit_code: int, message: str) -> RuntimeError:
     if exit_code == RESTIC_EXIT_LOCKED:
         return RepositoryLocked(f"{message}: the repository is locked")
     return RuntimeError(message)
+
+
+def backup_drive_is_full(config: dict[str, Any]) -> bool:
+    """Whether the backup drive now has less free space than the reserve, so the next backup would be refused."""
+    try:
+        ensure_free_space(config)
+    except RepositoryLowSpace:
+        return True
+    except OSError:
+        pass
+    return False
 
 
 def authenticate_repository_id(
@@ -1785,6 +1797,14 @@ def _run_locked(
             error,
             int(status["exit_code"]) if status.get("exit_code") is not None else None,
         )
+        # Restic ran out of room part-way through: it says so in its own words only, but the drive shows it. Without a
+        # backup made, this is the same problem as a drive too full to start, and clean-up treats it the same way.
+        if (
+            status["failure_code"] == "restic_backup_failed"
+            and not isinstance(error, KeyboardInterrupt)
+            and backup_drive_is_full(config)
+        ):
+            status["failure_code"] = "repository_low_space"
         status["affected_paths"] = collect_affected_paths(status)
         status_write_error = None
         try:

@@ -1,33 +1,32 @@
-import { useId, useState } from 'react';
+import { useId } from 'react';
 import { Archive, CircleAlert, CircleCheck, Info, LoaderCircle, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/atoms/Button';
 import { usableLocale, type CommandName, type DashboardState, type RetentionState } from '@/src/native-types';
 import { cardModel, type CardButton } from '@/src/retention';
 import { usePendingCommand } from '@/src/pendingCommands';
-import { RetentionCountsDialog, RetentionReviewDialog, RetentionTurnOffDialog } from './RetentionDialogs';
+import type { CleanUpDialog } from './RetentionDialogs';
 import './old-backups.css';
 
 type Send = (command: CommandName, payload?: Record<string, string | boolean>, onResult?: (ok: boolean) => void) => void;
 const noticeIcons = { info: Info, success: CircleCheck, warning: TriangleAlert, error: CircleAlert };
 
 // Settings > Backup plan > Old backups. The card only reads the host's state; the counts and Turn off dialogs and the list of old
-// backups are where anything is asked for, and the host checks every request again.
-export default function RetentionCard({ state, send, quiet = false }: { state: DashboardState; send: Send; quiet?: boolean }) {
+// backups (RetentionDialogs.tsx, drawn by App) are where anything is asked for, and the host checks every request again.
+export default function RetentionCard({ state, send, openDialog, quiet = false }: {
+  state: DashboardState; send: Send; openDialog: (dialog: CleanUpDialog) => void; quiet?: boolean;
+}) {
   const retention = state.retention;
-  const [dialog, setDialog] = useState<'counts' | 'turnOff' | null>(null);
   const pending = usePendingCommand();
   const titleId = useId();
   if (!retention) return null;
   const locale = usableLocale(state.locale);
-  // Only the older backups hold what was left out of a folder, so the dialogs that lead to removing them say so.
-  const leftOut = state.sources.some(source => (source.leftOut?.length ?? 0) > 0);
-  const model = cardModel(retention, locale);
+  const model = cardModel(retention, locale, state.repository.space?.level === 'full');
   const toneClass = `old-backups-tone-${model.tone}`;
   const Icon = retention.notice ? noticeIcons[retention.notice.tone] ?? Info : Info;
   const blockedForPage = state.demo || state.preview;
   const press = (button: CardButton) => {
-    if (button.command === 'configure') setDialog('counts');
-    else if (button.command === 'turnOff') setDialog('turnOff');
+    if (button.command === 'configure') openDialog('counts');
+    else if (button.command === 'turnOff') openDialog('turnOff');
     else if (button.command === 'review') send('retentionOpenReview');
     else if (button.command === 'checkNow') send('retentionCheckNow');
     else send('refresh');
@@ -58,9 +57,6 @@ export default function RetentionCard({ state, send, quiet = false }: { state: D
         </span>;
       })}
     </div>}
-    <RetentionCountsDialog open={dialog === 'counts'} retention={retention} send={send} onClose={() => setDialog(null)} reducedMotion={state.reducedMotion} leftOut={leftOut} />
-    <RetentionTurnOffDialog open={dialog === 'turnOff'} send={send} onClose={() => setDialog(null)} />
-    <RetentionReviewDialog retention={retention} send={send} locale={locale} leftOut={leftOut} />
   </section>;
 }
 
