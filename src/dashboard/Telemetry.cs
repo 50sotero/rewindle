@@ -112,6 +112,9 @@ namespace ResticBackuper.Dashboard
         public long FilesChanged { get; set; }
         public long FilesUnmodified { get; set; }
 
+        // This backup changed far more than usual and was held for the person to look at.
+        public bool UnusualChanges { get; set; }
+
         public RunMetricView()
         {
             FilesNew = -1;
@@ -209,6 +212,10 @@ namespace ResticBackuper.Dashboard
             get { return HasMaintenanceHold && !AnomalyReviewAcknowledged; }
         }
         public string MaintenanceHoldDetail { get; set; }
+        // The backup whose unusual changes are waiting: the run shown, or an earlier one when later backups have run since.
+        public string ReviewRunId { get; set; }
+        public string ReviewSnapshotId { get; set; }
+        public bool ReviewIsEarlierRun { get; set; }
         public string CancelOutcome { get; set; }
         public double Percent { get; set; }
         public bool ProgressIsEstimated { get; set; }
@@ -260,6 +267,8 @@ namespace ResticBackuper.Dashboard
             SnapshotId = string.Empty;
             CancelOutcome = string.Empty;
             MaintenanceHoldDetail = string.Empty;
+            ReviewRunId = string.Empty;
+            ReviewSnapshotId = string.Empty;
             BackupsBytes = -1;
             FailureCode = string.Empty;
             OffsiteStatus = new OffsiteStatusView();
@@ -420,6 +429,7 @@ namespace ResticBackuper.Dashboard
         private readonly string statusPath;
         private readonly string dryRunLatestPath;
         private readonly string lastSuccessPath;
+        private readonly string pendingAnomalyPath;
         private readonly string anomalyAcknowledgementPath;
         private readonly string protectedOffsiteStatusPath;
         private readonly string directCloudVerificationPath;
@@ -482,6 +492,7 @@ namespace ResticBackuper.Dashboard
             this.statusPath = Path.Combine(this.stateDirectory, "status.json");
             this.dryRunLatestPath = Path.Combine(this.stateDirectory, "dry-run-latest.json");
             this.lastSuccessPath = Path.Combine(this.stateDirectory, "last-success.json");
+            this.pendingAnomalyPath = Path.Combine(this.stateDirectory, PendingAnomalyReviewName);
             this.anomalyAcknowledgementPath = Path.Combine(
                 this.stateDirectory,
                 "anomaly-acknowledgement.json");
@@ -562,16 +573,24 @@ namespace ResticBackuper.Dashboard
                 }
 
                 TelemetrySnapshot snapshot = BuildSnapshot(statusRead, dryRunRead);
+                historyChanged |= RecordInterruptedRuns(snapshot, statusRead.Document);
                 snapshot.OffsiteStatus = BuildOffsiteStatus(
                     offsiteStatusRead,
                     offsiteFailureRead,
-                    statusRead.Document,
+                    StoppedBeforeStart(statusRead.Document) ? null : statusRead.Document,
                     lastSuccessRead.Document);
                 ApplyAnomalyAcknowledgement(
                     snapshot,
                     statusRead.Document,
                     lastSuccessRead,
                     anomalyAcknowledgementRead.Document);
+                JsonReadResult pendingRead = ReadJsonObject(pendingAnomalyPath);
+                ApplyPendingAnomalyReview(
+                    snapshot,
+                    pendingRead,
+                    lastSuccessRead.Document,
+                    anomalyAcknowledgementRead.Document);
+                historyChanged |= MarkUnusualChanges(pendingRead.Document);
                 DateTime lastVerifiedFinishedUtc;
                 snapshot.LastVerifiedFinishedUtc = TryReadLastVerifiedFinishedUtc(
                     lastSuccessRead.Document,
@@ -2027,10 +2046,150 @@ namespace ResticBackuper.Dashboard
             {
                 return;
             }
+            ShowAsReviewed(snapshot);
+        }
+
+        internal const string PendingAnomalyReviewName = "anomaly-pending.json";
+        internal const string PendingAnomalyReviewSchema = "ResticBackuper.PendingAnomalyReview.v1";
+
+        // A run that stopped before it could begin (a missing program file, a setting that can't be read) is a failed run, but
+        // says nothing about where the backups are or how they are set up.
+        private static bool StoppedBeforeStart(IDictionary<string, object> status)
+        {
+            return status != null && GetBool(status, "stopped_before_start", false);
+        }
+
+        // Unusual changes stay a question until the person confirms them. The backup keeps its own record of them
+        // (anomaly-pending.json), so a later backup, which compares itself with the changed files and finds nothing
+        // unusual, does not make the warning go away.
+        private static void ApplyPendingAnomalyReview(
+            TelemetrySnapshot snapshot,
+            JsonReadResult pendingRead,
+            IDictionary<string, object> lastSuccess,
+            IDictionary<string, object> acknowledgement)
+        {
+            IDictionary<string, object> pending = pendingRead == null ? null : pendingRead.Document;
+            if (snapshot == null || pending == null || lastSuccess == null
+                || GetString(pending, "schema", string.Empty) != PendingAnomalyReviewSchema
+                || GetLong(pending, "schema_version", 0) != 1
+                || GetString(pending, "plan_id", string.Empty) != GetString(lastSuccess, "plan_id", string.Empty)
+                || GetString(pending, "repository_id", string.Empty) != GetString(lastSuccess, "repository_id", string.Empty))
+            {
+                return;
+            }
+            string runId = GetString(pending, "run_id", string.Empty);
+            string snapshotId = GetString(pending, "snapshot_id", string.Empty);
+            if (runId.Length == 0 || snapshotId.Length == 0)
+            {
+                return;
+            }
+
+            bool confirmed = acknowledgement != null
+                && GetString(acknowledgement, "schema", string.Empty) == EngineProfile.Current.AnomalyReviewSchema
+                && GetString(acknowledgement, "decision", string.Empty) == "approved"
+                && GetCollection(acknowledgement, "scope").Any(item => EngineProfile.Current.IsAnomalyReviewScope(
+                    Convert.ToString(item, CultureInfo.InvariantCulture)))
+                && GetString(acknowledgement, "plan_id", string.Empty) == GetString(pending, "plan_id", string.Empty)
+                && GetString(acknowledgement, "repository_id", string.Empty)
+                    == GetString(pending, "repository_id", string.Empty)
+                && ((GetString(acknowledgement, "run_id", string.Empty) == runId
+                        && GetString(acknowledgement, "snapshot_id", string.Empty) == snapshotId)
+                    || (!string.IsNullOrEmpty(pendingRead.Sha256)
+                        && GetString(acknowledgement, "backup_evidence_sha256", string.Empty) == pendingRead.Sha256));
+            if (confirmed)
+            {
+                if (snapshot.HasMaintenanceHold && snapshot.RunId == runId && !snapshot.AnomalyReviewAcknowledged)
+                {
+                    ShowAsReviewed(snapshot);
+                }
+                return;
+            }
+
+            bool earlier = runId != GetString(lastSuccess, "run_id", string.Empty);
+            snapshot.HasMaintenanceHold = true;
+            snapshot.AnomalyReviewAcknowledged = false;
+            snapshot.ReviewRunId = runId;
+            snapshot.ReviewSnapshotId = snapshotId;
+            snapshot.ReviewIsEarlierRun = earlier;
+            snapshot.MaintenanceHoldDetail = BuildChangeAnomalyDetail(pending, earlier);
+            // A backup that is running or failed, and a check-only run, keep saying so; the review stays on offer beside them.
+            if (snapshot.StateKey == "success" || snapshot.StateKey == "success_unchanged")
+            {
+                snapshot.StatusLabel = "Backup verified \u2014 review changes";
+                snapshot.StatusDetail = snapshot.MaintenanceHoldDetail;
+                snapshot.PhaseLabel = "Review changes";
+            }
+        }
+
+        private static void ShowAsReviewed(TelemetrySnapshot snapshot)
+        {
             snapshot.AnomalyReviewAcknowledged = true;
             snapshot.StatusLabel = EngineProfile.Current.AnomalyReview.StatusLabel;
             snapshot.StatusDetail = EngineProfile.Current.AnomalyReview.StatusDetail;
             snapshot.PhaseLabel = "Reviewed";
+        }
+
+        // A backup that was cut short (a shutdown, a power cut) never writes a result. Once it is judged interrupted it is
+        // listed as that; a result written for the same run replaces it, and a run that turns out to be alive takes it back.
+        private bool RecordInterruptedRuns(
+            TelemetrySnapshot snapshot,
+            IDictionary<string, object> status)
+        {
+            if (status == null)
+            {
+                return false;
+            }
+            bool changed = false;
+            // The backup after a cut-short one names it (interrupted_run), for a dashboard that wasn't open to see it.
+            IDictionary<string, object> before = GetDictionary(status, "interrupted_run");
+            DateTime startedUtc;
+            DateTime lastUpdateUtc;
+            if (before != null && TryGetUtc(before, "started_utc", out startedUtc))
+            {
+                changed |= RecordInterrupted(before, TryGetUtc(before, "last_update_utc", out lastUpdateUtc)
+                    ? (lastUpdateUtc - startedUtc).TotalSeconds
+                    : 0);
+            }
+            if (snapshot.StateKey == "interrupted")
+            {
+                changed |= RecordInterrupted(status, snapshot.Elapsed.TotalSeconds);
+            }
+            else if (snapshot.IsActive)
+            {
+                changed |= historyRecords.RemoveAll(item => item.TypeKey == "backup" && item.StateKey == "interrupted"
+                    && string.Equals(item.RunId, snapshot.RunId, StringComparison.OrdinalIgnoreCase)) > 0;
+            }
+            return changed;
+        }
+
+        private bool RecordInterrupted(IDictionary<string, object> document, double seconds)
+        {
+            RunMetricRecord metric = CreateMetric(document, "backup", "interrupted", false);
+            if (metric == null || historyRecords.Any(item => item.TypeKey == "backup" && item.StateKey != "interrupted"
+                && string.Equals(item.RunId, metric.RunId, StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+            metric.DurationSeconds = Clamp(seconds, 0, MaximumEtaSeconds * 2);
+            metric.FinishedUtc = metric.StartedUtc.AddSeconds(metric.DurationSeconds);
+            return UpsertMetric(metric);
+        }
+
+        // The run whose changes are waiting keeps its mark in Activity, also when its own status was never read here.
+        private bool MarkUnusualChanges(IDictionary<string, object> pending)
+        {
+            string runId = pending == null ? string.Empty : GetString(pending, "run_id", string.Empty);
+            bool changed = false;
+            foreach (RunMetricRecord record in historyRecords)
+            {
+                if (runId.Length > 0 && record.TypeKey == "backup" && !record.UnusualChanges
+                    && string.Equals(record.RunId, runId, StringComparison.OrdinalIgnoreCase))
+                {
+                    record.UnusualChanges = true;
+                    changed = true;
+                }
+            }
+            return changed;
         }
 
         private TelemetrySnapshot BuildBackupSnapshot(
@@ -2181,7 +2340,7 @@ namespace ResticBackuper.Dashboard
             snapshot.HasMaintenanceHold = terminalSuccess
                 && GetBool(document, "maintenance_hold", false);
             snapshot.MaintenanceHoldDetail = snapshot.HasMaintenanceHold
-                ? BuildChangeAnomalyDetail(document)
+                ? BuildChangeAnomalyDetail(document, false)
                 : string.Empty;
             snapshot.CancelOutcome = CleanIdentifier(
                 GetString(document, "cancel_outcome", string.Empty),
@@ -2205,6 +2364,8 @@ namespace ResticBackuper.Dashboard
             snapshot.SnapshotId = GetString(document, "snapshot_id", string.Empty);
             if (snapshot.HasMaintenanceHold)
             {
+                snapshot.ReviewRunId = snapshot.RunId;
+                snapshot.ReviewSnapshotId = snapshot.SnapshotId;
                 snapshot.StatusLabel = "Backup verified — review changes";
                 snapshot.PhaseLabel = "Review changes";
             }
@@ -2326,6 +2487,22 @@ namespace ResticBackuper.Dashboard
             {
                 return "Getting ready: opening the backup location and listing your protected folders.";
             }
+            if (snapshot.StateKey == "checking_repository_storage")
+            {
+                return "Checking that the backup drive and folder are ready.";
+            }
+            if (snapshot.StateKey == "preflighting_sources")
+            {
+                return "Checking your protected folders before reading them.";
+            }
+            if (snapshot.StateKey == "authenticating_repository")
+            {
+                return "Opening your backups before reading your files.";
+            }
+            if (snapshot.StateKey == "verifying_repository_storage")
+            {
+                return "Checking the saved backup once more.";
+            }
             if (snapshot.StateKey == "verifying_snapshot")
             {
                 return "Making sure the new backup was saved correctly.";
@@ -2386,13 +2563,27 @@ namespace ResticBackuper.Dashboard
                     return "The backup stopped because of an unexpected problem. Your earlier backups are not affected.";
                 case "cooperative_cancellation_failed":
                     return "Rewindle couldn\u2019t stop the backup cleanly, so it ended without a result. Your earlier backups are not affected.";
+                case "repository_missing":
+                    return "Rewindle couldn\u2019t find your backups where they belong. If their folder was renamed or moved, put it back, then try again.";
+                case "state_low_space":
+                    return "The drive where Rewindle keeps its working files is almost full. Free up some space on it, then try again.";
+                case "program_file_missing":
+                    return "A file Rewindle needs is missing, so the backup couldn\u2019t start. Antivirus software sometimes removes one. "
+                        + EngineProfile.Current.ReinstallAdvice();
+                case "configuration_unavailable":
+                    return "Rewindle couldn\u2019t read its backup settings, so the backup didn\u2019t start. "
+                        + EngineProfile.Current.ReinstallAdvice();
+                case "unfinished_change":
+                    return "An earlier change to your backup setup was cut short, so backups wait until it is repaired. Choose the repair Rewindle offers, or save a problem report in Settings.";
                 default:
                     return string.Empty;
             }
         }
 
+        // `earlier` says the backup the changes were found in is not the latest one.
         private static string BuildChangeAnomalyDetail(
-            IDictionary<string, object> document)
+            IDictionary<string, object> document,
+            bool earlier)
         {
             IDictionary<string, object> anomaly = GetDictionary(document, "change_anomaly");
             IDictionary<string, object> measurements = GetDictionary(anomaly, "measurements");
@@ -2418,8 +2609,17 @@ namespace ResticBackuper.Dashboard
             string measurementsText = evidence.Count == 0
                 ? "an unusually large number of changes"
                 : string.Join(", ", evidence.Take(3).ToArray());
-            return "This backup was saved and checked, but much more changed than usual (" + measurementsText + ")."
-                + EngineProfile.Current.AnomalyReview.HoldDetailSuffix;
+            DateTime finishedUtc;
+            string subject = !earlier ? "This backup"
+                : TryGetUtc(document, "finished_utc", out finishedUtc)
+                    ? "The backup of " + FormatOffsiteTime(finishedUtc)
+                    : "An earlier backup";
+            DateTime beforeUtc;
+            string lastBefore = TryGetUtc(GetDictionary(document, "before"), "finished_utc", out beforeUtc)
+                ? " The last backup before these changes finished " + FormatOffsiteTime(beforeUtc) + "."
+                : string.Empty;
+            return subject + " was saved and checked, but much more changed than usual (" + measurementsText + ")."
+                + lastBefore + EngineProfile.Current.AnomalyReview.HoldDetailSuffix;
         }
 
         private static string BuildSourceFingerprint(IDictionary<string, object> document)
@@ -2969,7 +3169,8 @@ namespace ResticBackuper.Dashboard
                 && left.SourceFingerprint == right.SourceFingerprint
                 && left.FilesNew == right.FilesNew
                 && left.FilesChanged == right.FilesChanged
-                && left.FilesUnmodified == right.FilesUnmodified;
+                && left.FilesUnmodified == right.FilesUnmodified
+                && left.UnusualChanges == right.UnusualChanges;
         }
 
         private RunMetricRecord CreateBackupMetric(IDictionary<string, object> document)
@@ -3053,6 +3254,8 @@ namespace ResticBackuper.Dashboard
                 metric.FilesChanged = filesChanged;
                 metric.FilesUnmodified = filesUnmodified;
             }
+            metric.UnusualChanges = string.Equals(typeKey, "backup", StringComparison.Ordinal)
+                && GetBool(document, "maintenance_hold", false);
             return metric;
         }
 
@@ -3078,7 +3281,8 @@ namespace ResticBackuper.Dashboard
                     FinishedUtc = item.FinishedUtc,
                     FilesNew = item.FilesNew,
                     FilesChanged = item.FilesChanged,
-                    FilesUnmodified = item.FilesUnmodified
+                    FilesUnmodified = item.FilesUnmodified,
+                    UnusualChanges = item.UnusualChanges
                 })
                 .ToList();
         }
@@ -3103,6 +3307,8 @@ namespace ResticBackuper.Dashboard
                     return "Cancelled";
                 case "cancel_failed":
                     return "Cancellation failed";
+                case "interrupted":
+                    return "Interrupted";
                 default:
                     return state;
             }
@@ -3163,6 +3369,10 @@ namespace ResticBackuper.Dashboard
                 value["files_new"] = metric.FilesNew;
                 value["files_changed"] = metric.FilesChanged;
                 value["files_unmodified"] = metric.FilesUnmodified;
+            }
+            if (metric.UnusualChanges)
+            {
+                value["unusual_changes"] = true;
             }
             return value;
         }
@@ -3239,6 +3449,7 @@ namespace ResticBackuper.Dashboard
                     metric.FilesChanged = filesChanged;
                     metric.FilesUnmodified = filesUnmodified;
                 }
+                metric.UnusualChanges = GetBool(value, "unusual_changes", false);
                 result.Add(metric);
             }
             preservedHistoryRecords = preserved;
@@ -4353,6 +4564,7 @@ namespace ResticBackuper.Dashboard
         public long FilesNew { get; set; }
         public long FilesChanged { get; set; }
         public long FilesUnmodified { get; set; }
+        public bool UnusualChanges { get; set; }
 
         public RunMetricRecord()
         {

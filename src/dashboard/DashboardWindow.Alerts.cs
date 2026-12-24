@@ -156,6 +156,13 @@ namespace ResticBackuper.Dashboard
             inputs.FailedInARow = FailedBackupCounter.CountInARow(history, verified);
             inputs.FailedRunHasDetails = failedRunHasDetails;
             inputs.Explanation = MissedRunExplainer.Explain(facts);
+            inputs.DriveReady = currentSourceConfiguration != null && repositoryVolumeRead
+                ? (bool?)(repositoryVolumeReady && repositoryFolderPresent)
+                : null;
+            inputs.LatestRunMissedDrive = snapshot != null && snapshot.IsFailure &&
+                (snapshot.FailureCode == "repository_storage_unavailable" ||
+                    snapshot.FailureCode == "volume_identity_mismatch" ||
+                    snapshot.FailureCode == "repository_missing");
             return inputs;
         }
 

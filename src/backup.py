@@ -86,6 +86,10 @@ STORAGE_RECHECK_PHASES = frozenset(
 )
 # Less free space than this and Restic can't write its next pack file, cache entry or restored test file.
 MINIMUM_WORKING_FREE_BYTES = 512 * 1024**2
+# The states a run ends in. status.json left in any other one belongs to a run that was cut short.
+FINAL_RUN_STATES = frozenset(
+    {"success", "success_unchanged", "failed", "partial", "cancelled", "cancel_failed"}
+)
 BACKUP_APP_NAME = "ResticBackuper"
 BACKUP_APP_VERSION = "0.1.0-alpha.8"
 MAX_PRIOR_SUCCESS_BYTES = 4 * 1024 * 1024
@@ -969,6 +973,25 @@ def restic_reason(stderr: str) -> str:
     return "\n".join(lines).strip()
 
 
+def interrupted_run(status_path: Path) -> dict[str, str] | None:
+    """The backup before this one, when it never wrote a result (a shutdown or a power cut).
+
+    The caller holds the run lock, so no backup is still running: a status that says so was left behind. This run
+    replaces that status, so it names the run for a dashboard that wasn't open to see it.
+    """
+    try:
+        previous = json.loads(status_path.read_text(encoding="utf-8"))
+        written = datetime.fromtimestamp(status_path.stat().st_mtime, timezone.utc)
+    except (OSError, OverflowError, UnicodeError, ValueError):
+        return None
+    if not isinstance(previous, dict):
+        return None
+    state, run_id, started = (previous.get(key) for key in ("state", "run_id", "started_utc"))
+    if not all(isinstance(value, str) for value in (state, run_id, started)) or state in FINAL_RUN_STATES:
+        return None
+    return {"run_id": run_id, "started_utc": started, "last_update_utc": _utc_text(written)}
+
+
 def authenticate_repository_id(
     config: dict[str, Any],
     recorded_repository_id: str | None,
@@ -1179,6 +1202,8 @@ def _run_locked(
         # compares its files with (earlier_generation_parent): its snapshot ID
         # and generation. None for every other run.
         "earlier_generation_parent": None,
+        # The run before this one, when it was cut short (see interrupted_run).
+        "interrupted_run": interrupted_run(status_path),
         # The WSL links and special files this run leaves out because Restic
         # cannot store them, and those it could not (unarchivable_exclusions).
         "unarchivable_links": None,
@@ -1994,6 +2019,7 @@ def record_start_failure(
             else RunLock(state_directory / "run.lock")
         )
         with lock:
+            record["interrupted_run"] = interrupted_run(status_path)
             atomic_write_json(status_path, record)
     except Exception:
         pass

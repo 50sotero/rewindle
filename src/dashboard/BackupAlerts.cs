@@ -438,7 +438,7 @@ namespace ResticBackuper.Dashboard
             if (run != null)
             {
                 string state = run.StateKey ?? string.Empty;
-                if (state == "failed" || state == "partial")
+                if (state == "failed" || state == "partial" || state == "interrupted")
                 {
                     return Make(MissedRunKind.RanAndFailed, MissedRunTone.Danger, FailedBackupCounter.StartedUtc(run), null, drive, facts);
                 }
@@ -637,7 +637,7 @@ namespace ResticBackuper.Dashboard
                 {
                     continue;
                 }
-                if (state == "failed" || state == "partial")
+                if (state == "failed" || state == "partial" || state == "interrupted")
                 {
                     count++;
                     continue;
@@ -669,6 +669,10 @@ namespace ResticBackuper.Dashboard
         public int FailedInARow { get; set; }
         public bool FailedRunHasDetails { get; set; }
         public MissedRunExplanation Explanation { get; set; }
+        // Whether the backup drive and folder answer, or null while that is not known.
+        public bool? DriveReady { get; set; }
+        // The latest run failed because they did not.
+        public bool LatestRunMissedDrive { get; set; }
     }
 
     internal sealed class BackupAlertNotification
@@ -891,6 +895,8 @@ namespace ResticBackuper.Dashboard
         private long episodeStartedAt;
         private bool scheduleUnreadable;
         private long scheduleUnreadableSince;
+        // The backup drive was seen missing and has not been told as back.
+        private bool driveAway;
 
         internal BackupAlertMonitor(BackupAlertStore store, bool notificationsAllowed)
             : this(
@@ -981,6 +987,11 @@ namespace ResticBackuper.Dashboard
                 // The schedule reads as on: a pause the person made in Rewindle has ended, and a later pause, made anywhere, is news.
                 store.SetUserPaused(false);
             }
+            BackupAlertNotification back = NoteDrive(inputs, presence);
+            if (back != null)
+            {
+                return back;
+            }
             if (current.Level == BackupAlertLevel.None)
             {
                 episodeKey = string.Empty;
@@ -1025,6 +1036,51 @@ namespace ResticBackuper.Dashboard
             }
             RememberTold(current.EpisodeKey);
             return current.ToNotification(utcNow(), TimeZoneInfo.Local);
+        }
+
+        // The drive that was missing is back while a backup is waiting for it: say so once, so the person can run it now
+        // instead of waiting for the next scheduled time.
+        private BackupAlertNotification NoteDrive(BackupAlertInputs inputs, BackupAlertPresence presence)
+        {
+            if (inputs == null || !inputs.DriveReady.HasValue)
+            {
+                return null;
+            }
+            if (!inputs.DriveReady.Value)
+            {
+                driveAway = true;
+                return null;
+            }
+            if (!driveAway || inputs.RunActive || !inputs.StatusReadable)
+            {
+                return null;
+            }
+            bool overdue = inputs.Freshness != null && inputs.Freshness.State == BackupFreshnessState.Overdue;
+            if (!overdue && !inputs.LatestRunMissedDrive)
+            {
+                driveAway = false;
+                return null;
+            }
+            // Nobody at the PC: it waits for them.
+            if (!notificationsAllowed || presence == null || presence.Quiet || !presence.UserActive)
+            {
+                return null;
+            }
+            driveAway = false;
+            string key = "drive|" + AlertWording.VerifiedKey(inputs.LastVerifiedUtc);
+            if (store.WasTold(key))
+            {
+                return null;
+            }
+            RememberTold(key);
+            if (presence.WindowInFront || !store.Notify)
+            {
+                return null;
+            }
+            return new BackupAlertNotification(
+                "Your backup drive is back",
+                "A backup is waiting. Open Rewindle and choose Back up now.",
+                false);
         }
 
         // Edit schedule just saved, and read back, the schedule turned off. The pause is the person's own until a schedule read
@@ -1083,7 +1139,7 @@ namespace ResticBackuper.Dashboard
         internal const int MaximumBytes = 16 * 1024;
         private const string TimeFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'";
         private static readonly Regex KeyPattern = new Regex(
-            @"^(overdue|paused|failing|clock|schedule)\|[0-9A-Za-z:.\-]{1,64}$",
+            @"^(overdue|paused|failing|clock|schedule|drive)\|[0-9A-Za-z:.\-]{1,64}$",
             RegexOptions.CultureInvariant);
 
         private enum LoadOutcome

@@ -35,6 +35,10 @@ namespace ResticBackuper.Dashboard
         public string SnapshotId { get; set; }
         public string Failure { get; set; }
         public string Remediation { get; set; }
+        // Something worth knowing about a run that did not fail: it changed far more than usual.
+        public string Note { get; set; }
+        // Restic's own reason for stopping, as it logged it, or empty.
+        public string ResticReason { get; set; }
         public string LogPath { get; set; }
         public IList<string> AffectedPaths { get; set; }
         public IList<string> Events { get; set; }
@@ -65,6 +69,8 @@ namespace ResticBackuper.Dashboard
                 value.AppendLine("Detail: " + Failure);
             if (!string.IsNullOrWhiteSpace(Remediation))
                 value.AppendLine("Suggested action: " + Remediation);
+            if (!string.IsNullOrWhiteSpace(Note))
+                value.AppendLine("Note: " + Note);
             if (AffectedPaths != null && AffectedPaths.Count > 0)
             {
                 value.AppendLine("Affected paths:");
@@ -96,6 +102,8 @@ namespace ResticBackuper.Dashboard
         private const int MaximumEvents = 250;
         private const int MaximumEventCharacters = 2000;
         private const int MaximumAffectedPaths = 50;
+        // Lines that are not JSON (warnings and errors in Restic's own words) kept from the step that failed.
+        private const int MaximumPlainLines = 8;
         private const string PartialLogNote =
             "Part of this log could not be read, so some events may be missing.";
 
@@ -124,6 +132,10 @@ namespace ResticBackuper.Dashboard
                 SnapshotId = run.SnapshotDisplay == "-" ? string.Empty : run.SnapshotDisplay,
                 Failure = string.Empty,
                 Remediation = string.Empty,
+                Note = run.UnusualChanges
+                    ? "This backup changed far more than usual. If you didn\u2019t expect that, check your folders, and restore what you need from a backup made before it."
+                    : string.Empty,
+                ResticReason = string.Empty,
                 AffectedPaths = new List<string>(),
                 Events = new List<string>(),
                 LogNote = string.Empty
@@ -163,6 +175,17 @@ namespace ResticBackuper.Dashboard
                 ApplyLog(details, logPath);
             }
             details.Remediation = Remediation(details.FailureCode, details.Phase, configuration.RepositoryAccess);
+            if (!run.Success && details.ResticReason.Length > 0 &&
+                details.Failure.IndexOf(details.ResticReason, StringComparison.Ordinal) < 0)
+            {
+                details.Failure = (details.Failure.Length == 0 ? string.Empty : details.Failure.TrimEnd('.') + ". ")
+                    + "Restic said: " + details.ResticReason;
+            }
+            if (run.StateKey == "interrupted")
+            {
+                details.Failure = "The backup stopped partway and no result was saved.";
+                details.Remediation = "Shutting down, restarting or losing power during a backup does this. Your earlier backups are not affected. Choose Back up now to run it again.";
+            }
             return details;
         }
 
@@ -231,11 +254,37 @@ namespace ResticBackuper.Dashboard
                         false))
                     {
                         string line;
+                        Queue<string> plain = new Queue<string>();
                         while ((line = reader.ReadLine()) != null)
                         {
                             if (line.Length == 0 || line.Length > 1024 * 1024) continue;
                             IDictionary<string, object> document = TryParseObject(line);
-                            if (document == null) continue;
+                            if (document == null)
+                            {
+                                string text = CleanDetail(line);
+                                if (text.Length == 0) continue;
+                                plain.Enqueue(text);
+                                if (plain.Count > MaximumPlainLines) plain.Dequeue();
+                                continue;
+                            }
+                            // What was said before a step that went on is not why the run failed; before the failure it is.
+                            string wrapperEvent = ReadString(document, "wrapper_event");
+                            if (wrapperEvent == "failure")
+                            {
+                                foreach (string said in plain)
+                                {
+                                    if (said.StartsWith("Fatal:", StringComparison.Ordinal) && details.ResticReason.Length == 0)
+                                        details.ResticReason = said;
+                                    events.AddLast(LimitEvent(said));
+                                    if (events.Count > MaximumEvents)
+                                    {
+                                        events.RemoveFirst();
+                                        details.EventsTruncated = true;
+                                    }
+                                }
+                                lastWasProgress = false;
+                            }
+                            if (wrapperEvent.Length > 0) plain.Clear();
                             ApplyLogIdentity(details, document);
                             bool progress;
                             string display = FormatEvent(details, document, out progress);
@@ -304,6 +353,10 @@ namespace ResticBackuper.Dashboard
                     ReadString(document, "snapshot_id"), details.SnapshotId);
             }
             string messageType = ReadString(document, "message_type");
+            if (messageType == "exit_error")
+            {
+                details.ResticReason = CleanDetail(ReadString(document, "message"));
+            }
             if (messageType == "error")
             {
                 AddAffectedPath(details, ReadString(document, "item"));
@@ -348,6 +401,10 @@ namespace ResticBackuper.Dashboard
                     ReadString(document, "path"));
                 return prefix + "error: " + message +
                     (string.IsNullOrWhiteSpace(item) ? string.Empty : "  [" + item + "]");
+            }
+            if (messageType == "exit_error")
+            {
+                return prefix + "error: " + CleanDetail(ReadString(document, "message"));
             }
             if (messageType == "summary")
             {
@@ -459,6 +516,16 @@ namespace ResticBackuper.Dashboard
                     return "Don't delete or move anything in the backup folder. Open the Restore page, choose Check recovery readiness, and if it reports a problem use Save problem report in Settings.";
                 case "restore_canary_failed":
                     return "Open the Restore page and choose Check recovery readiness to find out why the restore test failed.";
+                case "repository_missing":
+                    return "Put the backup folder back where it was if it was renamed or moved (in Google Drive, check you're signed in to the same account), then choose Back up now.";
+                case "state_low_space":
+                    return "Free up space on the drive where Rewindle keeps its working files, usually C:, then choose Back up now.";
+                case "program_file_missing":
+                    return EngineProfile.Current.ReinstallAdvice() + " If antivirus software removed the file, allow Rewindle's folder in it too.";
+                case "configuration_unavailable":
+                    return EngineProfile.Current.ReinstallAdvice();
+                case "unfinished_change":
+                    return "Choose the repair Rewindle offers, then Back up now. If it offers none, use Save problem report in Settings.";
                 case "cooperative_cancellation":
                     return "Nothing to repair. Choose Back up now when you want to run it again.";
             }
@@ -716,6 +783,8 @@ namespace ResticBackuper.Dashboard
                 attention.Children.Add(Callout("What happened", details.Failure, palette.Danger));
             if (!string.IsNullOrWhiteSpace(details.Remediation))
                 attention.Children.Add(Callout("Suggested next step", details.Remediation, palette.Warning));
+            if (!string.IsNullOrWhiteSpace(details.Note))
+                attention.Children.Add(Callout("Unusual changes", details.Note, palette.Warning));
             if (details.AffectedPaths.Count > 0)
             {
                 Border paths = Card();
@@ -741,6 +810,7 @@ namespace ResticBackuper.Dashboard
             }
             if (string.IsNullOrWhiteSpace(details.Failure) &&
                 string.IsNullOrWhiteSpace(details.Remediation) &&
+                string.IsNullOrWhiteSpace(details.Note) &&
                 details.AffectedPaths.Count == 0)
             {
                 attention.Children.Add(Callout(

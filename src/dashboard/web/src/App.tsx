@@ -767,7 +767,8 @@ function ActivityHistory({ state, send, view, setView, openRunDetails, openResto
         owner: run.success || run.files > 0 || run.processedBytes > 0 ? `${run.filesDisplay} files · ${run.processedDisplay}` : '—',
         // What the backup found, under the figures; a run without the counts has no second line rather than a zero.
         ownerNote: run.changesDisplay || undefined,
-        ...(by ? { quiet: true, statusNote: 'Resolved', statusHint: `${resolvedByText(by)}, so this run needs nothing from you.` } : {}) };
+        ...(by ? { quiet: true, statusNote: 'Resolved', statusHint: `${resolvedByText(by)}, so this run needs nothing from you.` }
+          : run.unusualChanges ? { statusNote: 'Unusual changes', statusHint: 'Far more changed in this backup than usual. Open details for more.' } : {}) };
     });
   }, [history, resolved, query, sort, from, to]);
   // "Problems" only while something is still open; once a later backup put every one right they are a record, and the chip says so.
