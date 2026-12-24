@@ -36,6 +36,7 @@ namespace Rewindle.Setup
             "openDashboard",
             "saveRecoveryKeyCopy",
             "showRecoveryKey",
+            "setRecoveryKeySettled",
             "copyText",
             "openUrl",
             "setZoom",

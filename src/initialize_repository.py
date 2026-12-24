@@ -445,7 +445,10 @@ def main(argv: list[str] | None = None) -> int:
     secure_directory(state)
     with RunLock(state / "run.lock"):
         validate_repository_volume(config)
-        ensure_free_space(config)
+        # Backups already here are connected even when the drive is nearly full (a backup still refuses to run until there
+        # is room); starting new ones needs the room.
+        if not (repository / "config").is_file():
+            ensure_free_space(config)
 
         repository.mkdir(parents=True, exist_ok=True)
         config_file = repository / "config"
@@ -587,6 +590,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # The installer reads this stream as UTF-8: the reason a run failed reaches Setup's technical detail from it.
+    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     try:
         raise SystemExit(main())
     except Exception as error:

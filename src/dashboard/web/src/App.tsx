@@ -5,7 +5,7 @@ import {
   HardDrive, Clock3, LockKeyhole, LockKeyholeOpen, Check, X, Play, Pause,
   Search, Sun, Moon, Monitor, CloudCheck, ArchiveRestore,
   Files, Gauge, Database, CircleAlert, CircleCheck, Activity, ListChecks, TriangleAlert, Info, OctagonAlert, Copy,
-  Type as TextSize, Keyboard, Bell,
+  Type as TextSize, Keyboard, Bell, KeyRound,
 } from 'lucide-react';
 import SidebarNav from '@/components/primitives/SidebarNav';
 import TaskRows, { type TaskRow } from '@/components/primitives/TaskRows';
@@ -974,6 +974,7 @@ function SettingsPage({ state, send, openCleanUpDialog, stale = false }: {
           <Button size="sm" onClick={() => send('refresh')}><RefreshCw size={13} />Try again</Button>
         </div> : <><p className="muted-copy">Next: {formatWhen(state.schedule.nextRunAt, usableLocale(state.locale), state.schedule.nextRun)}</p>{state.schedule.clockChange && <p className="muted-copy schedule-clock-change">{state.schedule.clockChange}</p>}<details className="inline-details"><summary>Run conditions</summary><p className="muted-copy">{state.schedule.detail}</p></details></>}
         <ScheduleNotice notice={state.schedule.notice} className="schedule-notice-slot" /></div><div className="setting-controls"><Action state={state} send={send} command="editSchedule" quiet={quiet} /></div></section>
+      {state.repository.recoveryKeyPath && <RecoveryKeySetting path={state.repository.recoveryKeyPath} send={send} />}
       {state.alerts && <AlertsSetting alerts={state.alerts} send={send} />}
       <RetentionCard state={state} send={send} openDialog={openCleanUpDialog} quiet={quiet} />
     </div><div className="settings-notes">
@@ -1005,6 +1006,15 @@ function SettingsPage({ state, send, openCleanUpDialog, stale = false }: {
       <AboutSection state={state} send={send} />
     </div></section>
   </>;
+}
+
+// Settings > Backup plan > Recovery key: where it was saved, and the reminder that it must also be kept away from this PC (Setup says
+// so once; this is where it can be found again). Shown only when the host names a key, so only for backups with a password.
+function RecoveryKeySetting({ path, send }: { path: string; send: Send }) {
+  return <section className="surface setting-row wide-row"><div className="setting-copy"><h3 className="info-heading"><KeyRound size={15} />Recovery key</h3>
+    <p className="muted-copy">The only way to open your backups if this PC is lost, broken or reset. Keep a copy away from this PC, like on a USB drive or in a password manager.</p>
+    <p className="muted-copy path-copy">{path}</p></div>
+    <div className="setting-controls"><Button size="sm" onClick={() => send('showRecoveryKey')}><ArrowUpRight size={13} aria-hidden="true" />Show in folder</Button></div></section>;
 }
 
 // Settings > Backup plan > Backup alerts: which Windows notifications Rewindle shows: all of them (each backup starting and being

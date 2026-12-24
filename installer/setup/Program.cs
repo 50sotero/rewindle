@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Threading;
 using System.Windows;
@@ -51,6 +52,15 @@ namespace Rewindle.Setup
                 }
             }
 
+            // Setup installs for the account it runs as. Started as another one (Run as administrator with someone else's
+            // password), it would protect and back up that account's folders instead of the signed-in person's.
+            string otherAccount = DifferentFromSignedInUser();
+            if (otherAccount != null)
+            {
+                MessageBox.Show(otherAccount, "Rewindle Setup", MessageBoxButton.OK, MessageBoxImage.Information);
+                return 1;
+            }
+
             // One Setup at a time for each person: a second start brings the first one forward.
             bool createdNew;
             Mutex instance = new Mutex(true, InstanceName, out createdNew);
@@ -81,6 +91,7 @@ namespace Rewindle.Setup
                     SetupLog.Write("Windows did not accept the restricted DLL search order; DLLs may still be looked for next to this program.");
                 }
                 SetupWorkspace.SweepStale(temp);
+                SetupWorkspace.SweepStale(SetupWorkspace.ProgressParent());
                 workspace = SetupWorkspace.Create();
                 SetupLog.Write("Working in " + workspace.Root);
 
@@ -172,6 +183,64 @@ namespace Rewindle.Setup
             }
             return 0;
         }
+
+        // What to tell the person when Setup runs as an account other than the one signed in to Windows, or null when it is the
+        // same one or Windows won't say.
+        private static string DifferentFromSignedInUser()
+        {
+            try
+            {
+                string user = SessionText(WtsUserName);
+                if (string.IsNullOrEmpty(user))
+                {
+                    return null;
+                }
+                string domain = SessionText(WtsDomainName);
+                NTAccount signedIn = string.IsNullOrEmpty(domain) ? new NTAccount(user) : new NTAccount(domain, user);
+                using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+                {
+                    if (identity.User.Equals(signedIn.Translate(typeof(SecurityIdentifier))))
+                    {
+                        return null;
+                    }
+                    return "Setup is running as " + identity.Name + ", but " + signedIn.Value + " is signed in to Windows. " +
+                        "Rewindle would back up the wrong account’s files.\n\nOpen Setup again the usual way, without “Run as administrator” or “Run as different user”.";
+                }
+            }
+            catch (Exception)
+            {
+                // An account Windows can't look up is not a reason to stop.
+                return null;
+            }
+        }
+
+        private const int WtsUserName = 5;
+        private const int WtsDomainName = 7;
+
+        // Text about this program's own Windows session.
+        private static string SessionText(int infoClass)
+        {
+            IntPtr buffer;
+            int bytes;
+            if (!WTSQuerySessionInformation(IntPtr.Zero, -1, infoClass, out buffer, out bytes))
+            {
+                return null;
+            }
+            try
+            {
+                return Marshal.PtrToStringUni(buffer);
+            }
+            finally
+            {
+                WTSFreeMemory(buffer);
+            }
+        }
+
+        [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, EntryPoint = "WTSQuerySessionInformationW")]
+        private static extern bool WTSQuerySessionInformation(IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytes);
+
+        [DllImport("wtsapi32.dll")]
+        private static extern void WTSFreeMemory(IntPtr memory);
 
         private static void Bring(SetupWindow target)
         {

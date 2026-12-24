@@ -22,6 +22,8 @@ export function Maintenance({ wizard, onReinstall, onUninstall, openDashboard }:
   // What an uninstall keeps depends on the kind of backups: backups without a password have no recovery key to keep.
   const kept = keptWords(wizard.base?.environment.existingInstall.keptRepositoryAccess);
   const same = installed?.version && setupVersion && installed.version === setupVersion;
+  // Both choices below need this account's own approval, so for a standard account they could only fail after the prompt.
+  const account = wizard.base?.errors.find(issue => issue.code === 'account_not_administrator');
   // Windows still lists Rewindle (or its shortcut or tasks remain) but the program folder is gone: the installer reports the
   // program folder as `already_installed` only when it exists. Uninstall clears such leftovers, so the choices below still work.
   const leftoversOnly = !!installed && !(wizard.base?.errors ?? []).some(issue => issue.code === 'already_installed');
@@ -50,6 +52,12 @@ export function Maintenance({ wizard, onReinstall, onUninstall, openDashboard }:
         </div>
       )}
 
+      {account && (
+        <Callout tone="warning" icon={<TriangleAlert size={18} aria-hidden="true" />} title="This account can’t change the installation">
+          {account.message}
+        </Callout>
+      )}
+
       {unfinished && (
         <Callout tone="warning" title={`Rewindle hasn’t finished ${UNFINISHED[unfinished].doing}`}>
           {UNFINISHED[unfinished].finish} Then run Setup again. If it can’t finish, remove Rewindle from Settings › Apps › Installed apps,
@@ -63,7 +71,7 @@ export function Maintenance({ wizard, onReinstall, onUninstall, openDashboard }:
       )}
 
       <div className="choice-list">
-        <button type="button" className="choice" onClick={onReinstall} disabled={!!unfinished || busy}>
+        <button type="button" className="choice" onClick={onReinstall} disabled={!!account || !!unfinished || busy}>
           <span className="choice-icon"><RefreshCw size={18} aria-hidden="true" /></span>
           <span className="choice-text">
             <strong>Reinstall or repair <ShieldIcon size={13} /></strong>
@@ -71,7 +79,7 @@ export function Maintenance({ wizard, onReinstall, onUninstall, openDashboard }:
               : `Remove the app, then go through the setup steps again. ${kept}; your folders and schedule ${previous ? 'are filled in as they are now' : 'start from the suggestions'}.`}</span>
           </span>
         </button>
-        <button type="button" className="choice" onClick={onUninstall} disabled={!!unfinished || busy}>
+        <button type="button" className="choice" onClick={onUninstall} disabled={!!account || !!unfinished || busy}>
           <span className="choice-icon is-danger"><Trash2 size={18} aria-hidden="true" /></span>
           <span className="choice-text">
             <strong>Uninstall <ShieldIcon size={13} /></strong>

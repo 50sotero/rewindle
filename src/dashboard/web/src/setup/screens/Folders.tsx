@@ -1,7 +1,7 @@
 import { Check, Clapperboard, CloudOff, Download, FileText, Folder, FolderPlus, Image, Info, Monitor, Music, Star, X } from 'lucide-react';
 import { useId, type ComponentType } from 'react';
 import { Button } from '@/components/atoms/Button';
-import { issuesFor, type KnownFolderKey } from '../contract';
+import { issuesFor, refusedAsLink, type KnownFolderKey } from '../contract';
 import { folderName, formatBytes, formatCount, plural, samePath } from '../format';
 import { Callout, IssueList, Spinner } from '../ui';
 import { hasOnlineOnlyFiles, selectedTotal, type FolderChoice, type FolderSize, type Wizard } from '../useWizard';
@@ -53,8 +53,8 @@ export function Folders({ wizard }: { wizard: Wizard }) {
   const sizeOf = (folder: FolderChoice) => wizard.sizes[folder.path.toLowerCase()];
   // A folder setup refuses as a link (a OneDrive folder is one) stays refused however its files are kept, so its finding below
   // is the advice, not the download steps.
-  const linked = (folder: FolderChoice) => errors.some(issue => issue.code === 'source_has_reparse_point' && !!issue.path && samePath(folder.path, issue.path));
-  const placeholders = choices.folders.filter(folder => folder.selected && hasOnlineOnlyFiles(sizeOf(folder)) && !linked(folder));
+  const refused = refusedAsLink(errors);
+  const placeholders = choices.folders.filter(folder => folder.selected && hasOnlineOnlyFiles(sizeOf(folder)) && !refused.some(path => samePath(path, folder.path)));
   const checking = placeholders.some(folder => sizeOf(folder)?.placeholderPending);
   // A re-check that could not open every folder inside keeps the files it found before (see useWizard).
   const partlyChecked = !checking && placeholders.some(folder => { const size = sizeOf(folder); return !!size && size.done && (!!size.error || size.skippedFolders > 0); });
@@ -157,7 +157,11 @@ export function Folders({ wizard }: { wizard: Wizard }) {
         action={issue => {
           // A finding about one folder comes with the way out: take that folder off the list (or, for a Windows folder, untick it).
           const folder = issue.path ? choices.folders.find(item => samePath(item.path, issue.path as string)) : undefined;
-          if (!folder || !folder.selected && folder.exists) return null;
+          // An overlap with the backup location can also be settled by moving the location.
+          const move = issue.code === 'source_overlaps_repository'
+            ? <Button size="sm" className="issue-action" onClick={() => wizard.goTo('location')}>Choose another backup location</Button>
+            : null;
+          if (!folder || !folder.selected && folder.exists) return move;
           const name = folder.key ?? folderName(folder.path);
           const drop = folder.custom
             ? <Button size="sm" className="issue-action" onClick={() => wizard.actions.removeFolder(folder.path)}>Remove {name}</Button>
@@ -167,7 +171,7 @@ export function Folders({ wizard }: { wizard: Wizard }) {
           if (issue.code === 'source_vss_unsupported' && choices.vss) {
             return <div className="issue-action issue-action-group">{drop}<Button size="sm" className="issue-action" onClick={() => wizard.actions.setVss(false)}>Turn off open-file backup</Button></div>;
           }
-          return drop;
+          return move ? <div className="issue-action issue-action-group">{drop}{move}</div> : drop;
         }} />
 
       <p className="sr-only" role="status" aria-live="polite">

@@ -7,8 +7,8 @@ import { ArrowLeft, ArrowRight, Check, LayoutDashboard, RotateCcw, X } from 'luc
 import { Button } from '@/components/atoms/Button';
 import { bridge } from './bridge';
 import LoadingState from '@/components/primitives/LoadingState';
-import { issuesFor, keptWords, SCHEDULE_PATTERN, welcomeIssues } from './contract';
-import { formatBytes, formatCount, plural } from './format';
+import { issuesFor, keptWords, overlapIssues, refusedAsLink, SCHEDULE_PATTERN, welcomeIssues } from './contract';
+import { formatBytes, formatCount, plural, samePath } from './format';
 import { ConfirmDialog, ShieldIcon, Spinner } from './ui';
 import {
   CHOICE_STEPS, accessOfOperation, onlineOnlyPaths, phaseTitle, selectedPaths, selectedTotal, stepNumber, useWizard, type Screen, type Wizard,
@@ -89,6 +89,12 @@ export default function SetupApp() {
   const wizard = useWizard();
   const { screen, choices, operation } = wizard;
   const [recovery, setRecovery] = useState<RecoveryState>({ acknowledged: false, savedTo: null });
+  // Closing Setup while a new recovery key is still only on this PC asks first (the host does). The box ticked, or the last page
+  // reached, means the person has dealt with it.
+  const keySettled = recovery.acknowledged || screen === 'done';
+  useEffect(() => {
+    bridge.request('setRecoveryKeySettled', { settled: keySettled }).catch(() => undefined);
+  }, [keySettled]);
   const [confirmUninstall, setConfirmUninstall] = useState(false);
   const [confirmReinstall, setConfirmReinstall] = useState(false);
   const [confirmSkip, setConfirmSkip] = useState(false);
@@ -142,19 +148,22 @@ export default function SetupApp() {
       case 'folders': {
         const total = selectedTotal(choices!, wizard.sizes);
         const count = selectedPaths(choices!).length;
-        const errors = issuesFor(plan, 'sources').errors.length > 0;
-        const onlineOnly = onlineOnlyPaths(choices!, wizard.sizes).length > 0;
+        // An overlap with the backup location is settled on the next page (or here), so it doesn't keep the person from going there.
+        const errors = issuesFor(plan, 'sources').errors.some(issue => issue.code !== 'source_overlaps_repository');
+        // A folder setup refuses as a link says so itself, whatever is on this PC.
+        const refused = refusedAsLink(issuesFor(plan, 'sources').errors);
+        const onlineOnly = onlineOnlyPaths(choices!, wizard.sizes).some(path => !refused.some(item => samePath(item, path)));
         // The hint is read aloud as it changes, so a figure that moves while folders are measured is kept out of that (aria-hidden):
         // the Folders page says the totals once, when measuring ends.
         return {
           back: back('welcome'), next: next('location', count === 0 || errors || onlineOnly),
-          hint: count === 0 ? 'Choose at least one folder' : onlineOnly ? 'Fix the OneDrive files above to continue' : <>{total.measuring && <Spinner size={12} />}<span>{plural(count, 'folder', 'folders')}<span aria-hidden="true"> · {formatBytes(total.bytes, wizard.host?.locale)}</span></span></>,
+          hint: count === 0 ? 'Choose at least one folder' : onlineOnly ? 'Fix the OneDrive files above to continue' : errors ? 'Fix the problem above to continue' : <>{total.measuring && <Spinner size={12} />}<span>{plural(count, 'folder', 'folders')}<span aria-hidden="true"> · {formatBytes(total.bytes, wizard.host?.locale)}</span></span></>,
         };
       }
       case 'location': {
         // The installer checks every change a moment later (a PowerShell run): Next waits for that, and says so, instead of going on
         // with the last answer. A disabled Next always says why, because the finding itself can be below the fold.
-        const errors = issuesFor(plan, 'repository', 'storage_mode').errors.length > 0;
+        const errors = issuesFor(plan, 'repository', 'storage_mode').errors.length > 0 || overlapIssues(plan).length > 0;
         const checking = wizard.validation.checking;
         return {
           back: back('folders'), next: next('password', !choices?.repository || errors || checking),

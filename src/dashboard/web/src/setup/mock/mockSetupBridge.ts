@@ -384,6 +384,7 @@ export function installSetupSampleBridge(): void {
         return { saved: recoveryKeySaved, path: 'E:\\Rewindle recovery key.txt' };
       case 'setZoom':
         return { message: 'Zoom 100%' };
+      case 'setRecoveryKeySettled':
       case 'showRecoveryKey':
       case 'openDashboard':
       case 'openUrl':

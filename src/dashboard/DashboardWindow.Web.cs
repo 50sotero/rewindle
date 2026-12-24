@@ -1065,6 +1065,16 @@ namespace ResticBackuper.Dashboard
                 // Settings > About. Like the other open-location commands it takes no path from the page.
                 return OpenLicensesFolder(out error);
             }
+            if (string.Equals(command, "showRecoveryKey", StringComparison.Ordinal))
+            {
+                // Settings > Recovery key. It takes no path from the page: the configuration's own is shown.
+                if (currentSourceConfiguration == null)
+                {
+                    error = "Rewindle can't read its settings just now, so it can't show the recovery key.";
+                    return false;
+                }
+                return currentSourceConfiguration.ShowRecoveryKey(out error);
+            }
             if (string.Equals(command, "setTheme", StringComparison.Ordinal))
             {
                 DashboardThemePreference preference;
@@ -2347,6 +2357,10 @@ namespace ResticBackuper.Dashboard
             repository["repositoryAccess"] = currentSourceConfiguration == null
                 ? null
                 : currentSourceConfiguration.RepositoryAccess;
+            // Settings shows where the recovery key was saved; null without a password, or when it isn't known.
+            repository["recoveryKeyPath"] = currentSourceConfiguration == null
+                ? null
+                : currentSourceConfiguration.RecoveryKeyPath;
             return repository;
         }
 

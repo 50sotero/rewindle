@@ -555,14 +555,14 @@ console.log(JSON.stringify(report));
         self.assertIn("keptPlace(plan, preferredRepository)", choices)
         place = self.wizard[self.wizard.index("export function keptPlace("):self.wizard.index("function initialDrive(")]
         self.assertIn("isWithin(kept, myDrive)", place)
-        self.assertIn("volume.eligible && samePath(volume.root, driveRoot(kept))", place)
+        self.assertIn("(volume.eligible || volume.ineligibleReason === 'low_free_space') && samePath(volume.root, driveRoot(kept))", place)
         back = self.wizard[self.wizard.index("chooseKeptRepository: () =>"):self.wizard.index("chooseDriveFs: () =>")]
         self.assertIn("keptPlace(base, keptRepository)", back)
 
     def test_choosing_another_place_is_warned_about_with_the_way_back(self) -> None:
         self.assertIn("const keptElsewhere = !!kept && !samePath(choices.repository, kept);", self.location)
-        self.assertIn("const keptHere = !!kept && !!keptPlace(wizard.base!, kept);", self.location)
-        self.assertIn("const keptMissing = keptElsewhere && !keptHere;", self.location)
+        self.assertIn("const keptHere = !!kept && !wizard.keptAbsent && !!keptPlace(wizard.base!, kept);", self.location)
+        self.assertIn("const keptMissing = wizard.keptAbsent || (keptElsewhere && !keptHere);", self.location)
         start = self.location.index("{keptElsewhere && keptHere && (")
         block = self.location[start:self.location.index("\n      )}", start)]
         self.assertIn("onClick={() => wizard.actions.chooseKeptRepository()}>Use my earlier backups</Button>", block)
@@ -2704,7 +2704,7 @@ class PasswordWiringTests(unittest.TestCase):
     # ---- the pick
 
     def test_the_pick_is_a_choice_that_starts_as_a_password_and_survives_a_change_of_location(self) -> None:
-        self.assertIn("startBackup: true, repositoryAccess: 'password' };", self.wizard)
+        self.assertIn("startBackup: true, repositoryAccess: 'password',", self.wizard)
         self.assertIn("setRepositoryAccess: (repositoryAccess: RepositoryAccess) => {\n      update(current => ({ ...current, repositoryAccess }));", self.wizard)
         # Location changes spread the earlier choices, so the pick is kept; no other screen reads or writes it but the Password page.
         for path in (WIZARD / "screens" / "Location.tsx", WIZARD / "screens" / "Folders.tsx", WIZARD / "screens" / "Schedule.tsx"):
@@ -2728,7 +2728,7 @@ class PasswordWiringTests(unittest.TestCase):
         body = self.wizard[start:self.wizard.index("  }, [base, choices, validation.plan]);", start)]
         self.assertEqual(1, self.wizard.count("accessToSend(validation.plan, choices.repository, choices.repositoryAccess)"))
         self.assertLess(body.index("accessToSend("), body.index("bridge.request('install'"))
-        self.assertIn("choices: { ...inputsOf(choices, base), ...(repositoryAccess ? { repositoryAccess } : {}), startBackup: choices.startBackup },", body)
+        self.assertIn("choices: { ...inputsOf(choices, base), ...(repositoryAccess ? { repositoryAccess } : {}), startBackup },", body)
         self.assertIn("access: plannedAccess(validation.plan, choices.repository, choices.repositoryAccess)", body)
         # The uninstall request carries nothing of it.
         self.assertIn("await bridge.request('uninstall');", body)

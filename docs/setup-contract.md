@@ -34,7 +34,13 @@ quote). The scripts refuse a quote or NUL character in a value they pass on to a
 | `-Unattended [-ProgressPath <file>]` (install) | Required. Started unelevated it asks Windows for approval with the same account and waits | Yes | Never |
 | `-Unattended [-ProgressPath <file>]` (uninstall) | Same | Yes | Never |
 
-Without `-PlanOnly` and `-Unattended` the scripts are the interactive console installer, unchanged.
+Without `-PlanOnly` and `-Unattended` the scripts are the interactive console installer. When it starts an elevated copy
+of itself from such a run, it adds `-PauseBeforeClosing`: that copy prints a failure and, success or not, waits for Enter
+before its window closes, so it can be read. A caller never passes the switch, and `-Unattended` runs never wait.
+
+Setup backs up the account that runs it, so only an account that is itself an administrator can set Rewindle up: another
+account's password at the Windows prompt is refused (`expected_user_mismatch`). A standard account is told so before
+anything is asked for or changed (`account_not_administrator`, section 2.4).
 
 ## 2. Plan mode
 
@@ -151,7 +157,7 @@ Property by property:
 | `environment.existing_install.unfinished_change` | string or null | A change the installed Rewindle started and has not finished, while its program files are still there: `folders`, `move`, `keys` or `settings`. The engine starts no backup until it is finished, and only that installation can finish it, so offer neither Reinstall nor Uninstall; ask the person to open Rewindle and finish it first (its uninstaller refuses an unattended removal too). Once the program files are gone this is null and the warning `unfinished_change_set_aside` says what setup does instead. |
 | `environment.volumes[]` | array | Every drive letter Windows reports, in letter order (section 2.5). Strings are never null (`label` and `filesystem` are `""` when unknown). |
 | `environment.drivefs` | object | `detected` is true only for a running Google Drive for desktop with its streaming drive at `G:\My Drive`, which is the only arrangement the installer accepts. |
-| `environment.known_folders[]` | array | `key` in the order Desktop, Documents, Pictures, Music, Videos, Downloads, Favorites. `path` is null when Windows has none, `exists` says whether the folder is there, `default_selected` whether it is in `defaults.sources`. |
+| `environment.known_folders[]` | array | `key` in the order Desktop, Documents, Pictures, Music, Videos, Downloads, Favorites. `path` is null when Windows has none, `exists` says whether the folder is there, `default_selected` whether it is in `defaults.sources`. A folder OneDrive keeps as a link (inside one of the `OneDrive*` folders of the account's environment) is never selected or in `defaults.sources`, since it can't be backed up (`onedrive_folders_left_out`). |
 
 ### 2.4 Findings: errors and warnings
 
@@ -219,10 +225,11 @@ below, and the console shows the text the installer has always shown for it.
 | `repository_not_in_drivefs` | repository | Google Drive mode, but the folder is not inside `G:\My Drive`. |
 | `repository_drive_unavailable` | repository | The drive is not ready, or is not a fixed or removable drive. |
 | `repository_not_ntfs` | repository | Local mode on a drive that is not NTFS. |
-| `repository_low_space` | repository | The drive has less than `-MinimumFreeGiB` free. |
+| `repository_low_space` | repository | The drive has less than `-MinimumFreeGiB` free and the folder holds no backups yet. Backups already there are reconnected instead, with the warning `repository_low_free_space`. |
 | `repository_access_invalid` | repository | `-RepositoryAccess` is not exactly `password` or `no_password` in lower case (Windows PowerShell accepts other capitals for a parameter, but every part of Rewindle that reads the configuration refuses them). |
 | `repository_access_rotation_pending` | repository | The state folder an earlier installation kept holds an unfinished change to the keys of earlier backups (`credential-rotation.journal.json`) that this installation cannot finish: the choice is `no_password`, which only a password can finish, or it is `password` and the change belongs to other backups and could be neither finished nor put back (the initializer's exit 8). `path` is the state folder. With `no_password` the message says to finish it with a password, or to move the folder aside to start new backups without one; otherwise it says to connect the drive those backups are on and run Setup again, or move the folder aside first. |
 | `repository_password_unavailable` | repository | The choice is `password`, the recovery tools beside the backup folder record its backups as having a password (their `backup-config.json` and `recovery-manifest.json` both name this folder and agree: `resolved.existing_repository_access` is `password`), the folder holds backups (a Restic `config` file) and the stored password file (`C:\ProgramData\ResticBackuper\repository-password.dpapi.json`) is not there, so these backups can't be continued and a new password would not open them. The kept record of an earlier installation never raises it on its own: a record that names the folder as having a password counts only while the stored password file exists (`Get-KeptRepository` drops it otherwise, as it does for `kept_repository`), and with the file there nothing is unavailable; once it is dropped, the recovery tools' record decides. `path` is the backup folder. The message is "The backups in this location have a password that Rewindle doesn't have on this PC, so Setup can't continue them. Choose another location for new backups. You can still restore files from these backups with their recovery key." It is reported before anything is changed, by a plan and by an install's preflight, and it carries no "Setup undid its changes" ending. Never raised for a choice of `no_password` (the install asks the backups themselves), for backups no record describes (`existing_repository_access` is `unknown`: the install asks them, and its initializer refuses with exit 7 if they need a password this PC lacks), or when the stored password exists. |
+| `account_not_administrator` | environment | The account is not a member of Administrators (elevated or not). Plan mode reports it, and a run stops before asking Windows for approval, since only the account itself can approve. |
 | `sources_required` | sources | No source folder. |
 | `source_not_absolute` | sources | A source is not a full path. `path` is it. |
 | `source_path_invalid` | sources | A source is not a valid path. |
@@ -233,7 +240,8 @@ below, and the console shows the text the installer has always shown for it.
 | `source_whole_drive` | sources | A source is the whole of an NTFS or ReFS drive, which holds folders that no backup can open (such as System Volume Information). |
 | `source_duplicate` | sources | A source is listed twice. |
 | `sources_overlap` | sources | One source is inside another. |
-| `source_has_reparse_point` | sources | A source is, or sits below, a link or junction. OneDrive's folders are links: for a source inside this account's OneDrive the message says so. `path` is the source. |
+| `source_has_reparse_point` | sources | A source is, or sits below, a link or junction. `path` is the source. |
+| `source_in_onedrive` | sources | The same, for a folder inside one of the account's OneDrive folders (OneDrive keeps its folders as links while Files On-Demand is on). `path` is the source. |
 | `source_excluded` | sources | A source is, or is inside, something the shipped exclusion list (`excludes.txt`) leaves out, so its backup would be empty. |
 | `source_overlaps_repository` | sources | A source contains the repository or is inside it. |
 | `source_overlaps_install` | sources | A source overlaps Rewindle's own folders. |
@@ -256,6 +264,8 @@ below, and the console shows the text the installer has always shown for it.
 | --- | --- | --- |
 | `repository_on_system_disk` | repository | The repository is on the Windows drive, or on another partition of the same physical disk. |
 | `repository_exists` | repository | The folder already holds a Rewindle repository. Setup reuses it and keeps its snapshots. |
+| `repository_low_free_space` | repository | The folder already holds backups and its drive has less than `-MinimumFreeGiB` free. Setup connects to them; no backup runs until there is more free space. |
+| `onedrive_folders_left_out` | sources | One or more of the standard folders are kept by OneDrive and are left out of `defaults.sources`. The message names them. |
 | `repository_access_differs` | repository | `-RepositoryAccess` contradicts how the backups already in the folder are recorded (`resolved.existing_repository_access`): "The backups in this location were made without a password. If they still open without one, Setup stops before changing anything. Choose no password to continue them, or choose another location." (for backups made with a password: "The backups in this location were made with a password. If they still need one, Setup stops before changing anything. Choose a password to continue them, or choose another location."). An install with that choice stops before changing anything when the backups still open the recorded way, with `repository_access_mismatch` (section 3.5); backups switched by hand since the records were written go on. Only a given parameter raises it; nothing is ever switched. |
 | `left_out_kept` | sources | The backup plan being continued left folders or files out of its folders (the uninstall saved the list, `left-out.json` in the state folder) and they will stay left out. Each is checked again: one that is no longer inside a chosen folder is dropped, so it is backed up. The message gives the count; the console form names them. |
 | `left_out_unreadable` | sources | That saved list can't be read, so nothing is left out. |
@@ -367,9 +377,10 @@ The elevated script creates it. The path must satisfy all of these, or the scrip
 * `-ExpectedUserSid` is given, and is a valid SID. (When the script elevates itself it supplies the SID of the current
   account.)
 * Absolute, on a local drive, ending in `.jsonl`.
-* In a folder that is **below** the expected user's temporary folder (the file is not directly in `%TEMP%`), and every folder
+* In a folder that is **below** the expected user's temporary folder (the file is not directly in it), and every folder
   between that temporary folder and the file is **owned by the expected user's SID**. The wizard creates
-  `%TEMP%\RewindleSetup-<guid>\` unelevated, which satisfies this. The expected user's temporary folder is
+  `<profile>\AppData\Local\Temp\RewindleSetup-<guid>\` and makes the account its owner, which satisfies this even when
+  `%TEMP%` has been moved elsewhere or the wizard itself runs elevated. The expected user's temporary folder is
   `<profile>\AppData\Local\Temp` for that SID (from the Windows profile list) and, when the script runs as that user, the
   process's own `%TEMP%` if it lies inside the profile.
 * No reparse point anywhere in the path, and nothing at the path yet (create-new).
@@ -521,9 +532,11 @@ and choose **Reinstall or repair** (which runs the uninstaller first); the next 
 
 The installer reads the exit code of the engine's repository initializer (`docs/engine-contract.md`) like this: 4 or 5 is
 `repository_access_mismatch`, 6 is `repository_access_unreadable`, 7 is `repository_password_unavailable` and 8 is
-`repository_access_rotation_pending`. Each is a refusal that changes nothing and fails the phase that is running at that moment (`credential` for backups with a password,
-`repository` for backups without one). Any other exit code that is not 0 is a failure of the phase named from what is on disk
-(`credential`, `repository` or, once the backup folder holds backups, `recovery_key`), with that phase's own words. Only
+`repository_access_rotation_pending`. Each is a refusal that changes nothing and fails the phase that is running at that
+moment (`credential` for backups with a password, `repository` for backups without one). Any other exit code that is not 0
+is a failure of the phase named from what this run made on disk (`credential`, `repository` or `recovery_key`; backups that
+were in the folder before say nothing about how far it got), with that phase's own words, and `error.detail` ends with the
+initializer's own reason. Only
 `repository_password_unavailable` also has a plan and preflight form (section 2.4); the other refusals are found by asking the
 backups, which only an install does.
 
@@ -538,7 +551,7 @@ In addition to the validation codes of section 2.4, `result.error.code` can be:
 | `payload_copy_failed` | payload | Copying or checking the installed files failed. |
 | `canary_failed` | canary | The restore test file could not be prepared. |
 | `credential_failed` | credential | The repository password could not be created or stored. |
-| `repository_initialization_failed` | repository | Restic could not create or open the repository. For backups without a password, or when it is not known which kind they are, the message is "Setup could not create the backup location." |
+| `repository_initialization_failed` | repository | Restic could not create or open the repository. For backups without a password, or when it is not known which kind they are, the message is "Setup could not create the backup location."; for a folder that already held backups it is "Setup could not carry on with the backups already in this location." |
 | `repository_access_mismatch` | credential or repository | The backups in the folder are opened the other way from the one chosen or recorded (the initializer refused with exit 4 or 5: "The backups in this location are protected by a password, but you chose no password...", or the reverse; when the choice came from a record or from asking the backups, "These backups no longer match what Setup recorded for them, usually because they were changed outside Rewindle. Setup can't carry on with them here. Choose another location, or see Switching an existing backup in SECURITY.md on Rewindle's GitHub page."). Each is followed by "Setup undid its changes, and your backups were not touched." `credential` for backups with a password, `repository` for backups without one. Nothing was changed. |
 | `repository_access_unreadable` | payload, credential or repository | Setup could not open the backups in the folder to find out how (the detection in `payload`), or to continue them (the initializer's exit 6; for backups with a password also when the backups hold no key at all): "Setup couldn't open the backups in this location to continue them. Check that the backup drive or Google Drive folder is connected and available, then try again. If they still can't be opened, they may be damaged: choose another location for new backups, and keep this folder until you've checked it." followed by "Setup undid its changes, and your backups were not touched." Nothing was changed. |
 | `repository_password_unavailable` | credential | The backups in the folder have a password and this PC has no saved password that opens them (the initializer's exit 7), found after the preflight (backups no record describes, or a saved password that does not open them): "The backups in this location have a password that Rewindle doesn't have on this PC, so Setup can't continue them. Choose another location for new backups. You can still restore files from these backups with their recovery key." followed by "Setup undid its changes, and your backups were not touched." Nothing was changed, and no new password was made. A plan and the preflight raise the same code earlier for backups recorded as having a password (section 2.4), with the text alone. |
@@ -662,7 +675,8 @@ saves and a printout are the supported ways to keep it.
   install that setup starts a new, empty repository there, which needs room for a full first backup and does not show the
   earlier backups. An uninstall your wizard ran itself reports the folder it kept (`kept.repository`), read from the
   installed configuration; prefer that one in the same session. The console installer suggests the same kept folder at its
-  prompt.
+  prompt. The record does not say the backups are still there: when the plan for that folder reports `repository_low_space`,
+  they are not (the folder was deleted, or another drive has the letter now), so treat them as missing.
 * **The earlier folders and time.** When `environment.existing_install.previous_choices` is set, tick those folders
   instead of the suggested ones, take its `schedule` and `vss` where they are not null, show the folders that are not on
   this PC any more, and name before the install any that are left unticked. A folder with `;` in its path cannot be passed
@@ -674,6 +688,8 @@ saves and a printout are the supported ways to keep it.
   known, of the location), which can be chosen afterwards.
   After the removal, say that backups are off until setup finishes, in particular when the install is cancelled or
   fails and when the window is closed.
+* **A nearly full backup drive.** With the warning `repository_low_free_space` the backups there are connected but none
+  runs, so don't ask for a first backup (`-StartBackup`), and say that backups start once there is more free space.
 * **The password choice.** Offer it only when the plan's `resolved.existing_repository_access` is null (the backup folder
   holds no backups), with the sentences of section 2.8 before it and "You can't change this later for these backups.", and
   pass `-RepositoryAccess` only then; otherwise leave it out, and the installer uses the way the backups are recorded or
@@ -693,8 +709,9 @@ saves and a printout are the supported ways to keep it.
   is to go back and change the backup location, not to try again.
 * **Plan again after the user changes a choice.** A plan takes a few seconds (about three on a development machine); most of
   it is reading drives, checking signatures and hashing the payload.
-* **The progress folder.** Create `%TEMP%\RewindleSetup-<guid>\` as the unelevated user, pass
-  `-ProgressPath %TEMP%\RewindleSetup-<guid>\progress.jsonl`, read with `FileShare.ReadWrite`, and delete the folder when
+* **The progress folder.** Create `RewindleSetup-<guid>\` in the account's own temporary folder
+  (`%LOCALAPPDATA%\Temp`, not `%TEMP%`, which may be moved outside the profile), make the account its owner, pass
+  `-ProgressPath <that folder>\progress.jsonl`, read with `FileShare.ReadWrite`, and delete the folder when
   the process has exited. Use the same long or short spelling of `%TEMP%` the process sees; both are accepted.
 * **Elevation.** Start the installer elevated yourself and pass `-ExpectedUserSid` so you can tell a declined prompt (no
   process, no feed) from a failed install (a feed with a result line).

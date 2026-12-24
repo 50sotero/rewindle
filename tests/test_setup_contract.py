@@ -1128,7 +1128,7 @@ class OptionalPasswordInstallerTests(unittest.TestCase):
         self.assertIn("elseif ($phase -ceq 'recovery_key' -and $script:repositoryAccessMode -cne 'password') {", failure)
         self.assertIn("$message = 'Setup could not save the recovery tools.'", failure)
         self.assertIn("recovery_key = @('recovery_key_failed', 'Setup could not write your recovery key.')", self.installer)
-        write_error = self.catch.split('Write-Error "INSTALLATION FAILED: ', 1)[0]
+        write_error = self.catch.split('$failed = "INSTALLATION FAILED: ', 1)[0]
         self.assertIn("if ($script:repositoryAccessMode -ceq 'password') { 'Repository, recovery key, recovery tools, and ProgramData state' }", write_error)
 
 

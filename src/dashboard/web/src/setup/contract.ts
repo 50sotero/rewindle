@@ -442,6 +442,11 @@ export function planFor(plan: InstallPlan | null, repository: string): InstallPl
   return plan !== null && planned !== null && repository.length > 0 && folderKey(planned) === folderKey(repository) ? plan : null;
 }
 
+/** True when `repository` holds backups on a drive too full to back up to: Setup connects them, but nothing backs up until there is room. */
+export function lowOnSpace(plan: InstallPlan | null, repository: string): boolean {
+  return !!planFor(plan, repository)?.warnings.some(warning => warning.code === 'repository_low_free_space');
+}
+
 /**
  * What goes to the installer as `-RepositoryAccess` when Install is chosen: the person's own pick, and only for a location the latest
  * plan found with no backups in it. For backups that are already there the installer uses what it recorded for them, or finds out
@@ -536,6 +541,17 @@ export const dependsOnPassword = (issue: PlanIssue) => issue.field === 'environm
 export function passwordFindingsApply(plan: InstallPlan | null, repository: string, pick: RepositoryAccess | null | undefined): boolean {
   if (accessToSend(plan, repository, pick) === 'no_password') return false;
   return planFor(plan, repository)?.resolved.existingRepositoryAccess !== 'no_password';
+}
+
+// A protected folder that holds the backup location, or is inside it: shown where the location is chosen too, since either
+// choice can be what has to change.
+export function overlapIssues(plan: InstallPlan | null) {
+  return issuesFor(plan, 'sources').errors.filter(issue => issue.code === 'source_overlaps_repository');
+}
+
+/** The folders among these findings that the installer refuses as links (OneDrive's are), whatever is kept on this PC. */
+export function refusedAsLink(errors: PlanIssue[]): string[] {
+  return errors.flatMap(issue => (issue.code === 'source_has_reparse_point' || issue.code === 'source_in_onedrive') && issue.path ? [issue.path] : []);
 }
 
 /**

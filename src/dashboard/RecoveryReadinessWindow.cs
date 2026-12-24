@@ -48,6 +48,7 @@ namespace ResticBackuper.Dashboard
         private Button lockRepairButton;
         private Button keyRotationButton;
         private Button keyLocationButton;
+        private Button showKeyButton;
         private Button drillButton;
         private Button closeButton;
         private ProgressBar progress;
@@ -262,6 +263,13 @@ namespace ResticBackuper.Dashboard
                 keyRotationButton,
                 "Creates a new recovery key and saved password and checks both first, keeps the old ones in case something goes wrong, and finishes an interrupted key change.");
             actionBar.Children.Add(keyRotationButton);
+            // Shown once a key change has made a new recovery key, so the person can copy it over their old one.
+            showKeyButton = Button("Show recovery key", false);
+            showKeyButton.Margin = new Thickness(0, 0, 8, 0);
+            showKeyButton.Visibility = Visibility.Collapsed;
+            showKeyButton.Click += delegate { ShowNewKey(); };
+            SetActionHelp(showKeyButton, "Opens File Explorer with the new recovery key file selected.");
+            actionBar.Children.Add(showKeyButton);
             ShowKeyActions();
             closeButton = Button("Close", false);
             closeButton.IsCancel = true;
@@ -959,7 +967,8 @@ namespace ResticBackuper.Dashboard
             {
                 headline.Text = "New key created and checked";
                 headline.Foreground = palette.Success;
-                detail.Text = "The new saved password and recovery key both work. The old recovery key file is still beside the new one, and the old key still works, so you can go back if needed.";
+                detail.Text = "The new saved password and recovery key both work. Replace your old copy of the recovery key, the one you keep away from this PC, with the new one. The old key file is still beside the new one, and the old key still works, so you can go back if needed.";
+                showKeyButton.Visibility = configuration.RecoveryKeyPath == null ? Visibility.Collapsed : Visibility.Visible;
             }
             else
             {
@@ -969,6 +978,16 @@ namespace ResticBackuper.Dashboard
             }
             SetInspecting(false);
             Announce();
+        }
+
+        private void ShowNewKey()
+        {
+            string error;
+            if (!configuration.ShowRecoveryKey(out error))
+            {
+                detail.Text = error;
+                Announce();
+            }
         }
 
         private void Announce()

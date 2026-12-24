@@ -1730,7 +1730,7 @@ switch ($mode) {
             Check(BridgeProtocol.TryParseRequest("{\"type\":\"request\",\"id\":\"7\",\"command\":\"formatDisk\"}", out request) && request.Command == null, "a well-formed request for a command that is not listed is recognised as such");
             Check(BridgeProtocol.TryParseRequest("{\"type\":\"request\",\"id\":\"7\",\"command\":\"hello\"}", out request) && request.Command == "hello" && request.Payload == null, "hello is accepted");
             Check(BridgeProtocol.TryParseRequest("\"{\\\"type\\\":\\\"request\\\",\\\"id\\\":\\\"8\\\",\\\"command\\\":\\\"close\\\"}\"", out request) && request.Command == "close", "JSON inside a string is read once");
-            Equal(16, BridgeProtocol.Commands.Length, "sixteen commands");
+            Equal(17, BridgeProtocol.Commands.Length, "seventeen commands");
             Check(BridgeProtocol.Commands.Distinct().Count() == BridgeProtocol.Commands.Length, "none twice");
             Check(!BridgeProtocol.IsCommand("__proto__") && !BridgeProtocol.IsCommand("Hello") && !BridgeProtocol.IsCommand(null), "command names are exact");
         }

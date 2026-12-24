@@ -2,9 +2,10 @@ import { useState } from 'react';
 import { motion } from 'motion/react';
 import { BookOpen, Check, CalendarClock, CloudOff, KeyRound, LayoutDashboard, PlayCircle } from 'lucide-react';
 import { messageOf } from '../bridge';
-import { formatBytes, formatTime, nextRunDay, plural } from '../format';
+import { lowOnSpace } from '../contract';
+import { driveRoot, formatBytes, formatTime, nextRunDay, plural } from '../format';
 import { selectedPaths, selectedTotal, type Wizard } from '../useWizard';
-import type { RecoveryState } from './Recovery';
+import { copyPlace, type RecoveryState } from './Recovery';
 
 /** The end: what is set up, when the first backup runs, what is still to do (an unsaved recovery key), and where to find Rewindle. */
 export function Done({ wizard, recovery }: { wizard: Wizard; recovery: RecoveryState }) {
@@ -14,14 +15,18 @@ export function Done({ wizard, recovery }: { wizard: Wizard; recovery: RecoveryS
   const result = wizard.operation?.result;
   const firstBackup = wizard.operation?.phases.find(phase => phase.phase === 'first_backup');
   const started = choices.startBackup && firstBackup?.state === 'completed' && !result?.warnings.some(warning => warning.code === 'first_backup_not_started');
+  // The install asked for no first backup onto a drive short of space (runOperation): none would run until there is room.
+  const full = lowOnSpace(wizard.validation.plan, choices.repository);
   const noAutostart = !!result?.warnings.some(warning => warning.code === 'dashboard_autostart_failed');
   // An update removes the nightly Google Drive check, and Setup schedules it again; when it couldn't, its own words say so.
   const driveCheck = result?.warnings.find(warning => warning.code === 'google_drive_check_not_scheduled');
-  // "Skip for now" (or a tick without a saved copy) leaves the key only on this PC; this page is the last place to say so.
-  // Only backups that have a key can have one left unsaved: without a password there is no key, the Recovery page was never shown, and
-  // an alarm about a key that doesn't exist would have no next step.
+  // "Skip for now", or a copy that went to this PC's own drive or the backup drive, leaves the key where a lost PC or drive takes
+  // it; this page is the last place to say so. Only backups that have a key can have one left unsaved: without a password there
+  // is no key, the Recovery page was never shown, and an alarm about a key that doesn't exist would have no next step.
   const keyPath = result?.recoveryKeyPath ?? null;
-  const keyUnsaved = wizard.recoveryNeeded && !!keyPath && !recovery.savedTo && !recovery.acknowledged;
+  const cloud = choices.storageMode === 'google_drivefs_stream';
+  const place = copyPlace(recovery.savedTo, wizard.base?.environment.volumes ?? [], driveRoot(choices.repository) || choices.driveRoot);
+  const keyUnsaved = wizard.recoveryNeeded && !!keyPath && !recovery.acknowledged && (!recovery.savedTo || place === 'this-pc' || place === 'with-backups');
   const noPassword = wizard.access === 'no_password';
   const total = selectedTotal(choices, wizard.sizes);
   const when = `${nextRunDay(choices.schedule)} at ${formatTime(choices.schedule, locale)}`;
@@ -44,8 +49,11 @@ export function Done({ wizard, recovery }: { wizard: Wizard; recovery: RecoveryS
           <li>
             <span className="point-icon is-warning"><KeyRound size={18} aria-hidden="true" /></span>
             <span>
-              <strong>Your recovery key is still only on this PC.</strong> Copy <span className="inline-path">{keyPath}</span> to a USB drive or a password manager soon.
-              {' '}Without it, your backups can’t be opened if this PC is lost.
+              {place === 'with-backups'
+                ? <><strong>Your copy of the recovery key is with your backups.</strong> {cloud ? 'Anyone who gets into that Google Drive account could open them.' : 'Losing that drive loses both.'}</>
+                : <><strong>Your recovery key is still only on this PC.</strong>{place === 'this-pc' && ' The copy you saved is on this PC’s own drive.'}</>}
+              {' '}Copy <span className="inline-path">{keyPath}</span> to {place === 'with-backups' ? 'another' : 'a'} USB drive or a password manager soon.
+              {place !== 'with-backups' && ' Without it, your backups can’t be opened if this PC is lost.'}
               {' '}<button type="button" className="text-link" onClick={() => { setKeyError(null); wizard.request('showRecoveryKey').catch(error => setKeyError(messageOf(error))); }}>Show in folder</button>
               {keyError && <span role="alert"> {keyError}</span>}
             </span>
@@ -64,6 +72,7 @@ export function Done({ wizard, recovery }: { wizard: Wizard; recovery: RecoveryS
           <span className="point-icon">{started ? <PlayCircle size={18} aria-hidden="true" /> : <CalendarClock size={18} aria-hidden="true" />}</span>
           <span>
             {started ? <><strong>Your first backup has started.</strong> It copies everything once{total.measuring ? '' : ` (${formatBytes(total.bytes, locale)})`}, so a large library can take hours. You can keep using your PC, and closing this window doesn’t stop it. Open Rewindle to watch its progress.</>
+              : full ? <><strong>Backups start once there is more free space on the backup drive.</strong> Make room there, then open Rewindle and choose Back up now, or wait for the run {when}.</>
               : choices.startBackup ? <><strong>Your first backup didn’t start on its own.</strong> It will run {when}, or open Rewindle and choose Back up now.</>
                 : <><strong>Your first backup runs {when}.</strong> If your PC is off or asleep then, it runs when you next sign in. To start sooner, open Rewindle and choose Back up now.</>}
           </span>

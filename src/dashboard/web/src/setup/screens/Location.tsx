@@ -1,9 +1,9 @@
 import { Cloud, Disc3, FolderOpen, HardDrive, Info, Network, Usb } from 'lucide-react';
 import { Button } from '@/components/atoms/Button';
-import { ineligibleText, issuesFor, type PlanEnvironment, type PlanVolume } from '../contract';
-import { driveLetter, formatBytes, samePath } from '../format';
+import { ineligibleText, issuesFor, overlapIssues, planFor, type PlanEnvironment, type PlanVolume } from '../contract';
+import { driveLetter, driveRoot, formatBytes, isWithin, samePath } from '../format';
 import { Callout, IssueList, SpaceBar, Spinner } from '../ui';
-import { keptPlace, selectedTotal, type Choices, type Wizard } from '../useWizard';
+import { defaultRepositoryFor, keptPlace, selectedPaths, selectedTotal, type Choices, type Wizard } from '../useWizard';
 import { CircleCheck, TriangleAlert } from 'lucide-react';
 
 export const driveName = (volume: PlanVolume) => `${volume.label || (volume.driveType === 'removable' ? 'USB Drive' : 'Local Disk')} (${driveLetter(volume.root)})`;
@@ -34,6 +34,11 @@ export function chosenVolume(environment: PlanEnvironment, choices: Choices): Pl
     : environment.volumes.find(volume => samePath(volume.root, choices.driveRoot));
 }
 
+/** Whether the installer says the folder chosen now already holds backups, which Setup then carries on with. */
+export function holdsBackups(wizard: Wizard) {
+  return !!planFor(wizard.validation.plan, wizard.choices?.repository ?? '')?.warnings.some(warning => warning.code === 'repository_exists');
+}
+
 /** Step 2: where the backups are kept. Drives are radio cards; Google Drive for desktop is offered when it is running. */
 export function Location({ wizard }: { wizard: Wizard }) {
   const choices = wizard.choices!;
@@ -47,14 +52,25 @@ export function Location({ wizard }: { wizard: Wizard }) {
   // A disc drive or a RAM disk is never a place for backups, so it is not listed; every other drive is, with the reason when it can't be used.
   const volumes = environment.volumes.filter(volume => volume.driveType !== 'cdrom' && volume.driveType !== 'ram');
   const chosen = chosenVolume(environment, choices);
-  const anyEligible = volumes.some(volume => volume.eligible) || environment.drivefs.detected;
-  // A reinstall carries on with the backups an earlier copy kept, when their drive is there (see keptPlace). Anywhere else, Setup
-  // starts a new, empty backup, which the person should hear before it happens, with the way back.
+  // A reinstall carries on with the backups an earlier copy kept, when they are still there (see keptPlace and keptAbsent).
+  // Anywhere else, Setup starts a new, empty backup, which the person should hear before it happens, with the way back.
   const kept = wizard.keptRepository;
   const keptElsewhere = !!kept && !samePath(choices.repository, kept);
-  const keptHere = !!kept && !!keptPlace(wizard.base!, kept);
-  const keptMissing = keptElsewhere && !keptHere;
-  const earlier = warnings.some(warning => warning.code === 'repository_exists');
+  const keptHere = !!kept && !wizard.keptAbsent && !!keptPlace(wizard.base!, kept);
+  const keptMissing = wizard.keptAbsent || (keptElsewhere && !keptHere);
+  const earlier = holdsBackups(wizard);
+  // A drive short of space can't start backups, but ones already on it can still be connected. Only the installer's answer for a
+  // folder says whether there are any, so such a drive can always be chosen: it then accepts them, or refuses a new backup there.
+  const lowSpace = (volume: PlanVolume) => volume.ineligibleReason === 'low_free_space';
+  const hasKept = (volume: PlanVolume) => keptHere && lowSpace(volume) && samePath(volume.root, driveRoot(kept!));
+  const selectable = (volume: PlanVolume) => volume.eligible || lowSpace(volume);
+  const anyEligible = volumes.some(volume => volume.eligible) || earlier || keptHere || environment.drivefs.detected;
+  // A folder to protect that overlaps the backup location is a problem with this page too, not only with the folders.
+  const overlaps = overlapIssues(plan);
+  const suggestedRoot = cloud ? environment.drivefs.myDriveRoot : choices.driveRoot;
+  const suggested = suggestedRoot ? defaultRepositoryFor(suggestedRoot, wizard.base) : '';
+  const offerSuggested = !!suggested && !samePath(suggested, choices.repository)
+    && !selectedPaths(choices).some(path => isWithin(suggested, path) || isWithin(path, suggested));
   const onSystemDisk = warnings.some(warning => warning.code === 'repository_on_system_disk');
 
   return (
@@ -75,16 +91,23 @@ export function Location({ wizard }: { wizard: Wizard }) {
           const free = `${formatBytes(volume.freeBytes, locale)} free of ${formatBytes(volume.sizeBytes, locale)}`;
           const isDriveFs = environment.drivefs.detected && !!environment.drivefs.myDriveRoot && samePath(volume.root, environment.drivefs.myDriveRoot.slice(0, 3));
           return (
-            <label key={volume.root} className="drive-card" data-selected={selected} data-disabled={!volume.eligible}>
-              <input type="radio" name="backup-drive" className="sr-only" checked={selected} disabled={!volume.eligible}
-                onChange={() => wizard.actions.chooseDrive(volume.root)} aria-describedby={`drive-${volume.root[0]}-detail`} />
+            <label key={volume.root} className="drive-card" data-selected={selected} data-disabled={!selectable(volume)}>
+              <input type="radio" name="backup-drive" className="sr-only" checked={selected} disabled={!selectable(volume)}
+                onChange={() => hasKept(volume) ? wizard.actions.chooseKeptRepository() : wizard.actions.chooseDrive(volume.root)} aria-describedby={`drive-${volume.root[0]}-detail`} />
               <span className="drive-icon"><DriveIcon volume={volume} /></span>
               <span className="drive-main">
                 <span className="drive-title"><strong>{driveName(volume)}</strong><Badges volume={volume} locale={locale} /></span>
                 {volume.eligible ? (
                   <>
-                    <SpaceBar size={volume.sizeBytes} free={volume.freeBytes} adding={selected ? total.bytes : 0} label={free} />
+                    <SpaceBar size={volume.sizeBytes} free={volume.freeBytes} adding={selected && !earlier ? total.bytes : 0} label={free} />
                     <span className="drive-meta" id={`drive-${volume.root[0]}-detail`}>{free}{volume.filesystem && volume.filesystem !== 'NTFS' ? ` · ${volume.filesystem}` : ''}</span>
+                  </>
+                ) : selectable(volume) ? (
+                  <>
+                    <SpaceBar size={volume.sizeBytes} free={volume.freeBytes} adding={0} label={free} />
+                    <span className="drive-meta" id={`drive-${volume.root[0]}-detail`}>
+                      {free} · low on space. {selected && earlier ? 'Your earlier backups are on this drive.' : 'Choose it only if your backups are already on it.'}
+                    </span>
                   </>
                 ) : (
                   <span className="drive-meta" id={`drive-${volume.root[0]}-detail`}>
@@ -139,12 +162,14 @@ export function Location({ wizard }: { wizard: Wizard }) {
         <div role="alert"><Callout tone="error" title="That folder can’t be used">{wizard.notice.text}</Callout></div>
       )}
 
-      <FitCheck bytes={total.bytes} measuring={total.measuring} volume={chosen} minimumFree={minimumFree} cloud={cloud} locale={locale} onFolders={() => wizard.goTo('folders')} />
+      <FitCheck bytes={total.bytes} measuring={total.measuring} volume={chosen} minimumFree={minimumFree} cloud={cloud} locale={locale} onFolders={() => wizard.goTo('folders')} existing={earlier} />
 
       {keptMissing && (
         <div className="callout is-warning" role="status">
           <TriangleAlert size={16} aria-hidden="true" />
-          <span>Your earlier backups are at <span className="inline-path">{kept}</span>, but that drive isn’t available. Connect it and choose Look for drives again, or Setup starts a new, empty backup in the location above.</span>
+          {wizard.keptAbsent
+            ? <span>Setup can’t find your earlier backups in <span className="inline-path">{kept}</span>, and that drive is too full to start new ones. Connect the drive that holds them and choose Look for drives again, or {keptElsewhere ? 'Setup starts a new, empty backup in the location above' : 'choose another place for new backups'}.</span>
+            : <span>Your earlier backups are at <span className="inline-path">{kept}</span>, but that drive isn’t available. Connect it and choose Look for drives again, or Setup starts a new, empty backup in the location above.</span>}
           <Button size="sm" className="issue-action" disabled={wizard.refreshing} onClick={() => void wizard.actions.refreshDrives()}>Look for drives again</Button>
         </div>
       )}
@@ -157,10 +182,12 @@ export function Location({ wizard }: { wizard: Wizard }) {
       )}
 
       {/* "Already holds a backup" is good news (a reinstall carries on with it), so it is not drawn as a warning. */}
-      <IssueList errors={errors} warnings={warnings.filter(warning => warning.code !== 'repository_exists')}
+      <IssueList errors={[...errors, ...overlaps]} warnings={warnings.filter(warning => warning.code !== 'repository_exists')}
         action={issue => issue.code === 'repository_on_system_disk'
           ? <Button size="sm" className="issue-action" disabled={wizard.refreshing} onClick={() => void wizard.actions.refreshDrives()}>Look for drives again</Button>
-          : null} />
+          : issue.code === 'source_overlaps_repository' && offerSuggested
+            ? <Button size="sm" className="issue-action" onClick={() => cloud ? wizard.actions.chooseDriveFs() : wizard.actions.chooseDrive(choices.driveRoot)}>Use the suggested folder</Button>
+            : null} />
       {earlier && (
         <Callout tone="success" icon={<CircleCheck size={16} aria-hidden="true" />} title="Your earlier backups are here">
           Setup keeps them and carries on, so every earlier day stays available to restore.
@@ -185,12 +212,18 @@ export function fitOf(bytes: number, volume: PlanVolume, minimumFree: number): '
   return bytes <= room / 2 ? 'good' : bytes <= room ? 'tight' : 'short';
 }
 
-/** `onlyShort` is for Review, which repeats the check only when the folders won't fit: a line of good news there would be noise. */
-export function FitCheck({ bytes, measuring, volume, minimumFree, cloud, locale, onFolders, onlyShort }: {
-  bytes: number; measuring: boolean; volume?: PlanVolume; minimumFree: number; cloud: boolean; locale?: string; onFolders?: () => void; onlyShort?: boolean;
+/** `onlyShort` is for Review, which repeats the check only when the folders won't fit: a line of good news there would be noise.
+ *  `existing`: the folder chosen already holds backups, so only new and changed files are added. */
+export function FitCheck({ bytes, measuring, volume, minimumFree, cloud, locale, onFolders, onlyShort, existing }: {
+  bytes: number; measuring: boolean; volume?: PlanVolume; minimumFree: number; cloud: boolean; locale?: string; onFolders?: () => void; onlyShort?: boolean; existing?: boolean;
 }) {
   if (!volume) return null;
   const where = cloud ? 'Google Drive' : driveLetter(volume.root);
+  if (existing) {
+    // The folders' full size says nothing about what will be added; a nearly full drive is the installer's warning.
+    return onlyShort || volume.freeBytes < minimumFree ? null
+      : <p className="fit-line is-good"><CircleCheck size={16} aria-hidden="true" /><span>Only new and changed files are added to the backups already there, and {where} has {formatBytes(volume.freeBytes, locale)} free.</span></p>;
+  }
   if (measuring) {
     return onlyShort ? null : <p className="fit-line"><Spinner size={14} /> Measuring your folders to check they fit on {where}…</p>;
   }

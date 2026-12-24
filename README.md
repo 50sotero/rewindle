@@ -159,9 +159,11 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
   you can **Run restore drill** (restore a sample with the recovery key into a
   new folder and check it), repair a credential or stale locks, **Rotate
   keys**, finish an interrupted key change, and update a recovery key that still
-  names the folder your backups were moved from. If a folder change or key
-  change stopped part-way, backups pause and Protection says what to do.
-  Backups made without a password have no credential or recovery key,
+  names the folder your backups were moved from. After a key change, replace the
+  copy of the recovery key you keep away from this PC (**Show recovery key**
+  opens the new one). Settings also shows where the key was saved. If a folder
+  change or key change stopped part-way, backups pause and Protection says what
+  to do. Backups made without a password have no credential or recovery key,
   so for them there is no key row and no credential repair or key rotation,
   and the drill restores its sample with no key (see
   [Backups without a password](#backups-without-a-password)).
@@ -304,7 +306,9 @@ trust boundaries.
   Setup warns about this.
   Approve the UAC prompt with that same account: the repository password, when
   the backups have one, is protected for your account (DPAPI), so the
-  installer refuses an approval from a different administrator account.
+  installer refuses an approval from a different administrator account. A
+  standard account is told so before anything is asked for; Setup also stops if
+  it was started as another account than the one signed in.
 - Microsoft Edge WebView2 Runtime. If it is missing, the installer downloads
   Microsoft's bootstrapper, checks its Microsoft signature and installs it. The
   setup wizard draws its pages with the same runtime, so before they open it
@@ -378,12 +382,15 @@ High Contrast.
 
 - **Protected folders** lists your Windows folders with their sizes, measured
   while you look. Add any other folder; a folder that is missing, a whole drive,
-  inside another chosen folder, in OneDrive, full of online-only files, or one
-  Rewindle always leaves out is explained in plain words.
+  inside another chosen folder, kept by OneDrive, full of online-only files, or
+  one Rewindle always leaves out is explained in plain words. Rewindle can't back
+  up OneDrive folders yet, so the Windows folders OneDrive keeps are not
+  selected.
 - **Backup location** shows each drive with its free space and says which one
   is the Windows drive, which is on the same disk as Windows, and which can't
   hold backups and why. It checks that your folders fit, and offers Google
-  Drive for desktop when it is running.
+  Drive for desktop when it is running. A nearly full drive that already holds
+  your backups can still be chosen, so Setup can connect to them again.
 - **Password** asks whether your backups should have a password. A password is
   the recommended choice: Setup makes a strong one and keeps it safely on this
   PC, so you never type it. If you choose **No password**, the page says what
@@ -402,8 +409,8 @@ High Contrast.
   was and wasn't changed and lets you copy the details.
 - **Recovery key** (only for backups with a password) explains the key and lets
   you save a copy, for example to a USB drive. Finish waits until you confirm
-  you've saved it. Backups without a password have no recovery key, so Setup
-  goes from Install straight to Done.
+  you've saved it, and closing Setup before then asks first. Backups without a
+  password have no recovery key, so Setup goes from Install straight to Done.
 
 <table>
   <tr>

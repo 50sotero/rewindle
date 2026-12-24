@@ -796,8 +796,11 @@ try {
     Assert-Equal @('plan.json') @(Get-ChildItem -LiteralPath (Split-Path -Parent $planPath) -Force | ForEach-Object Name) 'the plan is the only file in the standard user''s setup folder'
     $plan = [IO.File]::ReadAllText($planPath) | ConvertFrom-Json
     Assert-Equal 'Rewindle.InstallPlan.v1' $plan.schema 'plan schema id'
-    if (-not $plan.ok) { $plan | ConvertTo-Json -Depth 8 | Write-Host }
-    Assert-True $plan.ok "the plan for a valid configuration is ok (errors: $(@($plan.errors | ForEach-Object code) -join ', '))"
+    # A standard account can't set Rewindle up, and that is the only thing wrong with this configuration.
+    $planCodes = @($plan.errors | ForEach-Object code)
+    if (($planCodes -join ', ') -cne 'account_not_administrator') { $plan | ConvertTo-Json -Depth 8 | Write-Host }
+    Assert-Equal @('account_not_administrator') $planCodes 'the only error of a standard account''s plan is that it is not an administrator'
+    Assert-True ($plan.ok -eq $false) 'the plan of a standard account is not ok'
     Assert-True ($plan.environment.elevated -eq $false) 'the plan ran without elevation'
     Assert-Equal $version $plan.environment.version 'the plan reports the bundle version'
     Assert-Equal $planRepository $plan.resolved.repository 'resolved repository'

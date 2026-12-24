@@ -5,8 +5,9 @@ using System.Text;
 namespace Rewindle.Setup
 {
     // A small text log of what Setup itself did (never the contents of anyone's files, passwords or the recovery key), so a
-    // person can attach it to a bug report. It is overwritten on every run, lives in the user's temp folder next to nothing
-    // else of Rewindle's, and is left in place when Setup exits. Without Initialize (in the unit tests) writing does nothing.
+    // person can attach it to a bug report. Each run starts a new one and keeps the one before as <name>.previous.log (a person
+    // often starts Setup again before reporting what went wrong). It lives in the user's temp folder next to nothing else of
+    // Rewindle's, and is left in place when Setup exits. Without Initialize (in the unit tests) writing does nothing.
     internal static class SetupLog
     {
         private const int MaximumBytes = 256 * 1024;
@@ -25,6 +26,14 @@ namespace Rewindle.Setup
             {
                 path = logPath;
                 written = 0;
+                try
+                {
+                    File.Copy(logPath, Path.ChangeExtension(logPath, ".previous.log"), true);
+                }
+                catch (Exception)
+                {
+                    // There is no earlier log, or it can't be copied.
+                }
                 try
                 {
                     File.WriteAllText(path, string.Empty, new UTF8Encoding(false));
