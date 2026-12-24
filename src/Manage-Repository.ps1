@@ -2219,9 +2219,10 @@ function Invoke-ResticCapture {
         if (-not (Test-Path -LiteralPath $directory)) { [void][IO.Directory]::CreateDirectory($directory) }
         Assert-NormalDirectoryChain -Directory $directory
     }
+    if ($NoLock) { $CommandArguments = @('--no-lock') + $CommandArguments }
     $arguments = @('--repo', $Repository) + @(Get-ResticCredentialArguments -Validated $Validated) + @(
         '--cache-dir', $cache, '--retry-lock', '0s'
-    ) + @(if ($NoLock) { '--no-lock' }) + $CommandArguments
+    ) + $CommandArguments
     # Windows PowerShell 5.1 does not escape the quotes inside a native argument, so the password
     # command (quoted paths under "Program Files") reached Restic split into stray words. Build
     # the command line with the Windows quoting rules instead.
