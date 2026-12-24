@@ -187,7 +187,7 @@ than overdue until the task has run since the slot, or for at most 45 minutes af
 | `<state>\logs\backup-<run>.jsonl.log`, `dry-run-<run>.jsonl.log` | Run details timeline and failure events (newest 4 MB). Rewindle's engine keeps one of Restic's progress (`status`) lines a minute in a run log, and every other line; `status.json` carries the live figures | Yes | Yes |
 | Latest direct cloud proof (section 2) | `schema_version` 2, `proof_kind`, `verification_phase` `post_activation`, `verification_mode`, `repository_storage_mode` `google_drivefs_stream`, My Drive paths, repository identities, exact inventory, direct restore, timestamps bound to the latest verified backup | Yes (also bound to `immutable_proof_sha256`, `cloud_verification_assets_manifest_sha256`, `native_capture_mode` `binary_stream_copy`) | Yes (pinned to that edition's single streamed repository) |
 | `<state>\google-drive-sync-status.json` | Only a proof-shaped document is interpreted; anything else reads "direct cloud verification required" | Not written | Not written |
-| Retired per-user mirror status (section 2) | Presence only; never parsed | Written by the optional sync script | Written by that edition's sync script |
+| Retired per-user mirror status (section 2) | Presence only; never parsed | Not written | Written by that edition's sync script |
 | `<state>\recovery-health-latest.json` | Diagnostics only | Not written | Not written |
 
 An active `status.json` (a running state) is believed only while its writer is alive: the process
