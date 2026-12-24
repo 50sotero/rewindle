@@ -2131,6 +2131,12 @@ function Invoke-ResticCapture {
     if ($utf8.GetByteCount($stdout) -gt 32MB -or $utf8.GetByteCount($stderr) -gt 4MB) {
         throw 'The backup service returned more output than the move accepts.'
     }
+    # Restic exit code 11: the backups are locked, so nothing about them was found wrong.
+    if ($exitCode -eq 11) {
+        throw ('Your backups are locked, so they could not be checked. Another backup task may be using them, or one that ' +
+            'was cut off left its lock behind. Choose Back up now, which clears a leftover lock, or open Check recovery ' +
+            'readiness and choose Repair stale locks, then try again.')
+    }
     if ($exitCode -ne 0) {
         $message = (($stderr.Trim() + ' ' + $stdout.Trim()).Trim()) -replace '\s+', ' '
         if ($message.Length -gt 1000) { $message = $message.Substring(0, 1000) }

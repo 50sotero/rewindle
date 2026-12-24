@@ -121,7 +121,7 @@ $outcome = $null
 $countBounds = @{ daily = @(7, 90); weekly = @(4, 104); monthly = @(6, 120) }
 $refusalCodes = @('busy', 'google_drive_not_supported', 'pending_change', 'no_verified_backup', 'last_backup_not_verified',
     'folders_changed', 'change_review_open', 'clock_problem', 'future_dated_backup', 'backup_location_unavailable',
-    'policy_inactive', 'preview_mismatch', 'earlier_changes_not_confirmed')
+    'policy_inactive', 'preview_mismatch', 'earlier_changes_not_confirmed', 'repository_locked')
 
 function Test-Administrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -1025,6 +1025,10 @@ function Invoke-RetentionApply {
                 Write-ProgressResult -Stage 'verifying' -Message 'Checking the remaining backups.' -Percent 90 -Count $removedCount
                 $check = Invoke-RetentionStep -Step 'apply-check'
                 $values.check_completed = [bool](Get-StepValue -Step $check -Name 'check_completed')
+                # Restic exit code 11: the backups were locked, so the check never ran and found nothing wrong.
+                if (-not $values.check_completed -and (Get-StepValue -Step $check -Name 'restic_exit_code') -eq 11) {
+                    $values.check_unfinished = $true
+                }
             }
             if ($forget.State -ceq 'partial') { $finalState = 'partial' }
             elseif (-not $values.prune_completed) { $finalState = 'space_pending' }

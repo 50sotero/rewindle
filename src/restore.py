@@ -79,6 +79,17 @@ FILE_SEARCH_KEY_MESSAGE = "File search needs Rewindle's saved key or your recove
 # manager has the same sentence: it passes it on to the dashboard when it is the whole of restore.py's last line. It
 # names no password source, so the manager's report filter lets it through.
 RESTIC_WRONG_PASSWORD_EXIT = 12
+# Restic's answer when it can't lock the backups: another Restic holds a lock that is in the way, or one that was cut off
+# left its lock behind. Restic's lock files carry 64 hex digits as their names. The message is read in the dashboard and
+# when restore.py is run on its own.
+RESTIC_LOCKED_EXIT = 11
+RESTIC_LOCK_FILE_NAME = re.compile(r"[0-9a-f]{64}")
+LOCKED_MESSAGE = (
+    "These backups are locked, so they couldn't be read. Another backup task may be using them, or one that was cut off "
+    "(by a power cut, for example) left its lock behind. Try again in a while. If it stays locked, open Check recovery "
+    "readiness in Rewindle and choose Repair stale locks, or see RECOVERY.md in the recovery tools folder next to your "
+    "backups."
+)
 NOW_ASKS_FOR_A_PASSWORD_MESSAGE = (
     "These backups now ask for a password that Rewindle doesn't have, usually because they were changed outside "
     "Rewindle, so Rewindle can't open them. If you know that password, Restic can still restore your files with it, as "
@@ -113,8 +124,8 @@ class ResticReadError(RuntimeError):
     """A read-only Restic metadata operation failed without exposing argv.
 
     `command` is the Restic command that failed. One opened without a password (NO_PASSWORD_FLAG) that Restic answered
-    with exit code 12 says that its backups now ask for one, in NOW_ASKS_FOR_A_PASSWORD_MESSAGE; any other failure says
-    only which operation failed and with which exit code.
+    with exit code 12 says that its backups now ask for one, in NOW_ASKS_FOR_A_PASSWORD_MESSAGE, and exit code 11 says
+    that they are locked, in LOCKED_MESSAGE; any other failure says only which operation failed and with which exit code.
     """
 
     def __init__(self, operation: str, returncode: int, command: list[str] | None = None):
@@ -124,6 +135,8 @@ class ResticReadError(RuntimeError):
         super().__init__(
             NOW_ASKS_FOR_A_PASSWORD_MESSAGE
             if asks_for_a_password
+            else LOCKED_MESSAGE
+            if self.returncode == RESTIC_LOCKED_EXIT
             else f"Restic {operation} failed with exit code {returncode}"
         )
 
@@ -336,6 +349,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--no-restic-lock",
         action="store_true",
         help="list without Restic's repository lock; only for a caller that holds the protected run lock",
+    )
+    parser.add_argument(
+        "--remove-stale-locks",
+        action="store_true",
+        help="before a restore, clear locks a cut-off task left behind; only for a caller that holds the protected run lock",
     )
     parser.add_argument(
         "--find-json",
@@ -650,6 +668,46 @@ def restic_executable_prefix(restic: Path) -> list[str]:
     if restic.suffix.casefold() == ".py":
         return [sys.executable, str(restic)]
     return [str(restic)]
+
+
+def remove_leftover_locks(repository: Path, command: list[str], environment: dict[str, str]) -> None:
+    """Before a restore run with the protected run lock held: clear the locks that a cut-off task left behind.
+
+    The same rule as before a backup (restic_common.remove_stale_locks, which this standalone file cannot import): only when
+    the backups hold a lock, never while a Restic runs on this computer, and plain `unlock`, never --remove-all, so Restic
+    removes only the locks it judges stale itself. Nothing here fails the restore: a lock that stays is met by the next
+    command, which says so.
+    """
+    try:
+        with os.scandir(repository / "locks") as entries:
+            if not any(RESTIC_LOCK_FILE_NAME.fullmatch(entry.name) for entry in entries):
+                return
+        running = subprocess.run(
+            [str(windows_directory() / "System32" / "tasklist.exe"), "/FI", "IMAGENAME eq restic.exe", "/FO", "CSV", "/NH"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            shell=False,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        # One quoted CSV line for each restic.exe; with none, a sentence in Windows' language.
+        if running.returncode != 0 or '"restic.exe"' in running.stdout.casefold():
+            print("STALE LOCK REMOVAL: not attempted, because Restic is running or Windows could not say", file=sys.stderr)
+            return
+        result = subprocess.run(
+            [*command, "unlock"],
+            cwd=SCRIPT_DIRECTORY,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            env=environment,
+            shell=False,
+            creationflags=CREATE_NO_WINDOW,
+        )
+    except OSError as error:
+        print(f"STALE LOCK REMOVAL: not attempted ({type(error).__name__})", file=sys.stderr)
+        return
+    print(f"STALE LOCK REMOVAL: restic unlock ended with exit code {result.returncode}", file=sys.stderr)
 
 
 def utc_now() -> str:
@@ -3265,6 +3323,8 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("drill canary proof fields require --recovery-drill")
     if args.no_restic_lock and args.target is not None:
         raise ValueError("--no-restic-lock is only valid for listings")
+    if args.remove_stale_locks and args.target is None:
+        raise ValueError("--remove-stale-locks is only valid for a restore")
     if args.cache_dir is not None:
         if args.recovery_drill:
             raise ValueError("a recovery drill reads the repository without a cache")
@@ -3470,6 +3530,10 @@ def main(argv: list[str] | None = None) -> int:
                 shell=False,
                 creationflags=CREATE_NO_WINDOW,
             )
+
+        # Before the first command here that takes Restic's lock. A recovery drill takes none.
+        if args.remove_stale_locks and not args.recovery_drill and not interactive_password:
+            remove_leftover_locks(repository, command, environment)
 
         requested_snapshot = args.snapshot
         if args.source is not None:
@@ -3691,9 +3755,14 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 report["result"] = "partial"
                 report["partial_target_retained"] = True
+                plain_reason = None
                 if access == "no_password" and returncode == RESTIC_WRONG_PASSWORD_EXIT:
                     # Restic opened these backups a moment ago (the queries above) and no longer does.
-                    report["error"] = NOW_ASKS_FOR_A_PASSWORD_MESSAGE
+                    plain_reason = NOW_ASKS_FOR_A_PASSWORD_MESSAGE
+                elif returncode == RESTIC_LOCKED_EXIT:
+                    plain_reason = LOCKED_MESSAGE
+                if plain_reason is not None:
+                    report["error"] = plain_reason
                     if left_in_restore_folder:
                         report["error"] += " " + restore_folder.left_message()
                 else:

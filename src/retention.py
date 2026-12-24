@@ -12,7 +12,9 @@ the run lock held, for one of these steps:
 ``apply-forget``
     Removes exactly the list the person saw and confirmed, by explicit backup IDs, after checking that the preview file
     is the one they saw, that the latest backup is a verified one with no open change review, that no change journal is
-    pending, and that a fresh read-only listing still gives the identical list. Anything else removes nothing.
+    pending, and that a fresh read-only listing still gives the identical list. Anything else removes nothing. A lock
+    that a cut-off run left behind is cleared first (plain ``unlock``, never ``--remove-all``); when the backups stay
+    locked, nothing is removed and the step is refused as ``repository_locked``.
 ``apply-prune`` / ``apply-check`` / ``apply-record``
     Frees the space, checks the remaining backups, and records the outcome.
 
@@ -41,10 +43,12 @@ from typing import Any, Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from restic_common import (  # noqa: E402
+    RESTIC_EXIT_LOCKED,
     atomic_write_json,
     backup_plan_tags,
     is_administrator,
     load_config,
+    remove_stale_locks,
     repository_storage_mode,
     restic_base,
     run_capture,
@@ -109,7 +113,7 @@ GATE_CODES = (
     "backup_location_unavailable",
     "policy_inactive",
 )
-APPLY_REFUSALS = GATE_CODES + ("preview_mismatch", "earlier_changes_not_confirmed")
+APPLY_REFUSALS = GATE_CODES + ("preview_mismatch", "earlier_changes_not_confirmed", "repository_locked")
 OUTCOMES = frozenset({"removed", "nothing_to_remove", "partial", "space_pending", "check_failed", "failed"})
 
 EXIT_OK = 0
@@ -168,6 +172,8 @@ class Context:
     validate_volume: Callable[[dict[str, Any]], Any] = validate_repository_volume
     validate_readiness: Callable[..., Any] = validate_repository_storage_readiness
     log_path: Path | None = None
+    # Which Restic processes run on this computer; None asks Windows (see remove_stale_locks).
+    restic_processes: Callable[[], list[int]] | None = None
 
     @property
     def state(self) -> Path:
@@ -1243,6 +1249,16 @@ def apply_forget(
     ):
         raise RetentionError("invariant_failed", "the confirmed list does not match what may be removed")
     keep_ids = {item.id for item in plan.keep}
+    # A lock a cut-off backup or clean-up left behind would stop the removal, and freeing space after it. The manager
+    # holds the run lock, so no other Rewindle task is using the backups now.
+    unlocked = remove_stale_locks(
+        Path(config["repository"]),
+        restic_base(config) + ["unlock"],
+        ctx.runner,
+        process_reader=ctx.restic_processes,
+    )
+    if unlocked is not None:
+        _log(ctx, {"event": "stale_lock_removal", **unlocked})
     result: dict[str, Any] = {
         "confirmed_count": len(confirmed),
         "kept_count": len(keep_ids),
@@ -1277,6 +1293,9 @@ def apply_forget(
         if exit_code != 0:
             failed = True
             _log(ctx, {"event": "forget_batch_failed", "exit_code": exit_code})
+            if exit_code == RESTIC_EXIT_LOCKED and not succeeded:
+                # Restic never got its lock, so it removed nothing: say why, not "stopped after removing none".
+                raise Refusal("repository_locked")
             break
         succeeded.extend(batch)
 

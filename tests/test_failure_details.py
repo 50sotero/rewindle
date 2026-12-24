@@ -42,7 +42,7 @@ class FailureDetailsTests(unittest.TestCase):
             ("preflighting_sources", RuntimeError("fixture"), 1,
              ("source_preflight", "source_preflight_failed")),
             ("authenticating_repository", RuntimeError("fixture"), 1,
-             ("repository_authentication", "repository_authentication_failed")),
+             ("repository_authentication", "repository_open_failed")),
             ("partial", RuntimeError("fixture"), 3,
              ("backup", "source_data_unreadable")),
             ("checking_repository", RuntimeError("fixture"), 1,
