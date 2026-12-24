@@ -234,6 +234,14 @@ namespace Rewindle.Setup
                     null,
                     null);
             }
+            finally
+            {
+                // The installer has ended (or never started), so the file with the recovery key's password goes.
+                if (inputs != null)
+                {
+                    RecoveryKey.Delete(inputs.RecoveryKeyFile);
+                }
+            }
         }
 
         private void RunCore(InstallerInputs inputs)
@@ -247,6 +255,10 @@ namespace Rewindle.Setup
             }
             if (kind == Install)
             {
+                if (inputs.RecoveryPassword != null)
+                {
+                    inputs.RecoveryKeyFile = RecoveryKey.Write(createProgressFolder(), inputs.Repository, inputs.RecoveryPassword);
+                }
                 // forInstall: this plan judges the install as it will run, so it carries the password choice the install carries.
                 IDictionary<string, object> plan = plans.GetPlan(inputs, true, beforePermission.Token);
                 if (!InstallerContract.PlanAllowsInstall(plan))

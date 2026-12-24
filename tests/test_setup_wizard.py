@@ -1332,8 +1332,8 @@ BACKUPS_UNREADABLE = (
     "folder until you’ve checked it."
 )
 PASSWORD_UNAVAILABLE = (
-    "The backups in this location have a password that Rewindle doesn’t have on this PC, so Setup can’t continue them. Choose another "
-    "location for new backups. You can still restore files from these backups with their recovery key."
+    "The backups in this location have a password that Rewindle doesn’t have on this PC. To carry on with them, give Setup their "
+    "recovery key. Without it, choose another location for new backups."
 )
 STALE_KEY = (
     "A recovery key from an earlier setup is still in your profile folder, but the password that goes with it is gone. "

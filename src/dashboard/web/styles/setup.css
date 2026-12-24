@@ -206,6 +206,13 @@ button.rail-link:hover .rail-label { color: var(--ink); text-decoration: underli
 .dark .time-input { color-scheme: dark; }
 .time-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .time-input[aria-invalid="true"] { box-shadow: inset 0 0 0 1.5px var(--red); }
+.key-entry { display: flex; flex-direction: column; gap: 4px; }
+.key-entry > p { display: flex; gap: 8px; margin: 0; }
+.key-entry > p > svg { flex: none; margin-top: 2px; }
+.key-entry-form { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.key-entry-form > div { display: flex; gap: 8px; align-items: center; }
+.key-input { flex: 1; min-width: 0; height: 34px; padding: 0 12px; border: 0; border-radius: var(--r-control); background: var(--field); color: var(--ink); font: inherit; box-shadow: var(--shadow-inset-field); }
+.key-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .preset-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
 .preset { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 0; border-radius: var(--r-control); background: var(--inset); color: var(--ink-2); font: inherit; text-align: left; box-shadow: var(--shadow-hairline); transition: background .15s, box-shadow .15s; }
 .preset:hover { background: var(--hover); }

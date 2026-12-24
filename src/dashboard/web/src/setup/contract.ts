@@ -96,10 +96,13 @@ export interface PlanInputs {
   sources?: string[];
   schedule?: string;
   vss?: boolean;
+  /** The person gave the recovery key of the backups in `repository`: the host, which keeps it, hands it to the installer. */
+  useRecoveryKey?: boolean;
 }
 
 export interface InstallChoices extends Required<Pick<PlanInputs, 'repository' | 'storageMode' | 'sources' | 'schedule' | 'vss'>> {
   driveFsMyDriveRoot?: string;
+  useRecoveryKey?: boolean;
   /** Only for backups the person is starting (no backups at the location yet); see accessToSend. */
   repositoryAccess?: RepositoryAccess;
   startBackup: boolean;
@@ -489,6 +492,21 @@ export const keptWords = (access: RepositoryAccess | null | undefined, tense: 'a
   access === 'no_password' ? `Your backups ${tense} kept`
     : access === 'password' ? `Your backups and recovery key ${tense} kept`
       : `Your backups ${tense} kept, and so ${tense === 'were' ? 'was' : 'is'} any recovery key`;
+
+// ---- backups made on another PC ---------------------------------------------------------------------------------------------------
+// A PC that doesn't have the password of backups already in a folder opens them with their recovery key. The installer then runs
+// with it (-RecoveryKeyFile) and raises none of its findings about their password.
+
+/**
+ * Whether the backups in the chosen folder may need their recovery key: 'required' when the installer says this PC lacks their
+ * password, 'optional' when it can't tell whether they have one (a folder another PC's account closed, say), else null.
+ */
+export function recoveryKeyNeed(plan: InstallPlan | null, repository: string): 'required' | 'optional' | null {
+  const current = planFor(plan, repository);
+  if (current === null) return null;
+  if (current.errors.some(issue => issue.code === 'repository_password_unavailable')) return 'required';
+  return current.resolved.existingRepositoryAccess === 'unknown' ? 'optional' : null;
+}
 
 // ---- findings that depend on the password choice ---------------------------------------------------------------------------------
 

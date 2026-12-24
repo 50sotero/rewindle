@@ -4,7 +4,7 @@
 // nothing here is trusted by it.
 
 export type SetupCommand =
-  | 'hello' | 'getPlan' | 'browseFolder' | 'browseRepositoryFolder' | 'measureFolders' | 'cancelMeasure'
+  | 'hello' | 'getPlan' | 'browseFolder' | 'browseRepositoryFolder' | 'setRecoveryKey' | 'measureFolders' | 'cancelMeasure'
   | 'install' | 'cancelInstall' | 'uninstall' | 'openDashboard' | 'saveRecoveryKeyCopy' | 'showRecoveryKey'
   | 'copyText' | 'openUrl' | 'setZoom' | 'close';
 
@@ -93,6 +93,7 @@ const LONG_TIMEOUTS_MS: Partial<Record<SetupCommand, number>> = {
   getPlan: 32 * 60_000,
   browseFolder: 60 * 60_000,
   browseRepositoryFolder: 60 * 60_000,
+  setRecoveryKey: 60 * 60_000,
   saveRecoveryKeyCopy: 60 * 60_000,
 };
 

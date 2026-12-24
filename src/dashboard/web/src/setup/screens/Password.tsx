@@ -1,6 +1,7 @@
 import { Info, LockKeyhole, LockKeyholeOpen } from 'lucide-react';
 import { Button } from '@/components/atoms/Button';
-import { Spinner } from '../ui';
+import { Callout, Spinner } from '../ui';
+import { RecoveryKeyEntry } from './RecoveryKeyEntry';
 import type { Wizard } from '../useWizard';
 
 /**
@@ -44,6 +45,10 @@ export function Password({ wizard }: { wizard: Wizard }) {
         )}
         {page.access === 'no_password' && (
           <p className="fit-line is-tight"><LockKeyholeOpen size={16} aria-hidden="true" /><span>{EXPOSURE} There’s no recovery key to keep, and nothing to remember.</span></p>
+        )}
+        <RecoveryKeyEntry wizard={wizard} />
+        {wizard.notice?.about === 'recoveryKey' && (
+          <div role="alert"><Callout tone="error" title="That recovery key can’t be used">{wizard.notice.text}</Callout></div>
         )}
         {goToLocation('Choose another location')}
       </div>

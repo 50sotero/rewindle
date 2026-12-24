@@ -155,6 +155,9 @@ function FailureNotice({ wizard, operation, onCopy, copied }: { wizard: Wizard; 
   // Backups at the chosen location that don't match what Setup recorded, or the choice made, or that have a password this PC doesn't
   // have: trying again would end the same way, so the next step is another location.
   const mismatch = leadsToAnotherLocation(operation.result?.error?.code);
+  // Two of those are answered by the recovery key of the backups there, which is given under Backup location.
+  const wrongKey = operation.result?.error?.code === 'recovery_key_rejected';
+  const noPasswordHere = operation.result?.error?.code === 'repository_password_unavailable';
   return (
     <Callout tone="error" title="What went wrong">
       <p className="failure-message">{message}</p>
@@ -163,7 +166,10 @@ function FailureNotice({ wizard, operation, onCopy, copied }: { wizard: Wizard; 
         ? <p>Your backups were not touched. Try again, or remove Rewindle from Settings › Apps › Installed apps.</p>
         : mismatch
           ? <p>Choose <strong>Back to review</strong>, then change the backup location.</p>
-          : <p>Choose <strong>Try again</strong>, or <strong>Back to review</strong> to change your choices.</p>}
+          : wrongKey
+            ? <p>Choose <strong>Back to review</strong>, then give Setup the right recovery key under <strong>Backup location</strong>.</p>
+            : <p>Choose <strong>Try again</strong>, or <strong>Back to review</strong> to change your choices.</p>}
+      {!uninstall && noPasswordHere && <p>If you have the recovery key of those backups, give it to Setup under <strong>Backup location</strong> instead, and install again.</p>}
       <div className="callout-actions">
         <Button size="sm" onClick={onCopy}><Copy size={13} aria-hidden="true" />{copied ? 'Copied' : 'Copy details'}</Button>
         <button type="button" className="text-link" onClick={() => wizard.openLink('issues')}>Report the problem (opens GitHub)</button>

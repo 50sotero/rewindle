@@ -351,6 +351,14 @@ export function installSetupSampleBridge(): void {
         repositoryIndex++;
         return { path };
       }
+      case 'setRecoveryKey': {
+        await wait(300);
+        const from = payload?.from;
+        if (from === 'password' && String(payload?.password ?? '').trim().length < 40) {
+          throw new Refusal('recovery_key_invalid', 'That isn’t the password from a Rewindle recovery key. It is the long text after “Password:”, with no spaces.');
+        }
+        return { given: from !== 'none', name: from === 'file' ? 'ResticBackuper-RecoveryKey.txt' : null };
+      }
       case 'measureFolders': {
         const request = String(payload?.request ?? '');
         const paths = Array.isArray(payload?.paths) ? (payload.paths as unknown[]).filter((p): p is string => typeof p === 'string') : [];
