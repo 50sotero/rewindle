@@ -9,7 +9,7 @@ import type { CommandName } from './native-types';
 // Erasable TypeScript only, with no imports but types: tests/test_dashboard_ui_actions.py runs this file with Node as it is.
 
 export const ONE_SHOT_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>([
-  'backupNow', 'cancelBackup', 'addSource', 'removeSource', 'editSchedule', 'changeRepository', 'repairRepository',
+  'backupNow', 'cancelBackup', 'addSource', 'removeSource', 'leaveOut', 'includeAgain', 'editSchedule', 'changeRepository', 'repairRepository',
   'reviewChanges', 'openRestore', 'checkReadiness', 'exportDiagnostics', 'retrySourceChange', 'confirmSourcePicker',
   'viewRunDetails', 'restoreFlowReview', 'restoreFlowStart', 'restoreFlowRetry',
   // Find a file: Find, Look further back and Restore this each ask the restore session (or move the flow) once per press.

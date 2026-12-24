@@ -104,6 +104,11 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
   snapshots are never touched.
 - Protected folders: **Add folder** checks a folder before it is saved;
   removing one stops future backups of it and keeps its old snapshots.
+- **Leave something out…** under a protected folder stops backing up one folder
+  or file inside it, such as virtual machine disks or raw recordings. What is
+  left out is listed under its folder, where **Include again** brings it back.
+  Older snapshots still hold it. If you turn on **Old backups**, it offers
+  them for removal as they age.
 - An unusually large set of deletions or changes is held for **Review
   changes**. Reviewing never deletes or rewrites a snapshot.
 
@@ -434,8 +439,8 @@ Python virtual environments, test coverage reports and build-tool caches. Its
 rules name what those tools write, not bare folder names, so a personal folder
 that shares a name with one (a `Coverage` folder of insurance papers, say) is
 still backed up. The list comes with Rewindle and changes only with an update.
-Change the schedule later in **Settings > Edit schedule**, and add or remove
-folders on **Protection**.
+Change the schedule later in **Settings > Edit schedule**. On **Protection**,
+add or remove folders, or leave out parts of them.
 
 <details>
 <summary><strong>Unattended install and options</strong></summary>

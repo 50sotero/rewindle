@@ -199,8 +199,9 @@ exactly the configured folders on the same volumes, in the repository the run
 has just authenticated, and its snapshot is still listed with those identities.
 That run always keeps its backup, since the generation needs one of its own, and
 records the parent as `earlier_generation_parent` in `status.json`. A different
-exclusion list doesn't prevent it: Restic reads every file the parent doesn't
-hold, and a parent never decides what is backed up.
+exclusion list doesn't prevent it, and neither does a change to what the person
+left out: Restic reads every file the parent doesn't hold, and a parent never
+decides what is backed up.
 
 After a run is verified, and before its finish time is taken,
 it adds up the size of the repository folder and records it as
@@ -223,6 +224,36 @@ rules name what the tools write inside them, such as `**/coverage/lcov.info`
 or `**/venv/Lib`. The file is part of the manifest-hashed payload: editing the
 installed copy makes the protected managers and repair helpers refuse to run,
 so it changes only with an update.
+
+A person can also leave single folders and files out of a protected folder.
+They are listed as full paths in `excluded_paths` in the protected
+configuration (absent, the usual case, means none), which only the folder tool
+(`Manage-Sources.ps1`, through UAC) and a reinstall write. Both the tool and the
+engine hold each entry to the same rules: it lies strictly inside one protected
+folder (never a protected folder itself, and never the restore test file or a
+folder holding it), no two entries overlap, no name on it ends in a dot or a
+space, and there are at most 200 entries of 4,096 characters each, 32,768
+characters together. The tool also requires a new entry to exist, not to be, or
+be inside, a junction or symbolic link, and not to end in a no-break space or
+U+0085, which .NET drops from the end of a path (the dashboard likewise refuses
+a chosen item whose path it cannot keep exactly). Each run writes one line per
+entry to `user-excludes.txt` in the state folder, escaped as the WSL lines below
+are, and passes it with `--iexclude-file`; the source check doesn't walk into an
+entry, so nothing in it (an online-only cloud file, say) can fail the run.
+Restic ignores letter case in these lines, so an entry that has a case twin
+beside it is backed up, not left out, and `status.json` says so
+(`excluded_paths_kept_in`). An entry that no longer exists stays listed and
+matches nothing. The folder list in the dashboard shows every entry under its
+folder, so nothing is left out unseen. Removing a protected folder drops its
+entries; including an entry again is the same kind of change in reverse.
+Uninstall saves the list in the state folder and a reinstall of the same plan
+applies the entries that still fit (see
+[the setup contract](setup-contract.md)). Leaving something out does not change
+the snapshot paths, so [clean-up of old backups](#clean-up-of-old-backups)
+treats the older snapshots that hold it like any others and offers them for
+removal as they age (a removed folder's snapshots, by contrast, form their own
+group). The dashboard says so when something is left out, and again in the
+clean-up dialogs while anything is.
 
 Each run also leaves out the special files that WSL (Windows Subsystem for
 Linux) keeps on an NTFS drive: its symbolic links, FIFOs, and character and
@@ -367,7 +398,7 @@ branded Rewindle release.
 | Embedded Python and `backup.py` | Validates configuration, drives Restic, verifies results, records status | Repository through Restic; protected state |
 | `restic.exe` | Creates encrypted snapshots, checks the repository, and restores data | Repository and explicit restore target |
 | `ResticBackuperDashboard.exe` | Selects the engine profile; reads status, logs, history, and configured sources; requests every protected change through UAC and checks each result; validates and requests the fixed backup task after confirmation | Its own per-user presentation store and user-selected diagnostic ZIPs; no configuration or repository writes |
-| `Manage-Sources.ps1` | Validates and transactionally adds/removes future backup sources while holding the run lock; a durable undo journal coordinates atomic per-file replacements | Protected configuration, protected journal, and recovery-tools metadata |
+| `Manage-Sources.ps1` | Validates and transactionally adds/removes future backup sources, and what is left out of them, while holding the run lock; a durable undo journal coordinates atomic per-file replacements | Protected configuration, protected journal, and recovery-tools metadata |
 | `Manage-Schedule.ps1` | Applies a reviewed daily or selected-day trigger and supported task settings with fingerprint binding, verification, and rollback | Exact backup task definition only |
 | `Manage-Backup.ps1` | Revalidates the exact active run and protected task, then signals only that run's protected cancellation event | Per-run event signal and bound result file only |
 | `Manage-Repository.ps1` | Copies Restic's own files into held stages, manifest-checks, and atomically activates a reviewed local or explicit DriveFS repository destination; resumes or rolls back interrupted relocation | New repository, separate protected-NTFS recovery-tools destination, protected configuration, the repository record (`repository.json`), and journal |
@@ -615,12 +646,12 @@ offline source, a mismatched volume, nested/overlapping source topology, and by
 default a cloud placeholder that is not locally materialized. These checks
 prevent a reused drive letter or stale approval from silently changing scope.
 
-A folder change and a move of the backup location start the next generation.
-A reinstall over the state an uninstall keeps continues the plan, and keeps its
+A folder change, a change to what is left out of one, and a move of the backup
+location start the next generation. A reinstall over the state an uninstall keeps continues the plan, and keeps its
 generation when the latest verified backup is of the highest generation on
 record and was made with exactly the scope being installed: the same folders on
-the same volumes, exclusion list, computer, backup location, storage kind and
-volume, in a location that already holds the repository. The evidence bound to
+the same volumes, left-out folders and files, exclusion list, computer, backup
+location, storage kind and volume, in a location that already holds the repository. The evidence bound to
 that generation then stays valid (the verified backup the Google Drive check,
 the off-site copy and recovery readiness require, restore drills, key changes,
 an anomaly review), and the next backup finds its parent. A restore drill thus

@@ -461,6 +461,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .protected-folder-copy strong { font-size: var(--type-sm); font-weight: 550; overflow-wrap: anywhere; }
 .protected-folder-copy > span { font-size: var(--type-xs); color: var(--ink-3); overflow-wrap: anywhere; user-select: text; }
 .protected-folder-copy small { color: var(--ink-3); font-size: var(--type-xs); }
+.left-out { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.left-out .left-out-title { color: var(--orange-ink); }
+.left-out ul { list-style: none; margin: 0; padding: 0; width: 100%; display: flex; flex-direction: column; gap: 2px; }
+.left-out li { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.left-out li > span { min-width: 0; font-size: var(--type-xs); color: var(--ink-2); overflow-wrap: anywhere; user-select: text; }
+.left-out li > button, .left-out-add > button { flex-shrink: 0; }
+.left-out-add { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: -10px; }
 .folder-row-lock { width: 79px; display: flex; justify-content: center; color: var(--ink-3); }
 .folder-list-footnote { display: flex; align-items: center; gap: 6px; font-size: var(--type-xs); color: var(--ink-3); margin: 12px 0 0; }
 .folder-full-path { display: block; overflow-wrap: anywhere; user-select: text; font-family: var(--font-mono-face), monospace; font-size: var(--type-xs); line-height: 1.65; }

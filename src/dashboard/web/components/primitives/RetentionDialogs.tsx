@@ -52,8 +52,8 @@ const KINDS: { kind: CountKind; label: string; help: (n: string) => string; key:
 ];
 
 /** Turn on clean-up, or change how many backups it keeps. Nothing is removed here: the list opens afterwards for the person to check. */
-export function RetentionCountsDialog({ open, retention, send, onClose, reducedMotion }: {
-  open: boolean; retention: RetentionState; send: Send; onClose: () => void; reducedMotion: boolean;
+export function RetentionCountsDialog({ open, retention, send, onClose, reducedMotion, leftOut }: {
+  open: boolean; retention: RetentionState; send: Send; onClose: () => void; reducedMotion: boolean; leftOut: boolean;
 }) {
   const titleId = useId();
   const pending = usePendingCommand();
@@ -103,6 +103,7 @@ export function RetentionCountsDialog({ open, retention, send, onClose, reducedM
         <li>Days, weeks and months count only when a backup was made, so nothing extra is removed while your PC is off.</li>
         <li>Backups made before your current backup plan, and backups from other computers, are never removed.</li>
         <li>Removing backups frees only the space of files that changed or were deleted since; anything that is also in a backup that stays can still be restored.</li>
+        {leftOut && <li>What you’ve left out of your folders is only in older backups, so removing those can remove it for good.</li>}
       </ul>
       {blocked && <p className="old-backups-error" role="alert">{retention.canConfigure.help}</p>}
     </DialogFrame></form>}
@@ -134,7 +135,7 @@ export function RetentionTurnOffDialog({ open, send, onClose }: { open: boolean;
  * person saw and their two confirmations; the host binds the removal to the exact list it captured, and refuses it if the list
  * on disk has changed since.
  */
-export function RetentionReviewDialog({ retention, send, locale }: { retention: RetentionState; send: Send; locale?: string }) {
+export function RetentionReviewDialog({ retention, send, locale, leftOut }: { retention: RetentionState; send: Send; locale?: string; leftOut: boolean }) {
   const review = retention.review;
   const titleId = useId();
   const pending = usePendingCommand();
@@ -168,7 +169,8 @@ export function RetentionReviewDialog({ retention, send, locale }: { retention: 
     <form onSubmit={remove}><DialogFrame titleId={titleId} title={screen && !showList ? screen.title : title} onClose={close} closeLabel="Close the list of old backups" closeDisabled={running}
       lead={screen && !showList ? undefined : review.pruneOnly
         ? 'The backups removed last time still take up space. Rewindle frees it and checks your remaining backups. Nothing else is removed.'
-        : 'These backups are removed from your backup location. A file is only lost if it exists solely in these backups: anything that is also in a backup that stays can still be restored.'}
+        : 'These backups are removed from your backup location. A file is only lost if it exists solely in these backups: anything that is also in a backup that stays can still be restored.'
+          + (leftOut ? ' What you’ve left out of your folders is only in older backups, so removing these can remove it for good.' : '')}
       footer={screen && !showList ? <><span /><div><Button type="button" size="md" variant="primary" onClick={close}>{review.result?.status === 'removed' || review.result?.status === 'nothing_to_remove' ? 'Done' : 'Close'}</Button></div></>
         : <><span><LockKeyhole size={14} aria-hidden="true" />Windows will ask for your permission. A backup that’s due while old backups are being removed is skipped; you can back up again as soon as it finishes.</span><div>
           <Button type="button" size="md" onClick={close} disabled={running}>Cancel</Button>

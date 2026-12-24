@@ -20,6 +20,8 @@ namespace ResticBackuper.Dashboard
         public bool IsProtectedCanary { get; private set; }
         public string DisplayName { get; private set; }
         public string ShortPath { get; private set; }
+        // The folders and files inside this one that the person left out of the backup ("excluded_paths").
+        public IList<string> LeftOut { get; private set; }
 
         public string RoleLabel
         {
@@ -27,7 +29,13 @@ namespace ResticBackuper.Dashboard
         }
 
         public BackupSourceView(string sourcePath, bool isProtectedCanary)
+            : this(sourcePath, isProtectedCanary, new string[0])
         {
+        }
+
+        public BackupSourceView(string sourcePath, bool isProtectedCanary, IList<string> leftOut)
+        {
+            LeftOut = leftOut;
             SourcePath = sourcePath;
             IsProtectedCanary = isProtectedCanary;
             DisplayName = BuildDisplayName(sourcePath, isProtectedCanary);
@@ -349,12 +357,18 @@ namespace ResticBackuper.Dashboard
                 }
             }
 
+            List<string> leftOut = ReadLeftOut(document);
             List<BackupSourceView> sources = new List<BackupSourceView>();
             foreach (string sourcePath in sourcePaths)
             {
                 bool protectedCanary = protectedCanarySource != null &&
                     string.Equals(sourcePath, protectedCanarySource, StringComparison.OrdinalIgnoreCase);
-                sources.Add(new BackupSourceView(sourcePath, protectedCanary));
+                string prefix = sourcePath.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                sources.Add(new BackupSourceView(sourcePath, protectedCanary, leftOut.FindAll(
+                    delegate(string item)
+                    {
+                        return item.Length > prefix.Length && item.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+                    })));
             }
 
             string storageMode;
@@ -376,6 +390,55 @@ namespace ResticBackuper.Dashboard
                 MinimumFreeBytes = minimumFreeBytes,
                 RepositoryAccess = ReadRepositoryAccess(document)
             };
+        }
+
+        // "excluded_paths": the folders and files the person left out. Absent (every configuration written before this was
+        // possible) is none. Read only to show it; the folder tool and the backup check every rule again.
+        private static List<string> ReadLeftOut(IDictionary<string, object> document)
+        {
+            List<string> result = new List<string>();
+            object value;
+            if (!document.TryGetValue("excluded_paths", out value) || value == null)
+            {
+                return result;
+            }
+            IEnumerable items = value is string ? null : value as IEnumerable;
+            if (items != null)
+            {
+                foreach (object item in items)
+                {
+                    string path = item as string;
+                    if (string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path) ||
+                        !string.Equals(path, NormalizePath(path), StringComparison.Ordinal))
+                    {
+                        items = null;
+                        break;
+                    }
+                    result.Add(path);
+                }
+            }
+            if (items == null)
+            {
+                throw new InvalidDataException("The backup configuration contains an invalid left-out list.");
+            }
+            return result;
+        }
+
+        // Whether this exact folder or file is in the list of those left out.
+        public bool IsLeftOut(string path)
+        {
+            string normalized = NormalizePath(path);
+            foreach (BackupSourceView source in Sources)
+            {
+                foreach (string item in source.LeftOut)
+                {
+                    if (string.Equals(item, normalized, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         // The "repository_access" a configuration, or a report that echoes it, names: "password" when the key is absent (every
@@ -669,7 +732,9 @@ namespace ResticBackuper.Dashboard
                 return SourceManagerResult.Failure("Rewindle can't read its backup settings right now, so no folder was changed.", -1);
             }
             if (!string.Equals(action, "Add", StringComparison.Ordinal) &&
-                !string.Equals(action, "Remove", StringComparison.Ordinal))
+                !string.Equals(action, "Remove", StringComparison.Ordinal) &&
+                !string.Equals(action, "Exclude", StringComparison.Ordinal) &&
+                !string.Equals(action, "Include", StringComparison.Ordinal))
             {
                 return SourceManagerResult.Failure("The requested source operation is invalid.", -1);
             }

@@ -3,7 +3,7 @@ export type ThemePreference = 'System' | 'Midnight' | 'Daylight';
 export type MotionPreference = 'System' | 'Full' | 'Reduced';
 export type CommandName = 'ready' | 'refresh' | 'navigate' | 'setTheme' | 'togglePreview'
   | 'setMotion' | 'setZoom'
-  | 'backupNow' | 'cancelBackup' | 'addSource' | 'removeSource' | 'editSchedule'
+  | 'backupNow' | 'cancelBackup' | 'addSource' | 'removeSource' | 'leaveOut' | 'includeAgain' | 'editSchedule'
   | 'changeRepository' | 'repairRepository' | 'reviewChanges' | 'openRestore'
   | 'checkReadiness' | 'selectRun' | 'viewRunDetails' | 'exportDiagnostics'
   | 'retrySourceChange' | 'dismissSourceChange' | 'closeRunDetails'
@@ -34,7 +34,7 @@ export type CommandName = 'ready' | 'refresh' | 'navigate' | 'setTheme' | 'toggl
  * The host still checks every one of them again.
  */
 export const PROTECTED_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>([
-  'backupNow', 'cancelBackup', 'addSource', 'removeSource', 'editSchedule', 'changeRepository', 'repairRepository',
+  'backupNow', 'cancelBackup', 'addSource', 'removeSource', 'leaveOut', 'includeAgain', 'editSchedule', 'changeRepository', 'repairRepository',
   'reviewChanges', 'openRestore', 'checkReadiness', 'retrySourceChange',
   'browseSourcePicker', 'validateSourcePath', 'confirmSourcePicker',
   'restoreFlowBrowseSnapshots', 'restoreFlowBrowseFiles', 'restoreFlowBrowseDestination', 'restoreFlowValidateDestination',
@@ -51,7 +51,15 @@ export type Availability = 'ok' | 'offline' | 'dataError' | 'preview';
  */
 export interface Notice { id: number; text: string; error: boolean }
 export interface ActionState { enabled: boolean; visible: boolean; label: string; help: string }
-export interface SourceState { path: string; name: string; isCanary: boolean; exists: boolean; canRemove: boolean; detail: string }
+export interface SourceState {
+  path: string; name: string; isCanary: boolean; exists: boolean; canRemove: boolean; detail: string;
+  /** The folders and files inside this folder that are left out of backups, each also as its path inside the folder. */
+  leftOut?: { path: string; relative: string }[];
+  /** Whether that list can be changed now. */
+  canLeaveOut?: boolean;
+  /** Set when the backup program cannot leave anything out (the earlier personal edition), so nothing is offered. */
+  leaveOutUnsupported?: boolean;
+}
 export interface SourcePickerState {
   open: boolean; path: string; name: string;
   status: 'idle' | 'checking' | 'ready' | 'duplicate' | 'covered' | 'invalid' | 'busy' | 'succeeded' | 'cancelled' | 'failed';

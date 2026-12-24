@@ -2111,6 +2111,18 @@ namespace ResticBackuper.Dashboard
             path.ToolTip = source.SourcePath;
             path.Margin = new Thickness(0, 2, 10, 0);
             details.Children.Add(path);
+            if (source.LeftOut.Count > 0)
+            {
+                TextBlock leftOut = new TextBlock();
+                leftOut.Text = source.LeftOut.Count == 1
+                    ? "1 folder or file in it is left out"
+                    : source.LeftOut.Count.ToString(CultureInfo.CurrentCulture) + " folders and files in it are left out";
+                leftOut.FontSize = 11;
+                leftOut.Foreground = Amber;
+                leftOut.TextTrimming = TextTrimming.CharacterEllipsis;
+                leftOut.ToolTip = string.Join(Environment.NewLine, source.LeftOut.ToArray());
+                details.Children.Add(leftOut);
+            }
             Grid.SetColumn(details, 1);
             grid.Children.Add(details);
 
@@ -4438,7 +4450,8 @@ namespace ResticBackuper.Dashboard
                 string signature = string.Join(
                     "\u001f",
                     configuration.Sources.Select(source =>
-                        (source.IsProtectedCanary ? "canary:" : "user:") + source.SourcePath).ToArray()) +
+                        (source.IsProtectedCanary ? "canary:" : "user:") + source.SourcePath + "\u001e" +
+                        string.Join("\u001e", source.LeftOut.ToArray())).ToArray()) +
                     "\u001fmanager:" + (managerAvailable ? "1" : "0");
 
                 currentSourceConfiguration = configuration;
@@ -6285,8 +6298,27 @@ namespace ResticBackuper.Dashboard
 
         private bool ConfirmSourceRemoval(BackupSourceView source)
         {
+            return ConfirmFolderChange(
+                "Remove folder from future backups?",
+                "Rewindle will stop backing up this folder. Backups you've already made are kept, " +
+                    "and you can still restore this folder's files from them. Windows will ask for your permission.",
+                source.DisplayName,
+                source.SourcePath,
+                "Keep folder",
+                "Remove from future backups");
+        }
+
+        // Asks before something is left out of future backups. True when the person chose to go ahead.
+        private bool ConfirmFolderChange(
+            string heading,
+            string explanation,
+            string name,
+            string shownPath,
+            string keepLabel,
+            string actionLabel)
+        {
             Window dialog = new Window();
-            dialog.Title = "Remove folder from future backups?";
+            dialog.Title = heading;
             dialog.Owner = this;
             dialog.Width = 530;
             dialog.SizeToContent = SizeToContent.Height;
@@ -6306,15 +6338,14 @@ namespace ResticBackuper.Dashboard
 
             StackPanel content = new StackPanel();
             TextBlock title = new TextBlock();
-            title.Text = "Remove folder from future backups?";
+            title.Text = heading;
             title.FontSize = 20;
             title.FontWeight = FontWeights.SemiBold;
             title.Foreground = PrimaryText;
             content.Children.Add(title);
 
             TextBlock warning = new TextBlock();
-            warning.Text = "Rewindle will stop backing up this folder. Backups you've already made are kept, " +
-                "and you can still restore this folder's files from them. Windows will ask for your permission.";
+            warning.Text = explanation;
             warning.FontSize = 13;
             warning.Foreground = BrushFrom("#B7C5D1");
             warning.TextWrapping = TextWrapping.Wrap;
@@ -6329,13 +6360,13 @@ namespace ResticBackuper.Dashboard
             folder.Padding = new Thickness(13, 10, 13, 10);
             StackPanel folderDetails = new StackPanel();
             TextBlock folderName = new TextBlock();
-            folderName.Text = source.DisplayName;
+            folderName.Text = name;
             folderName.FontSize = 14;
             folderName.FontWeight = FontWeights.SemiBold;
             folderName.Foreground = PrimaryText;
             folderDetails.Children.Add(folderName);
             TextBlock folderPath = new TextBlock();
-            folderPath.Text = source.SourcePath;
+            folderPath.Text = shownPath;
             folderPath.FontSize = 12;
             folderPath.Foreground = MutedText;
             folderPath.TextWrapping = TextWrapping.Wrap;
@@ -6349,21 +6380,21 @@ namespace ResticBackuper.Dashboard
             actions.HorizontalAlignment = HorizontalAlignment.Right;
             actions.Margin = new Thickness(0, 19, 0, 0);
 
-            Button keep = CreateButton("Keep folder");
+            Button keep = CreateButton(keepLabel);
             keep.MinHeight = 36;
             keep.IsCancel = true;
             keep.Click += delegate { dialog.DialogResult = false; };
-            AutomationProperties.SetName(keep, "Keep folder");
+            AutomationProperties.SetName(keep, keepLabel);
             actions.Children.Add(keep);
 
-            Button remove = CreateButton("Remove from future backups");
+            Button remove = CreateButton(actionLabel);
             remove.Margin = new Thickness(10, 0, 0, 0);
             remove.MinHeight = 36;
             remove.Background = Rose;
             remove.BorderBrush = BrushFrom("#FF9AAA");
             remove.Foreground = BrushFrom("#201016");
             remove.Click += delegate { dialog.DialogResult = true; };
-            AutomationProperties.SetName(remove, "Remove from future backups");
+            AutomationProperties.SetName(remove, actionLabel);
             AutomationProperties.SetHelpText(remove, warning.Text);
             actions.Children.Add(remove);
             content.Children.Add(actions);
@@ -6371,7 +6402,7 @@ namespace ResticBackuper.Dashboard
             frame.Child = content;
             dialog.Content = frame;
             DashboardVisualStyle.ApplyDialogEntrance(dialog);
-            AutomationProperties.SetName(dialog, "Remove folder from future backups");
+            AutomationProperties.SetName(dialog, heading.TrimEnd('?'));
             bool? result = dialog.ShowDialog();
             return result.HasValue && result.Value;
         }
@@ -6386,6 +6417,10 @@ namespace ResticBackuper.Dashboard
                 return;
             }
             bool isAdd = string.Equals(action, "Add", StringComparison.Ordinal);
+            // Leaving a folder or file inside a protected folder out, or including it again: told apart from adding and removing
+            // a protected folder in what is checked afterwards and what is said.
+            bool isExclude = string.Equals(action, "Exclude", StringComparison.Ordinal);
+            bool isInclude = string.Equals(action, "Include", StringComparison.Ordinal);
             SourceConfiguration configuration = currentSourceConfiguration;
             int operationGeneration = sourceOperationGeneration + 1;
             sourceOperationInProgress = true;
@@ -6527,13 +6562,20 @@ namespace ResticBackuper.Dashboard
                 configuration.ConfigGeneration < long.MaxValue &&
                 result.ConfigGeneration == configuration.ConfigGeneration + 1 &&
                 currentSourceConfiguration.ConfigGeneration == result.ConfigGeneration;
+            bool isLeftOut = currentSourceConfiguration != null && currentSourceConfiguration.IsLeftOut(sourcePath);
             bool confirmed = planConfirmed &&
                 (isAdd
                     ? isPresent
-                    : !isPresent);
+                    : isExclude
+                        ? isLeftOut
+                        : isInclude
+                            ? !isLeftOut
+                            : !isPresent);
             if (!confirmed)
             {
-                string detail = "Windows reported success, but Rewindle can't see the change in its settings. Nothing was added. Close and reopen Rewindle, then try again.";
+                string detail = isExclude || isInclude
+                    ? "Windows reported success, but Rewindle can't see the change in its settings. Close and reopen Rewindle to see whether it went through."
+                    : "Windows reported success, but Rewindle can't see the change in its settings. Nothing was added. Close and reopen Rewindle, then try again.";
                 if (isAdd && sourceOperationGeneration == operationGeneration)
                 {
                     SetSourceOperationStage(
@@ -6568,6 +6610,16 @@ namespace ResticBackuper.Dashboard
                 {
                     ShowTrayMessage("Folder added", sourcePath + " will be included in your next backup.", Forms.ToolTipIcon.Info);
                 }
+            }
+            else if (isExclude)
+            {
+                SetSourceNotice("Left out. Rewindle won't back it up any more. Backups you already made keep it, unless clean-up of old backups removes them.", Green, 12);
+                ShowTrayMessage("Left out of your backups", sourcePath + " won't be backed up any more.", Forms.ToolTipIcon.Info);
+            }
+            else if (isInclude)
+            {
+                SetSourceNotice("Included again. It will be backed up from your next backup.", Green, 12);
+                ShowTrayMessage("Included again", sourcePath + " will be included in your next backup.", Forms.ToolTipIcon.Info);
             }
             else
             {

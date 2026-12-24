@@ -1082,6 +1082,37 @@ function Get-KeptData {
     return $kept
 }
 
+# The folders and files the person left out of their backups go with the program folder, so they are saved in the state
+# folder, which an uninstall keeps, for a reinstall that continues this plan (Get-KeptExclusions in
+# Install-ResticBackuper.ps1, which checks each one again). With nothing left out no such file is kept. It never stops an
+# uninstall.
+function Save-KeptExclusions {
+    if ($null -eq $script:configuration) { return }
+    $property = $script:configuration.PSObject.Properties['excluded_paths']
+    $leftOut = @(if ($null -ne $property -and $null -ne $property.Value) { $property.Value })
+    try {
+        if (-not (Test-Path -LiteralPath $stateRoot -PathType Container) -or
+            ((Get-Item -LiteralPath $stateRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            if ($leftOut.Count -eq 0) { return }
+            throw "The state folder is not a normal folder: $stateRoot"
+        }
+        $path = Join-Path $stateRoot 'left-out.json'
+        [IO.File]::Delete($path)
+        if ($leftOut.Count -eq 0) { return }
+        $saved = [ordered]@{
+            schema_version = 1
+            plan_id = [string]$script:configuration.plan_id
+            excluded_paths = $leftOut
+        }
+        [IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject $saved -Depth 3), [Text.UTF8Encoding]::new($false))
+    }
+    catch {
+        Write-Warning "Could not save the list of folders and files left out of the backups: $($_.Exception.Message)"
+        Add-UninstallWarning -Code 'left_out_not_saved' `
+            -Message "The list of folders and files you left out of your backups couldn't be saved. If you install Rewindle again, leave them out again on the Protection page."
+    }
+}
+
 function Write-UninstallFailure {
     param([Parameter(Mandatory)][Management.Automation.ErrorRecord]$ErrorRecord)
     if ($null -eq $script:FeedStream) { return }
@@ -1278,6 +1309,7 @@ try {
         }
     }
     Complete-UninstallPhase 'preflight'
+    Save-KeptExclusions
 
     Start-UninstallPhase 'stop'
     Stop-UninstallTasks -Task @($cloudTask, $backupTask) -Name @($cloudVerificationTaskName, $backupTaskName)

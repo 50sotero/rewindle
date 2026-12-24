@@ -16,14 +16,17 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from backup import USER_EXCLUDES_NAME, user_exclusion_lines
 from restic_common import (
     DEFAULT_CONFIG,
     RunLockUnavailable,
     SourceUpdateJournalPresent,
     atomic_write_json,
+    atomic_write_text,
     ensure_free_space,
     load_config_under_lock,
     repository_access,
+    resolve_excluded_paths,
     restic_base,
     sanitized_command,
     sha256_file,
@@ -85,12 +88,19 @@ def _run_locked(config: dict[str, Any]) -> int:
             volume_validated=True,
         )
         report["free_bytes_before"] = ensure_free_space(config)
+        # What the person left out, named to Restic as the backup names it.
+        applied, _kept_in = resolve_excluded_paths(config)
+        user_lines = user_exclusion_lines(config, applied)
+        user_excludes = state_directory / USER_EXCLUDES_NAME
+        if user_lines:
+            atomic_write_text(user_excludes, "\n".join(user_lines) + "\n")
         command = restic_base(config, json_output=True) + [
             "backup",
             *config["sources"],
             "--dry-run",
             "--iexclude-file",
             config["exclude_file"],
+            *(["--iexclude-file", str(user_excludes)] if user_lines else []),
             "--exclude-caches",
             "--no-scan",
             "--read-concurrency",

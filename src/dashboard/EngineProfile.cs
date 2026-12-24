@@ -564,6 +564,13 @@ namespace ResticBackuper.Dashboard
         }
         // ---- end of the clean-up block ----------------------------------------------------------------------------------
 
+        // Leaving folders and files out of a protected folder: only the Rewindle engine's folder tool takes -Exclude and
+        // -Include, and only its backups read the list.
+        internal bool LeavesItemsOut
+        {
+            get { return Id == RewindleId; }
+        }
+
         private static EngineProfile CreateRewindle()
         {
             EngineProfile profile = CreateCommon("ResticBackuper");

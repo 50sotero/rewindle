@@ -107,7 +107,8 @@ export function createSampleState(now = Date.now()): DashboardState {
       etaTitle: 'Next backup', eta: formatWhen(next), etaHint: '',
     },
     sources: [
-      { path: 'C:\\Users\\you\\Documents', name: 'Documents', isCanary: false, exists: true, canRemove: true, detail: 'Protected  •  ~\\Documents' },
+      { path: 'C:\\Users\\you\\Documents', name: 'Documents', isCanary: false, exists: true, canRemove: true, detail: 'Protected  •  ~\\Documents',
+        leftOut: [{ path: 'C:\\Users\\you\\Documents\\Virtual machines', relative: 'Virtual machines' }] },
       { path: 'C:\\Users\\you\\Pictures', name: 'Pictures', isCanary: false, exists: true, canRemove: true, detail: 'Protected  •  ~\\Pictures' },
       { path: 'C:\\Users\\you\\Desktop', name: 'Desktop', isCanary: false, exists: true, canRemove: true, detail: 'Protected  •  ~\\Desktop' },
       { path: 'C:\\Users\\you\\Music', name: 'Music', isCanary: false, exists: true, canRemove: true, detail: 'Protected  •  ~\\Music' },

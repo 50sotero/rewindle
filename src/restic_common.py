@@ -120,6 +120,11 @@ UNARCHIVABLE_REPARSE_TAGS = {
 # With more of them than this across all sources, a run leaves none out: Restic
 # checks every file it backs up against every exclusion pattern.
 UNARCHIVABLE_LINK_LIMIT = 1000
+# The folders and files a person left out of their protected folders: backup-config.json "excluded_paths", written only by
+# Manage-Sources.ps1, which holds them to the same limits. Each is a full path strictly inside one protected folder.
+MAX_EXCLUDED_PATHS = 200
+MAX_EXCLUDED_PATH_CHARACTERS = 4096
+MAX_EXCLUDED_TOTAL_CHARACTERS = 32768
 MAX_CONFIG_GENERATION = 2**63 - 1
 CHILD_TEMP_DIRECTORY_NAME = "temp"
 CHILD_PATHEXT = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC"
@@ -390,6 +395,60 @@ def repository_access(config: dict[str, Any]) -> str:
     return value
 
 
+def restic_lowercase(text: str) -> str:
+    """Lower case one character at a time, as Go's strings.ToLower does for Restic's --iexclude-file."""
+    if text.isascii():
+        return text.lower()
+    return "".join(character.lower()[0] for character in text)
+
+
+def split_excluded_path(path: str, sources: list[str]) -> tuple[str, list[str]] | None:
+    """The protected folder a path is strictly inside, and the names below it; None for any other path."""
+    lowered = restic_lowercase(path)
+    for source in sources:
+        base = source.rstrip("\\")
+        if lowered.startswith(restic_lowercase(base) + "\\") and len(path) > len(base) + 1:
+            return source, path[len(base) + 1 :].split("\\")
+    return None
+
+
+def configured_exclusions(value: Any, sources: list[str], canary_file: str) -> list[str]:
+    """backup-config.json "excluded_paths", checked again by the engine; absent or null is none.
+
+    Each is a full local path, written with backslashes, strictly inside one protected folder, not the restore test file or
+    anything holding it or beside it, and not inside another one of them. No name in it ends in a space or a dot: Restic
+    looks each item up by its full Windows path, which drops them, so such a line could leave out another item.
+    """
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > MAX_EXCLUDED_PATHS:
+        raise ValueError(f"excluded_paths must be a list of at most {MAX_EXCLUDED_PATHS} paths")
+    canary = Path(canary_file)
+    result: list[str] = []
+    total = 0
+    for item in value:
+        if (
+            not isinstance(item, str)
+            or len(item) > MAX_EXCLUDED_PATH_CHARACTERS
+            or not re.fullmatch(r'[A-Za-z]:(?:\\[^\\/:*?"<>|]+)+', item)
+            or any(ord(character) < 0x20 or 0xD800 <= ord(character) <= 0xDFFF for character in item)
+            or any(name.endswith((" ", ".")) for name in item.split("\\")[1:])
+        ):
+            raise ValueError(f"excluded_paths holds an unusable path: {item!r}")
+        total += len(item)
+        if total > MAX_EXCLUDED_TOTAL_CHARACTERS:
+            raise ValueError("excluded_paths is too long in total")
+        path = canonical_windows_path(item)
+        if split_excluded_path(path, sources) is None:
+            raise ValueError(f"excluded_paths entry is not inside a protected folder: {path}")
+        if _is_within(canary, Path(path)) or _is_within(Path(path), canary.parent):
+            raise ValueError(f"excluded_paths would leave out the restore test file: {path}")
+        if any(_paths_overlap(path, other) for other in result):
+            raise ValueError(f"excluded_paths entries repeat or contain one another: {path}")
+        result.append(path)
+    return result
+
+
 def load_config(path: Path = DEFAULT_CONFIG, *, require_repository: bool = True) -> dict[str, Any]:
     path = path.resolve(strict=True)
     config = json.loads(path.read_text(encoding="utf-8"))
@@ -615,6 +674,10 @@ def load_config(path: Path = DEFAULT_CONFIG, *, require_repository: bool = True)
     if len(normalized_sources) != len(set(normalized_sources)):
         raise ValueError("duplicate source path in configuration")
     config["sources"] = [str(item) for item in sources]
+    if "excluded_paths" in config:
+        config["excluded_paths"] = configured_exclusions(
+            config["excluded_paths"], config["sources"], config["canary_file"]
+        )
 
     raw_identities = config["source_identities"]
     if not isinstance(raw_identities, dict):
@@ -1052,12 +1115,56 @@ def unarchivable_links_replaced(paths: list[str]) -> list[str]:
     return [path for path in paths if path in replaced]
 
 
+def resolve_excluded_paths(
+    config: dict[str, Any],
+) -> tuple[dict[str, list[str]], list[dict[str, str]]]:
+    """What a run leaves out: by protected folder, the paths below it; and the excluded paths kept in, with why.
+
+    Restic matches the line for an excluded path ignoring letter case, so one with a case twin beside it (or beside a
+    folder above it, below the protected folder) would also leave out the twin. Such an entry is backed up, as "case_twin".
+    """
+    applied: dict[str, list[str]] = {}
+    kept_in: list[dict[str, str]] = []
+    listings: dict[str, dict[str, int]] = {}
+
+    def has_case_twin(folder: str, names: list[str]) -> bool:
+        for name in names:
+            counts = listings.get(folder)
+            if counts is None:
+                counts = {}
+                try:
+                    with os.scandir(_extended_windows_path(folder)) as entries:
+                        for entry in entries:
+                            for key in _restic_case_keys(entry.name):
+                                counts[key] = counts.get(key, 0) + 1
+                except OSError:
+                    # A folder that is not there, or cannot be listed, shows no twin; Restic reads nothing in it either.
+                    counts = {}
+                listings[folder] = counts
+            if any(counts.get(key, 0) > 1 for key in _restic_case_keys(name)):
+                return True
+            folder = ntpath.join(folder, name)
+        return False
+
+    for path in config.get("excluded_paths") or []:
+        split = split_excluded_path(path, config["sources"])
+        if split is None:
+            raise ValueError(f"excluded_paths entry is not inside a protected folder: {path}")
+        source, names = split
+        if has_case_twin(source, names):
+            kept_in.append({"path": path, "reason": "case_twin"})
+        else:
+            applied.setdefault(source, []).append("\\".join(names))
+    return applied, kept_in
+
+
 def scan_cloud_placeholders(
     source: Path,
     *,
     sample_limit: int = SOURCE_PREFLIGHT_SAMPLE_LIMIT,
     exclude_file: Path | None = None,
     unarchivable_limit: int = UNARCHIVABLE_LINK_LIMIT,
+    left_out: list[str] | None = None,
 ) -> dict[str, Any]:
     """Classify a source tree from Windows attributes without opening file data.
 
@@ -1069,6 +1176,9 @@ def scan_cloud_placeholders(
     source_display = Path(_display_windows_path(source))
     source_io = _extended_windows_path(source_display)
     exclusion_rules = _literal_directory_exclusion_rules(exclude_file)
+    # The folders and files the person left out (paths below the source): the walk does not look at them, as Restic will not,
+    # so nothing in them can fail the run.
+    skipped = {restic_lowercase(relative) for relative in left_out or ()}
     unarchivable: dict[str, Any] = {
         # Every entry with one of the tags, and those of them that can be left
         # out: at most unarchivable_limit + 1 are kept, since a run with more
@@ -1163,6 +1273,10 @@ def scan_cloud_placeholders(
                 for entry in entries:
                     for key in _restic_case_keys(entry.name):
                         name_keys[key] = name_keys.get(key, 0) + 1
+                    if skipped and restic_lowercase(
+                        ntpath.join(relative_directory, entry.name)
+                    ) in skipped:
+                        continue
                     try:
                         if (
                             entry.is_dir(follow_symlinks=False)
@@ -1266,6 +1380,7 @@ def preflight_sources(
     """
     read_serial = volume_serial_reader or volume_serial
     policy = str(config.get("cloud_placeholder_policy", "strict"))
+    left_out, kept_in = resolve_excluded_paths(config)
     records: list[dict[str, Any]] = []
     failures: list[str] = []
     found_links: list[tuple[str, dict[str, Any]]] = []
@@ -1360,6 +1475,7 @@ def preflight_sources(
                         if configured_excludes
                         else None
                     ),
+                    left_out=left_out.get(str(configured_source)),
                 )
             else:
                 cloud_scan = placeholder_scanner(source_path)
@@ -1408,7 +1524,7 @@ def preflight_sources(
             )
         records.append(record)
 
-    return {
+    result = {
         "schema_version": 1,
         "policy": policy,
         "status": "ready" if not failures else "failed",
@@ -1416,6 +1532,9 @@ def preflight_sources(
         "failures": failures,
         "unarchivable_links": _unarchivable_links_per_source(found_links),
     }
+    if config.get("excluded_paths"):
+        result["left_out"] = {"applied": left_out, "kept_in": kept_in}
+    return result
 
 
 def _unarchivable_links_per_source(
