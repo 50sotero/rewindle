@@ -525,9 +525,27 @@ child of the engine, the managers and the Google Drive check has its standard in
 | 5 | The configuration says `password`, but the backups in that location have none |
 | 6 | The existing backups could not be opened to tell how they open: with `no_password`, `cat config` failed with anything but exit 12; with `password` and no saved password, the read-only look could not tell, or Restic said they need a password but their `keys` folder holds no file (a missing, empty or not yet downloaded folder: no password opens backups that hold no key); the same empty `keys` folder when the saved password did not open them (also `--detect-access` when it can't tell) |
 | 7 | The configuration says `password` and the backups need one, but this PC has no saved password that opens them: no saved password and the read-only look says they need a password, or the saved password did not open them (Restic exit 12) and they do not open without one either; in both the `keys` folder holds at least one file. No new password is ever made for them |
+| 8 | The file given with `--recovery-key-file` is not a recovery key, or its password does not open the backups |
+| 9 | With `--recovery-key-file`: the account's recovery key (`recovery_key_file`) holds another password, and is left as it is |
+| 10 | With `--inspect-backups` and `--recovery-key-file`: the stored password (`--secret-file`) does not open the backups, and is left as it is |
 | 20, 21, 22 | `--detect-access` only: the backups open without a password (20), need one (21), or are not there (22) |
 
-Exit 4, 5, 6 and 7 print one plain line on stderr ("The backups in this location don't match the choice made in Setup." for 4
+**A recovery key from another PC** (`--recovery-key-file <path>`). With `password`, existing backups and no saved password,
+where the run would otherwise answer 7: the file must hold one `Password:` line of at least 40 ASCII characters (8 if not), a
+recovery key already at `recovery_key_file` must hold the same password (9 if not), and `restic cat config` with the password
+in the child's environment and `--no-lock --no-cache` must succeed (8 for exit 12 with a key in `keys`, otherwise 6). Then the
+password is stored with DPAPI (`secret_store.replace_secret`) and the run goes on as usual: the account's recovery key is
+written with it, and `repository.json` says `secret_created`. Nothing is stored after a refusal.
+
+`--inspect-backups --repository <path> --restic <restic.exe> --report <new file>` is exclusive with `--config`,
+`--commit-recovery-key` and `--detect-access`, loads no configuration and only reads the backups (`snapshots --json
+--no-lock`, its cache beside the report, 15-minute limit). It opens them with `--insecure-no-password`, or with
+`--recovery-key-file`, which needs `--secret-file` and `--profile-key` and applies the checks above (a saved password that
+differs from the key's must still open the backups, else 10). The report is `{"schema_version": 1, "plans": [{"plan_id",
+"highest_generation"}]}`, the plan of the newest backup first; backups without plan tags name no plan. Exit 0 when written,
+otherwise 6, 8, 9 or 10 (`docs/setup-contract.md`, section 2.9, says what the installer does with them).
+
+Exit 8, 9 and 10 print one plain line too. Exit 4, 5, 6 and 7 print one plain line on stderr ("The backups in this location don't match the choice made in Setup." for 4
 and 5, "Setup couldn't open the backups in this location." for 6, "This PC has nothing saved that opens the backups in this
 location." for 7) with none of Restic's text, and write nothing (the secret, the key, the recovery tools and `repository.json`
 are not created or changed); the installer undoes its own changes and leaves the backups as they were. It words them for the

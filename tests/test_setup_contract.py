@@ -994,9 +994,8 @@ class OptionalPasswordInstallerTests(unittest.TestCase):
         self.assertIn("if ($ExitCode -eq 7) {", body)
         # Backups with a password whose password this PC doesn't have: the one text of the plan, the preflight and the install.
         self.assertIn(
-            "return \"The backups in this location have a password that Rewindle doesn't have on this PC, so Setup can't continue "
-            "them. Choose another location for new backups. You can still restore files from these backups with their recovery "
-            "key.\"",
+            "return \"The backups in this location have a password that Rewindle doesn't have on this PC. To carry on with them, "
+            "give Setup their recovery key. Without it, choose another location for new backups.\"",
             self.defined["Get-PasswordUnavailableMessage"],
         )
 
@@ -1009,8 +1008,8 @@ class OptionalPasswordInstallerTests(unittest.TestCase):
             "Setup couldn't open the backups in this location to continue them. Check that the backup drive or Google Drive "
             "folder is connected and available, then try again. If they still can't be opened, they may be damaged: choose "
             "another location for new backups, and keep this folder until you've checked it.",
-            "The backups in this location have a password that Rewindle doesn't have on this PC, so Setup can't continue them. "
-            "Choose another location for new backups. You can still restore files from these backups with their recovery key.",
+            "The backups in this location have a password that Rewindle doesn't have on this PC. To carry on with them, give "
+            "Setup their recovery key. Without it, choose another location for new backups.",
             "Setup could not save the recovery tools.",
         ):
             self.assertIn(text, contract)
