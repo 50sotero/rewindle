@@ -358,9 +358,17 @@ function Initialize-ResultChannel {
     Assert-NormalDirectoryChain -Directory $resultRoot
     Assert-ResultAcl -Path $resultRoot -UserSid $currentSid
     foreach ($entry in Microsoft.PowerShell.Management\Get-ChildItem -LiteralPath $resultRoot -Force) {
+        # A half-written file of a run that was stopped (power lost, a restart): one of the temporary names Write-ProtectedJson
+        # and Windows' own file replacement use.
+        $leftover = $entry.Name -match '^(\.retention-result-[0-9a-f]{32}\.tmp|[0-9a-f]{64}\.json(\.progress\.json)?~RF[0-9a-f]+\.tmp)$'
         if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-            $entry.Name -notmatch '^[0-9a-f]{64}(\.json|\.json\.progress\.json)$') {
+            (-not $leftover -and $entry.Name -notmatch '^[0-9a-f]{64}(\.json|\.json\.progress\.json)$')) {
             throw "Protected clean-up result directory contains an unexpected entry: $($entry.Name)"
+        }
+        if ($leftover) {
+            # Nothing ever reads it. A young one may belong to a manager that is still writing it.
+            if ($entry.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddHours(-1)) { try { [IO.File]::Delete($entry.FullName) } catch { } }
+            continue
         }
         Assert-ResultAcl -Path $entry.FullName -UserSid $currentSid
         if ($entry.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddDays(-7)) { [IO.File]::Delete($entry.FullName) }

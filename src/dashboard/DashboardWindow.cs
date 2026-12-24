@@ -7665,6 +7665,24 @@ namespace ResticBackuper.Dashboard
             trayIcon.ShowBalloonTip(4500);
         }
 
+        // A restore can take hours: when nobody is looking at the window, the tray says how it ended. Selecting it opens
+        // Rewindle on the result.
+        private void NotifyRestoreFlowFinished(string title, string message, bool problem)
+        {
+            if (trayIcon != null && !ReadAlertPresence().WindowInFront)
+            {
+                ShowTrayMessage(title, message, problem ? Forms.ToolTipIcon.Warning : Forms.ToolTipIcon.Info);
+            }
+        }
+
+        // A restore that is writing now, on the Restore page or in the older Restore Center. The protected step carries on
+        // without Rewindle.
+        private bool RestoreIsWriting()
+        {
+            return restoreFlowOpen && restoreFlowBusy && restoreFlowStep == "progress" ||
+                OwnedWindows.OfType<RestoreWindow>().Any(window => window.RestoreRunning);
+        }
+
         private void OpenDataFolder()
         {
             // Runs straight from the tray menu, outside the dispatcher's own error handling, where an exception would otherwise
@@ -7760,6 +7778,27 @@ namespace ResticBackuper.Dashboard
 
         private void ExitApplication()
         {
+            if (RestoreIsWriting())
+            {
+                // The question needs a window to belong to: one hidden in the tray is brought back first.
+                if (!IsVisible)
+                {
+                    ShowDashboard();
+                }
+                MessageBoxResult leave = MessageBox.Show(
+                    this,
+                    "Rewindle is still restoring your files. The restore carries on if you exit, but Rewindle will not " +
+                        "tell you how it ended, and the files appear in the folder you chose only when it finishes." +
+                        "\n\nExit Rewindle?",
+                    "A restore is still running",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning,
+                    MessageBoxResult.No);
+                if (leave != MessageBoxResult.Yes)
+                {
+                    return;
+                }
+            }
             if (cancellationRequestInProgress || cancellationAwaitingTerminal)
             {
                 MessageBoxResult choice = MessageBox.Show(

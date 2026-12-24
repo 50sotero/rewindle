@@ -427,19 +427,17 @@ function Initialize-ResultChannel {
     Assert-NormalDirectoryChain -Directory $resultRoot
     Assert-ResultAcl -Path $resultRoot -UserSid $currentSid
     foreach ($entry in Get-ChildItem -LiteralPath $resultRoot -Force) {
-        # Write-AtomicJson's temporary file, left behind when the manager was killed while writing it (a power cut or a
-        # sign-out during a move). Nothing reads it, so it never stops a later move or Repair. It is deleted once it is
-        # too old to belong to a write that is still under way.
-        if (-not $entry.PSIsContainer -and -not ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
-            $entry.Name -match '^\.rr-[0-9a-f]{12}\.tmp$') {
-            if ($entry.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddHours(-1)) {
-                try { [IO.File]::Delete($entry.FullName) } catch { }
-            }
-            continue
-        }
+        # A half-written file of a run that was stopped (power lost, or a sign-out during a move): Write-AtomicJson's temporary
+        # name or the one Windows' own file replacement uses. Nothing reads it, so it never stops a later move or Repair.
+        $leftover = $entry.Name -match '^(\.rr-[0-9a-f]{12}\.tmp|[0-9a-f]{64}\.json(\.progress\.json)?~RF[0-9a-f]+\.tmp)$'
         if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-            $entry.Name -notmatch '^[0-9a-f]{64}\.json(\.progress\.json)?$') {
+            (-not $leftover -and $entry.Name -notmatch '^[0-9a-f]{64}\.json(\.progress\.json)?$')) {
             throw "The protected repository-result directory contains an unexpected entry: $($entry.Name)"
+        }
+        if ($leftover) {
+            # Nothing ever reads it. A young one may belong to a manager that is still writing it.
+            if ($entry.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddHours(-1)) { try { [IO.File]::Delete($entry.FullName) } catch { } }
+            continue
         }
         Assert-ResultAcl -Path $entry.FullName -UserSid $currentSid
         if ($entry.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddDays(-7)) { [IO.File]::Delete($entry.FullName) }

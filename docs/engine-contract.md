@@ -108,10 +108,16 @@ open without delete sharing until the restore ends, so neither it nor any folder
 Administrators only (the user is added only when `restore.py` runs unelevated). Afterwards every restored item gets,
 through its own handle, the DACL it would inherit in the target, deepest first (a folder's own DACL is written after
 everything inside it), and is moved into the target by handle without replacing anything. Links are never followed,
-permissions Restic restored as protected are kept, and a file with a second name (a hard link) is left as it is, so after
-an elevated restore it keeps the restore folder's administrator-only entries. A move that fails with access denied or a
-sharing violation is tried again for a few seconds. An item that still cannot move stays in that folder, which is then
-left visible and open, and the report is `partial` with an `error` that names the folder and says whether a name appeared
+permissions Restic restored as protected are kept, and a file with a second name (a hard link) is left as it is, so
+after an elevated restore it keeps the restore folder's administrator-only entries. One addition lets the copy be moved
+and deleted: a folder recreated only to hold what is restored (above a chosen item or a backed-up folder) whose
+permissions are protected also gets full control for the requesting user, and nobody else gains access. After an
+elevated restore that is done only where no program of that user can have moved another folder into its name: every
+folder above it, inside the restore folder, is owned by SYSTEM, Administrators or TrustedInstaller and lets only them
+add or remove entries. In practice that is `C\Users` and the profile folders in it; protected folders deeper down are
+left as restored. A move that fails with access denied or a sharing violation is tried again for a few seconds. An item
+that still cannot move stays in that folder, which is then left visible and open, and the report is `partial` with an
+`error` that names the folder and says whether a name appeared
 in the target meanwhile or another program was using the item. The report's `target` is still the chosen folder. If
 `restore.py` is stopped during the restore (a power cut, for example), the hidden folder stays in the target with its
 administrator-only DACL; nothing removes it automatically yet (`src/RECOVERY.md` says how to delete it). Other new
@@ -120,10 +126,32 @@ permissions` (a drive without permissions that can hold links), `restore target 
 contains an invalid folder name`, `Windows and program folders could not be identified` and `the current Windows account
 could not be identified` (only when `restore.py` runs unelevated). The dashboard words all of them plainly and refuses
 the same system folders at the destination step for both profiles; the legacy engine's own `restore.py` does neither.
+The dashboard names a leftover restore folder that is still hidden as such instead of only saying the target holds files
+(one that `restore.py` made visible, because items could not move out of it, counts as files like any other). A source or a
+folder of the backup that Windows cannot read (a locked or failing drive) is compared with the target as it is written,
+so it does not stop a restore elsewhere.
+
+**Restore progress, failures and reports (Rewindle).** With `--report`, and unless a person at a console runs it,
+`restore.py` runs Restic's restore with `--json` and reads its output itself, so the protected manager never refuses a
+restore for the size of that output. When Restic names items it could not restore, the `partial` report also has
+`failed_item_count`, `failed_items` (the first 10, as Windows paths) and, when its words are recognised,
+`failure_reason` (`disk_full`, `antivirus`, `backup_unreadable`, `access_denied`, `in_use` or `drive_error`; Windows
+errors are recognised in English and in the system's language); a report over its 64 KiB limit drops these lists.
+With `--progress`, which the manager passes for a restore, `restore.py` prints
+one JSON line every few seconds, `{"restore_progress":{"phase":"copying","percent","items_done","items_total",`
+`"bytes_done","bytes_total"}}`, then `{"restore_progress":{"phase":"verifying"}}`; the manager turns them into the
+progress stages `copying` and `verifying`. The computer is kept from sleeping meanwhile (section 12). A restore or
+drill that stops before a backup is chosen (the backup location or Restic refuses) writes an `error` report without a
+`snapshot_id`: the manager passes that `error` on as the result, and when there is no report it passes on the reason of
+`restore.py`'s last line, `RESTORE FAILED: <reason>`. The dashboard words Restic's exit codes 10 and 12 and the failure
+reasons plainly (for exit 11 `restore.py` words it itself, section 12). In the result folders of this, the clean-up and
+the repository managers, a temporary file left by a stopped run is recognised by its name, ignored while less than an
+hour old and then removed; a restore report left behind is removed by the next restore.
 
 **Listings (Rewindle `restore.py`).** `restore.py` writes its JSON and its messages as UTF-8 whatever the Windows code
 page, and the manager decodes them strictly, so any file name can be listed. The `entries` of a `SnapshotTree.v1`
-payload are the items directly in the requested folder, each with only `name`, `type`, `path` and, for a file, `size`.
+payload are the items directly in the requested folder, each with only `name`, `type`, `path`, `mtime` (when the item was
+last changed) and, for a file, `size`.
 The record that describes the snapshot and the folder's own record, which `restic ls --json` also prints, are left out
 (the dashboard skips them too, for the `restore.py` of an engine installed earlier, which passes on everything Restic
 printed). For a folder the snapshot does not hold, Restic succeeds and lists nothing in it, so the payload's
@@ -131,7 +159,10 @@ printed). For a folder the snapshot does not hold, Restic succeeds and lists not
 what an earlier engine passes on, which has no `folder_found`, it tells by the folder's own record being absent). The
 manager accepts at most 7 MiB from `restore.py`, some tens of thousands of items in one folder, and at most 100,000
 items; a single request's result is written without indentation and, like a session's message, is at most 8 MiB. A
-folder past those limits fails with a message that says to tick the folder itself or to use Find a file.
+folder past those limits fails with a message that says to tick the folder itself or to use Find a file. For one exact
+64-hex snapshot only `restic ls` runs: the backup's record that it prints first is checked by the same rules as a resolved
+selector (when it can't be read, the selector is resolved as usual, which says why), and the repository ID is read only
+when the caller does not pass `--repository-id` (the session manager passes the one its snapshot listing reported).
 
 **Chosen items (Rewindle `restore.py`).** Each `--include` is one item's path as Restic lists it (inside the source with
 `--source`, or inside the folder that a `--snapshot <id>:<folder>` selector names), taken literally: `restore.py` writes
@@ -349,7 +380,7 @@ validation refuses, a recovery drill) ends the session.
 | `hello` | dashboard → broker | `type`, `protocol` (`ResticBackuper.RestoreSession.v1`), `session_token` (64 hex), `dashboard_process_id` |
 | `ready` | broker → dashboard | `type`, `protocol`, `request_nonce`, `request_digest`, `broker_process_id`, `idle_timeout_seconds`, `lifetime_seconds` |
 | `request` | dashboard → broker | `type`, `request_id` (1, 2, 3, …), `action` (`list_snapshots`, `list_tree`, `find_files` or `restore`), `snapshot_id`, `tree_path`, `target`, `includes_base64`, `allow_legacy_unbound` (`"0"`/`"1"`) — the single request's `-SnapshotId`, `-TreePath`, `-Target`, `-IncludesBase64`, `-AllowLegacyUnbound`; a `find_files` request also has `find_text` and `find_from_snapshot_id`, and no other request may |
-| `progress` | broker → dashboard | `type`, `request_id`, `stage`, `message`, `percent` (what a single request writes to its progress file) |
+| `progress` | broker → dashboard | `type`, `request_id`, `stage`, `message`, `percent` (what a single request writes to its progress file; a restore's stages include `copying` and `verifying`, section 3) |
 | `result` | broker → dashboard | `type`, `request_id`, `exit_code` (what a single request exits with), `result` (the document a single request writes to its result file, bound to the session's nonce and digest; for `find_files` also `find_text_sha256` and `find_from_snapshot_id`) |
 | `close` | dashboard → broker | `type` |
 | `closed` | broker → dashboard | `type`, `reason` (sent when the session ends while idle, and in answer to `close`) |

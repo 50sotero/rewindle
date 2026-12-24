@@ -49,6 +49,8 @@ the command for other configured sources. The target must be absent or empty,
 must not overlap a source or repository, and must not be inside Windows,
 Program Files or ProgramData. While the restore runs, the files go into a
 hidden folder inside the target and move into the target when it finishes.
+Restic's own progress and errors appear in the window, and so does its question
+for the password when `restore.py` has none to give it.
 
 To restore only some items, add `--include` for each one. With `--source`,
 give its path inside that source, starting with `/`:
@@ -70,7 +72,8 @@ rmdir /s /q "X:\Restored-Documents\.rewindle-restore-0123456789abcdef"
 ```
 
 `rmdir /s` removes links inside the folder without following them. Then
-restore again into a new or empty folder.
+restore again into a new or empty folder. The dashboard says that a folder
+holds such a leftover when you choose it.
 
 A restored file that has more than one name (a hard link) keeps the hidden
 folder's administrator-only permissions, because its other name might be

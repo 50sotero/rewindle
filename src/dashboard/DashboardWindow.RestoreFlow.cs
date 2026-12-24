@@ -61,6 +61,8 @@ namespace ResticBackuper.Dashboard
         private string restoreFlowResultError;
         // An incomplete restore in which Restic brought back none of the chosen items, so nothing says some files were copied.
         private bool restoreFlowResultNothingRestored;
+        // The report of an incomplete restore, for how many items Restic could not restore and the first of them.
+        private ProtectedRestoreReport restoreFlowResultReport;
         private string restoreFlowResultSnapshotId;
         private RestoreManagerResult restoreFlowLastResult;
         // The protected step that last failed: "snapshots", "tree", "restore" or "config". Retry uses it
@@ -1567,6 +1569,8 @@ namespace ResticBackuper.Dashboard
                     "Restore complete and verified",
                     "Your files are in " + result.Report.Target + ".");
                 PublishWebPresentationState();
+                NotifyRestoreFlowFinished(
+                    "Restore complete and verified", "Your files are in " + result.Report.Target + ".", false);
                 return;
             }
             if (result.Partial && result.Report != null)
@@ -1579,10 +1583,12 @@ namespace ResticBackuper.Dashboard
                 restoreFlowResultVerified = result.Report.Verified;
                 restoreFlowResultError = result.ErrorMessage ?? "The restore stopped before every file was checked.";
                 restoreFlowResultNothingRestored = RestoreManagerLauncher.NoChosenItemRestored(result.Report);
+                restoreFlowResultReport = result.Report;
                 SetRestoreFlowMessage(
                     "Restore incomplete",
                     RestoreFlowPartialDetail(restoreFlowResultError, restoreFlowResultNothingRestored));
                 PublishWebPresentationState();
+                NotifyRestoreFlowFinished("Restore incomplete", "Select to see what was not restored and why.", true);
                 return;
             }
             FailRestoreFlow(
@@ -1591,6 +1597,7 @@ namespace ResticBackuper.Dashboard
                 result.ErrorMessage,
                 "error");
             PublishWebPresentationState();
+            NotifyRestoreFlowFinished("Restore did not finish", "Select to see why.", true);
         }
 
         private void OnRestoreFlowProgress(RestoreManagerProgress progress, int operation)
@@ -2069,6 +2076,10 @@ namespace ResticBackuper.Dashboard
                 }
                 if (Directory.Exists(normalized) && Directory.EnumerateFileSystemEntries(normalized).Any())
                 {
+                    if (HoldsUnfinishedRestore(normalized))
+                    {
+                        return InvalidRestoreFlowDestination(RestoreFlowUnfinishedRestoreMessage);
+                    }
                     // Only the wording differs: a drive root is refused for the same reason as any folder that holds something.
                     return InvalidRestoreFlowDestination(IsRestoreFlowDriveRoot(normalized)
                         ? "This is a drive root, which usually holds hidden system folders that Explorer does not show. " +
@@ -2178,7 +2189,35 @@ namespace ResticBackuper.Dashboard
 
         internal const string RestoreFlowSystemFolderMessage =
             "That folder belongs to Windows or to installed programs, so Rewindle will not restore into it. " +
-            "Choose a folder in your own files, for example a new folder in Documents or on another drive.";
+            "Choose a folder that Rewindle does not back up, for example a new folder named Rewindle restore " +
+            "in your user folder or on another drive.";
+
+        internal const string RestoreFlowUnfinishedRestoreMessage =
+            "A restore that did not finish left a hidden folder in there: it may still be running, or it was " +
+            "stopped partway, for example by a restart. Choose a new or empty folder. Only an administrator can " +
+            "open or delete what was left.";
+
+        // restore.py has Restic write into a hidden folder of its own inside the chosen folder, which Explorer does not
+        // show. One that is still hidden makes a folder that looks empty hold something. restore.py makes the folder
+        // visible, and opens it to the person, when restored files in it could not be moved out: those are ordinary
+        // files the folder already has.
+        internal static bool HoldsUnfinishedRestore(string directory)
+        {
+            try
+            {
+                return new DirectoryInfo(directory)
+                    .EnumerateDirectories(".rewindle-restore-*")
+                    .Any(folder => (folder.Attributes & FileAttributes.Hidden) != 0);
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
 
         // Windows, both Program Files folders and ProgramData belong to the system and to installed programs. The elevated
         // restore refuses them as well (the final word); refusing here keeps the person from choosing one in the first place.
@@ -2541,6 +2580,7 @@ namespace ResticBackuper.Dashboard
             restoreFlowResultVerified = false;
             restoreFlowResultError = null;
             restoreFlowResultNothingRestored = false;
+            restoreFlowResultReport = null;
             restoreFlowFailedOperation = string.Empty;
             restoreFlowResultSnapshotId = string.IsNullOrWhiteSpace(restoreFlowSelectedSnapshotId)
                 ? null
@@ -2569,6 +2609,8 @@ namespace ResticBackuper.Dashboard
                 case "preflight": return "Checking everything is ready";
                 case "reading": return "Opening your backup";
                 case "restoring": return "Copying and checking your files";
+                case "copying": return "Copying your files";
+                case "verifying": return "Checking your files";
                 case "complete": return "Finished";
                 case "failed": return "Restore did not finish";
                 default: return "Restoring your files";
@@ -2584,6 +2626,8 @@ namespace ResticBackuper.Dashboard
                 case "preflight": return "Checking that the backup service is intact before it opens your backups.";
                 case "reading": return step == "files" ? "Opening the folder in your backup." : "Reading your list of backups.";
                 case "restoring": return "Copying your files into the folder you chose, then checking each one.";
+                // "copying" keeps the line the backup service sends, which counts what has been copied.
+                case "verifying": return "Checking every restored file against the backup.";
                 case "complete": return "Finished.";
                 default: return null;
             }
@@ -2657,7 +2701,8 @@ namespace ResticBackuper.Dashboard
                         { "path", entry.EntryPath ?? string.Empty },
                         { "type", entry.EntryType ?? string.Empty },
                         { "size", entry.Size },
-                        { "sizeDisplay", entry.SizeDisplay ?? string.Empty }
+                        { "sizeDisplay", entry.SizeDisplay ?? string.Empty },
+                        { "modified", entry.Modified.HasValue ? entry.Modified.Value.ToString("o", CultureInfo.InvariantCulture) : string.Empty }
                     });
                 }
             }
@@ -2678,6 +2723,10 @@ namespace ResticBackuper.Dashboard
                 { "error", restoreFlowResultError },
                 // An incomplete restore that brought back none of the chosen items: the page then says nothing was copied.
                 { "nothingRestored", restoreFlowResultStatus == "partial" && restoreFlowResultNothingRestored },
+                { "failedCount", restoreFlowResultStatus == "partial" && restoreFlowResultReport != null ? restoreFlowResultReport.FailedCount : 0 },
+                { "failedItems", restoreFlowResultStatus == "partial" && restoreFlowResultReport != null
+                    ? restoreFlowResultReport.FailedItems.ToArray()
+                    : new string[0] },
                 { "snapshotId", restoreFlowResultSnapshotId },
                 // A cancelled approval, an unreadable snapshot list or a changed plan is not a failed restore,
                 // so only a restore that ran gets a fixed headline; anything else says what actually happened,

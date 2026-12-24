@@ -77,7 +77,11 @@ export default function RestoreFileSearch({ search, text, onTextChange, busy, co
     run('restoreFlowFindFiles', { text: check.normalized });
   };
   const goOn = () => { if (!locked && search.canContinue && !pending('restoreFlowFindMore')) run('restoreFlowFindMore'); };
-  const again = () => { if (!locked && !blocked && search.text && !pending('restoreFlowFindFiles')) run('restoreFlowFindFiles', { text: search.text }); };
+  // A later round that failed keeps its place: Try again goes on from there, and what was found so far stays.
+  const again = () => {
+    if (search.canContinue) { if (!blocked) goOn(); return; }
+    if (!locked && !blocked && search.text && !pending('restoreFlowFindFiles')) run('restoreFlowFindFiles', { text: search.text });
+  };
   const pick = (result: RestoreSearchResult, version: RestoreSearchVersion) => {
     if (!locked && !pending('restoreFlowPickFound')) run('restoreFlowPickFound', { snapshotId: version.snapshotId, path: result.path });
   };

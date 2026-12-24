@@ -41,6 +41,8 @@ namespace ResticBackuper.Dashboard
         private Button closeButton;
         private CheckBox wholeSnapshotCheckBox;
         private bool operationInProgress;
+        // From the Windows prompt until the restore has ended. Exit Rewindle asks before it leaves one.
+        internal bool RestoreRunning { get; private set; }
         private string completedTarget = string.Empty;
         private string selectedSnapshotId = string.Empty;
         private bool suppressSnapshotSelectionChange;
@@ -639,7 +641,9 @@ namespace ResticBackuper.Dashboard
                 }
                 if (Directory.Exists(target) && Directory.EnumerateFileSystemEntries(target).Any())
                 {
-                    throw new InvalidDataException("The restore destination must be empty.");
+                    throw new InvalidDataException(DashboardWindow.HoldsUnfinishedRestore(target)
+                        ? DashboardWindow.RestoreFlowUnfinishedRestoreMessage
+                        : "The restore destination must be empty.");
                 }
             }
             catch (Exception error)
@@ -703,6 +707,7 @@ namespace ResticBackuper.Dashboard
             completedTarget = string.Empty;
             openTargetButton.Visibility = Visibility.Collapsed;
             SetBusy(true, "Waiting for Windows approval", "The restore will write only to the alternate destination.", null);
+            RestoreRunning = true;
             RestoreManagerResult result;
             try
             {
@@ -728,6 +733,7 @@ namespace ResticBackuper.Dashboard
             {
                 result = RestoreManagerResult.Failure(error.Message, -1);
             }
+            RestoreRunning = false;
             ShowRestoreResult(result);
         }
 
@@ -794,8 +800,10 @@ namespace ResticBackuper.Dashboard
                 }
                 statusTitle.Text = FriendlyStage(progress.Stage);
                 statusDetail.Text = progress.Message;
-                bool indeterminate = progress.Percent <= 5 ||
-                    string.Equals(progress.Stage, "restoring", StringComparison.Ordinal);
+                bool indeterminate = !string.Equals(progress.Stage, "copying", StringComparison.Ordinal) &&
+                    (progress.Percent <= 5 ||
+                        string.Equals(progress.Stage, "restoring", StringComparison.Ordinal) ||
+                        string.Equals(progress.Stage, "verifying", StringComparison.Ordinal));
                 DashboardVisualStyle.SetBusy(progressBar, indeterminate);
                 if (!indeterminate)
                 {
@@ -1025,7 +1033,9 @@ namespace ResticBackuper.Dashboard
                     {
                         Valid = false,
                         Error = true,
-                        Message = "This folder is not empty. Choose an empty folder; existing files are never overwritten."
+                        Message = DashboardWindow.HoldsUnfinishedRestore(normalizedTarget)
+                            ? DashboardWindow.RestoreFlowUnfinishedRestoreMessage
+                            : "This folder is not empty. Choose an empty folder; existing files are never overwritten."
                     };
                 }
                 return new DestinationInspection
@@ -1277,6 +1287,8 @@ namespace ResticBackuper.Dashboard
                 case "preflight": return "Validating restore safety";
                 case "reading": return "Reading protected snapshot data";
                 case "restoring": return "Restoring and verifying";
+                case "copying": return "Copying your files";
+                case "verifying": return "Checking your files";
                 case "complete": return "Protected operation complete";
                 case "failed": return "Protected operation needs attention";
                 default: return "Protected restore operation";
