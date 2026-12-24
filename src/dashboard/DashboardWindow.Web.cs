@@ -2025,6 +2025,8 @@ namespace ResticBackuper.Dashboard
             // Set once a requested backup never started (see UpdateBackupButton); the page shows it beside the Back up now button and
             // clears it with the next run. Empty otherwise.
             status["backupNote"] = backupNotStartedText ?? string.Empty;
+            // What became of the last Cancel backup, shown beside the button (see SetCancellationStatus).
+            status["cancelNotice"] = BuildWebCancelNoticeState();
             if (!string.IsNullOrEmpty(webTelemetryError))
             {
                 status["title"] = "Backup status can\u2019t be read right now";
@@ -2196,6 +2198,23 @@ namespace ResticBackuper.Dashboard
             Dictionary<string, object> notice = new Dictionary<string, object>();
             notice["text"] = sourceNoticeText;
             notice["tone"] = sourceNoticeTone;
+            return notice;
+        }
+
+        private Dictionary<string, object> BuildWebCancelNoticeState()
+        {
+            if (string.IsNullOrWhiteSpace(cancellationNotice) ||
+                (cancellationNoticeExpiresAt != MonotonicNever && MonotonicReached(cancellationNoticeExpiresAt)))
+            {
+                return null;
+            }
+            Dictionary<string, object> notice = new Dictionary<string, object>();
+            notice["text"] = cancellationNotice;
+            notice["tone"] = cancellationNoticeColor == Rose
+                ? "error"
+                : cancellationNoticeColor == Amber
+                    ? "warning"
+                    : cancellationNoticeColor == Green ? "success" : "info";
             return notice;
         }
 

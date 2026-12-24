@@ -3,7 +3,6 @@ $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $scheduleSource = Get-Content -LiteralPath (Join-Path $project 'src\dashboard\TaskSchedule.cs') -Raw -Encoding UTF8
 $controllerSource = Get-Content -LiteralPath (Join-Path $project 'src\dashboard\BackupTaskController.cs') -Raw -Encoding UTF8
-$controllerSource = $controllerSource -replace '^(using [^\r\n]+;\r?\n)+\r?\n', ''
 function Join-DashboardSources {
     param([string[]]$Parts)
     $usingPattern = '(?m)^using\s+[^;]+;\s*\r?\n'

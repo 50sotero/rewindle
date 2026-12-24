@@ -350,7 +350,7 @@ class DashboardRepositoryUiTests(unittest.TestCase):
             ("UpdateSourceButtons", "UpdateBackupButton"),
             ("UpdateScheduleButton", "SetScheduleStatus"),
             ("OnEditScheduleClick", "HasNewerBackupTelemetry"),
-            ("BackupBlocksSourceChanges", "OnBackupNowClick"),
+            ("ProtectedWorkRunning", "SourceChangeBlockedReason"),
             ("OnBackupNowClick", "OnAddSourceClick"),
         ):
             self.assertIn(

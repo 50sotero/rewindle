@@ -16,7 +16,8 @@ labels. Releases before 0.2.0 were published under the name ResticBackuper.
   asleep or signed out, the backup drive was unplugged, or Windows couldn't
   start it, with its error code) and what to do next, and the schedule card
   says when Windows last started the backup. Settings > Backup plan > Backup
-  alerts turns the notifications off; the mark on the icon stays.
+  alerts chooses all notifications, problems only or none; the mark on the icon
+  stays.
 - **Backup drive space.** Protection and Settings show how much space your
   backups use (measured after each backup), how much is free on the backup
   drive (or in your Google storage) and about when it will be full at the rate

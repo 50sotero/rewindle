@@ -259,6 +259,28 @@ namespace ResticBackuper.Dashboard
         public int PhaseIndex { get; set; }
         public string PhaseLabel { get; set; }
         public DateTime LastUpdatedLocal { get; set; }
+        // When the run shown started, or null when the status doesn't say.
+        public DateTime? StartedUtc { get; set; }
+        // The run failed because the backup drive or folder wasn't there.
+        public bool FailedForMissingDrive
+        {
+            get
+            {
+                return IsFailure &&
+                    (FailureCode == "repository_storage_unavailable" ||
+                        FailureCode == "volume_identity_mismatch" ||
+                        FailureCode == "repository_missing");
+            }
+        }
+        // The run is checking the backup location, which can take hours and reports no progress while it works.
+        public bool IsCheckingBackups
+        {
+            get
+            {
+                return string.Equals(StateKey, "checking_repository", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(StateKey, "checking_data_subset", StringComparison.OrdinalIgnoreCase);
+            }
+        }
         public DateTime? LastVerifiedFinishedUtc { get; set; }
         // What the backups take on the backup location after the latest verified backup, or -1 when nothing recorded it (see
         // TelemetryReader.ReadBackupsBytes). Estimated: worked out from Google Drive's count before that backup plus what it saved.
@@ -2407,6 +2429,7 @@ namespace ResticBackuper.Dashboard
             snapshot.PhaseLabel = phase.PhaseLabel;
             snapshot.LastUpdatedLocal = ToLocalOrNow(lastWriteUtc);
             snapshot.RunId = GetString(document, "run_id", string.Empty);
+            snapshot.StartedUtc = hasStarted ? startedUtc : (DateTime?)null;
             snapshot.SnapshotId = GetString(document, "snapshot_id", string.Empty);
             if (snapshot.HasMaintenanceHold)
             {
@@ -2590,7 +2613,7 @@ namespace ResticBackuper.Dashboard
                 case "volume_identity_mismatch":
                     return "The drive that holds your backups is not the one Rewindle expects. Plug in the original backup drive.";
                 case "repository_storage_unavailable":
-                    return "Rewindle couldn\u2019t reach the backup location. Check that the backup drive is plugged in, then try again.";
+                    return "Rewindle couldn\u2019t reach the backup location. Check that the backup drive is plugged in (for Google Drive, that Google Drive for desktop is running and signed in), then try again.";
                 case "source_preflight_failed":
                     return "One of the protected folders couldn\u2019t be opened. Check that each protected folder still exists.";
                 case "source_folder_is_link":

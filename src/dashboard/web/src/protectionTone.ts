@@ -21,6 +21,9 @@ export const reinstallAdvice = (state: Pick<DashboardState, 'setup'>): string =>
 
 /** Something that stops the next backup, or leaves the page unable to judge it, that the host's title does not say. At most one: the most urgent. */
 export function heroConcern(state: DashboardState): HeroConcern | null {
+  // The one thing said while a backup runs: that it isn't finishing.
+  const stuck = state.alerts?.run;
+  if (stuck && !state.recovery.moveRunning) return { tone: 'warning', text: stuck.nextStep ? `${stuck.text} ${stuck.nextStep}` : stuck.text };
   if (state.status.active || state.recovery.repairNeeded || state.recovery.moveRunning || state.recovery.pendingChange) return null;
   const { repository, sources, freshness } = state;
   if (repository.volumeReady === false) {
@@ -78,6 +81,12 @@ export function alertConcern(state: DashboardState): HeroConcern | null {
       : `${count} Open Activity and choose the latest failed backup to see why, then choose Back up now to try again.` };
   }
   const missed = alerts.missedRun;
+  if (alerts.reason === 'unverified') {
+    const why = missed && !SAID_ELSEWHERE.has(missed.kind)
+      ? `${missed.text}${missed.nextStep ? ` ${missed.nextStep}` : ''}`
+      : 'The scheduled backups haven’t produced one yet. Choose Back up now.';
+    return { tone: missed?.tone === 'danger' ? 'danger' : 'warning', text: `Your files aren’t backed up yet. ${why}` };
+  }
   if (!missed || state.freshness.state !== 'Overdue' || SAID_ELSEWHERE.has(missed.kind)) return null;
   return { tone: missed.tone === 'danger' ? 'danger' : 'warning', text: missed.nextStep ? `${missed.text} ${missed.nextStep}` : missed.text };
 }

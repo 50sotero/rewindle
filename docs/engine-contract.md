@@ -229,9 +229,9 @@ and refuses, keeping the journal, while the backup drive is not connected under 
 
 ## 4. Task Scheduler contract
 
-Read with `schtasks.exe /Query /TN "<backup task>" /XML` (as the user, 15 s, 256 K characters) and the
-`Schedule.Service` COM object for state, next run, last run and the last run's result (`LastRunTime` and `LastTaskResult`,
-each read on its own and best effort: a value that cannot be read is left unknown and never fails the schedule read; a
+Read as the user through the `Schedule.Service` COM object, without starting a process: the task's `Xml` (the same text
+`schtasks.exe /Query /XML` prints, 256 K characters at most), state, next run, last run and the last run's result
+(`LastRunTime` and `LastTaskResult`, each read on its own and best effort: a value that cannot be read is left unknown and never fails the schedule read; a
 `LastRunTime` before 2000 means the task never ran). The backup alerts read the launcher's exit codes (64-66: the program is
 not as installed; 75: busy; 67-74 and 76-78: it could not start or watch the run) and Task Scheduler's own results from
 `LastTaskResult`, so both engines' launchers must keep these meanings. The XML
@@ -296,9 +296,14 @@ heartbeat writes are off.
 
 `alerts.json` (backup alerts, beside `settings.json`): `schema_version` 1, `notify` (bool, default true), `user_paused`
 (bool, optional, default false: the schedule was turned off in the dashboard's Edit schedule, and no read since has shown it
-on; that pause is not told) and `told` (at most 8 entries of `key` `<reason>|<last verified UTC or none>` and `at_utc`;
-entries older than 30 days are dropped; `<reason>` is `overdue`, `paused`, `failing`, `clock`, `schedule` or `drive`, the
-last for the notification that the backup drive is back). At
+on; that pause is not told), `notify_runs` (bool, optional, default true: with `notify`, also tell each backup starting and
+being verified; absent beside `notify` false, the Off was saved by a version that still announced a failed backup, which
+is kept up until a choice is made, and the field stays unwritten), `unverified_since_utc` and `unverified_plan` (optional:
+when "no verified backup yet" was first seen with the schedule on, and for which `plan_id`), `covered_through_utc` and
+`covered_run_times` (optional: backups were current up to then when the run times last moved) and `told` (at most 8 entries
+of `key` `<reason>|<last verified UTC or none>`, or for a run that isn't finishing `unfinished|<run start UTC>`, and
+`at_utc`; entries older than 30 days are dropped; `<reason>` is `overdue`, `paused`, `failing`, `clock`, `schedule`,
+`unverified`, `unfinished` or `drive`, the last for the notification that the backup drive is back). At
 most 16 KiB, strict UTF-8, written atomically, never through a reparse point. A missing or damaged file gives the
 defaults; one that cannot be read just now, or that a newer version wrote, is left untouched and this run keeps its
 choices in memory. With `--isolated-presentation-store`, or a `--state-dir` other than the engine's own, it is neither

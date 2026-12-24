@@ -79,12 +79,13 @@ diagnosis.
 
 ### Backup alerts
 
-When backups are overdue, paused or have failed three times in a row, the
-dashboard shows one Windows notification for each problem (a balloon from its
-notification-area icon, which Windows 10 and 11 show as a notification) and
-marks that icon: an amber triangle while something needs attention, a red disc
-while backups keep failing, with a dark ring so it reads on a light or dark
-taskbar. Selecting an alert opens Protection, unless a restore, run details or
+When backups are overdue, paused or have failed three times in a row, when no
+first backup has been verified although the schedule has had time to make one,
+or when a running backup isn't finishing, the dashboard shows one Windows
+notification for each problem (a balloon from its notification-area icon, which
+Windows 10 and 11 show as a notification) and marks that icon: an amber
+triangle while something needs attention, a red disc while backups keep
+failing, with a dark ring so it reads on a light or dark taskbar. Selecting an alert opens Protection, unless a restore, run details or
 the folder chooser is open; the alert keeps that until another balloon from
 Rewindle replaces it (Windows' report that a balloon closed is not used, since
 it can arrive for the balloon an alert replaced after the alert is up). An
@@ -92,23 +93,48 @@ amber problem waits 15 minutes before it is told, a red one is told at once,
 and nothing is told while nobody is at the PC (the session is locked or there
 was no input for two minutes); with someone there, Rewindle's window in front
 counts as told. A pause made in Edit schedule is not told for as long as it
-lasts, restarts and backups made by hand meanwhile included; it ends when a
-schedule read shows backups on again, and a pause made anywhere after that is
-told. Catching up, a status that cannot be read and a run in progress raise
-nothing. `BackupAlerts.cs` holds the logic (missed-run explanation from the run
-history and the task's `LastRunTime` and `LastTaskResult`, the failing count,
-the store and the tray mark); `DashboardWindow.Alerts.cs` feeds it on each
-refresh.
+lasts, restarts included; it ends when a schedule read shows backups on again,
+and a pause made anywhere after that is told. Catching up, a status that cannot
+be read and a run that is getting somewhere raise nothing.
 
-When the backup drive or folder was missing and is back while a backup is
-overdue, or while the latest one failed because of it, one more notification
-says so and asks for Back up now (once for each verified backup, only with
-someone at the PC, and not while a stopped change waits to be repaired).
+- **No first backup.** The moment "no verified backup yet" is first seen with
+  the schedule on is kept in `alerts.json`; once two scheduled times have
+  passed since (their two-hour grace over, and Windows not about to catch one
+  up), it is an alert. Pausing, or a new backup plan, starts the wait again.
+  Nothing is recorded or judged until the configuration, with its `plan_id`, has
+  been read.
+- **A run that isn't finishing.** A run whose phase and counters have not
+  changed for 3 hours (12 hours while the backup location is being checked,
+  which reports no progress) is stuck; a sleep or a restart of the dashboard
+  starts that clock again. Asking the run to stop, or its status growing too old
+  to be believed while the task still runs, does not: the verdict stands and it
+  is not told again. With a verified backup to fall back on, a run still
+  going after two later scheduled times counts too. The alert offers
+  **Cancel backup** when the run can be cancelled, and a restart of the PC
+  otherwise. It is the one thing said while a run is going.
 
-Settings > Backup plan > Backup alerts turns the notifications on or off; the
-mark stays either way. The choice, the problems already told and a pause made
-in Edit schedule are kept in `alerts.json` beside `settings.json`. The classic
-`--native` presentation has no switch and follows `alerts.json` (On by
+`BackupAlerts.cs` holds the logic (missed-run explanation from the run history
+and the task's `LastRunTime` and `LastTaskResult`, the failing count, the first
+backup, the stuck run, the store and the tray mark);
+`DashboardWindow.Alerts.cs` feeds it on each refresh.
+
+When the backup drive or folder was missing and is back while a backup (the
+first one included) is overdue, or while the latest one failed because of it,
+one more notification says so and asks for Back up now (once for each verified
+backup, only with someone at the PC, and not while a stopped change waits to be
+repaired or automatic backups are paused).
+
+Settings > Backup plan > Backup alerts chooses **All** (problems, and a
+notification when each backup starts and is verified), **Problems only** or
+**Off** (no notification about backups; the list of unusual changes to review,
+and the answer to something you just did, are still shown). An **Off** saved by
+an earlier version, which still showed **Backup didn't finish**, keeps showing
+it until a choice is made again. The mark stays either way. The choice, the
+problems already told, a pause made in Edit schedule, the first-backup wait
+and the moment backups were current up to when
+the run times were last moved (so a restart does not report a time that never
+existed as missed) are kept in `alerts.json` beside `settings.json`. The
+classic `--native` presentation has no switch and follows `alerts.json` (All by
 default). A dashboard started with `--isolated-presentation-store`, or with a
 `--state-dir` other than the engine's own, shows the mark but never notifies or
 writes `alerts.json`; its switch says so and changes nothing.
@@ -164,13 +190,14 @@ manifest) is the same for both.
 ## What the dashboard starts
 
 The dashboard runs with standard rights and refuses an administrator launch.
-It never reads the repository password and never runs Restic. Everything that
-touches the backup is done by helpers under the active engine's protected
-install root or in `System32`, started by fixed path.
+It never reads the repository password and never runs Restic. It reads the
+installed backup task and its schedule from Task Scheduler itself, as the user
+and read-only, without starting a process. Everything that touches the backup is
+done by helpers under the active engine's protected install root or in
+`System32`, started by fixed path.
 
 | The dashboard starts | To | How |
 | --- | --- | --- |
-| `schtasks.exe /Query` | Read the installed backup task and its schedule. | As the user. Read-only, with a time limit and an output cap. |
 | `schtasks.exe /Run` | Ask Windows to start the engine's backup task. | After a UAC prompt, only for a task whose definition validates, is enabled and allows a manual start. Task Scheduler starts the task and its launcher; the dashboard never does. |
 | Windows PowerShell running `Manage-Sources.ps1`, `Manage-Schedule.ps1`, `Manage-Repository.ps1`, `Manage-Restore.ps1`, `Manage-Retention.ps1` or `Manage-Backup.ps1` from the install root | Change protected folders, the schedule or the repository location, browse and restore backups, turn clean-up of old backups on or off, list old backups and remove a list the user confirmed, cancel a run. | After a UAC prompt for each request. A request names the user's SID and carries a one-time nonce inside a request digest, and the result is accepted only from the protected results folder when it is bound to that exact request. |
 | `Python\python.exe` running `recovery_health.py` from the install root | Inspect recovery readiness. | As the user, with no prompt. Read-only, 60 seconds at most, with an output cap. |
@@ -352,7 +379,13 @@ these user-facing rules when you change the dashboard:
   checked lately.
 - **An accepted request is not a verified backup.** Only the engine's protected
   status can report a run as verified. If Windows accepts **Back up now** but no
-  run appears, the app says so instead of claiming success.
+  run appears, the app says so instead of claiming success, and says why from
+  what Task Scheduler recorded: busy with another job, the program could not
+  start, the backup drive is not connected (or Google Drive for desktop is not
+  running), or the code it stopped with.
+- **Paused means paused.** Task Scheduler will not start a disabled task on
+  demand either, so while automatic backups are paused **Back up now** is off
+  and says why, and the review of a schedule change that pauses them says so.
 - **A backup is running only while its process is.** A status that says a run
   is in progress is believed only while the very process that wrote it (its ID
   and exact creation time) is still running, so a run cut short by a sign-out

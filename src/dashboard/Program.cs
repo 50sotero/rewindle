@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
@@ -23,8 +24,25 @@ namespace ResticBackuper.Dashboard
         private static bool errorBoxOpen;
         private static DateTime lastErrorBoxUtc = DateTime.MinValue;
 
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool GetTokenInformation(IntPtr token, int informationClass, out int information, int length, out int needed);
+
+        [DllImport("user32.dll")]
+        private static extern bool AllowSetForegroundWindow(int processId);
+
         [STAThread]
         private static int Main(string[] args)
+        {
+            // Before anything uses a path: keep file paths as they behaved before AssemblyInfo declared .NET Framework 4.8.
+            // The newer handling expands a DOS 8.3 short name only where the whole folder already exists, and the path guards
+            // compare names of folders that may not exist yet. Paths over 260 characters stay refused, as before.
+            AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", true);
+            AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", true);
+            return Run(args);
+        }
+
+        // Separate from Main so that nothing here is compiled, and no path setting read, before the switches are set.
+        private static int Run(string[] args)
         {
             AppOptions options;
             try
@@ -85,9 +103,7 @@ namespace ResticBackuper.Dashboard
             if (principal.IsInRole(WindowsBuiltInRole.Administrator))
             {
                 MessageBox.Show(
-                    "This dashboard intentionally runs without administrator privileges. " +
-                    "Protected folder changes and manual backup requests ask for Windows approval when needed. " +
-                    "Please launch it normally instead of using Run as administrator.",
+                    AdministratorRefusal(identity),
                     "Rewindle",
                     MessageBoxButton.OK,
                     MessageBoxImage.Information);
@@ -120,6 +136,9 @@ namespace ResticBackuper.Dashboard
                     {
                         using (EventWaitHandle existing = EventWaitHandle.OpenExisting(showEventName))
                         {
+                            // This launch has the right to the foreground (the person just made it), the running copy does
+                            // not: hand it over, or its window can open without the keyboard. -1 is ASFW_ANY.
+                            AllowSetForegroundWindow(-1);
                             existing.Set();
                         }
                     }
@@ -156,6 +175,25 @@ namespace ResticBackuper.Dashboard
             {
                 ReleaseInstance();
             }
+        }
+
+        // Why Rewindle does not open for an administrator token. An account whose token cannot be split (User Account Control
+        // off, or the built-in Administrator) did not choose "Run as administrator" and cannot launch it any other way.
+        private static string AdministratorRefusal(WindowsIdentity identity)
+        {
+            const int TokenElevationType = 18;
+            const int Default = 1;
+            int type;
+            int length;
+            if (GetTokenInformation(identity.Token, TokenElevationType, out type, sizeof(int), out length) && type == Default)
+            {
+                return "Rewindle doesn’t open for an account that always has administrator rights, which is the case " +
+                    "when User Account Control is off and for the built-in Administrator account. Scheduled backups still " +
+                    "run. To see and manage them, turn User Account Control on, or use another administrator account.";
+            }
+            return "This dashboard intentionally runs without administrator privileges. " +
+                "Protected folder changes and manual backup requests ask for Windows approval when needed. " +
+                "Please launch it normally instead of using Run as administrator.";
         }
 
         // The single-instance handles are given back whichever way the run ended. The mutex is released only by the thread that

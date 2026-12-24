@@ -56,6 +56,8 @@ namespace ResticBackuper.Dashboard
         private readonly AppOptions options;
         private readonly TelemetryReader reader;
         private readonly EventWaitHandle showEvent;
+        // Waits on showEvent, so a second launch is answered at once. Null once the window has closed.
+        private RegisteredWaitHandle showRequest;
         private readonly DispatcherTimer refreshTimer;
         private readonly Forms.NotifyIcon trayIcon;
         private Drawing.Icon trayApplicationIcon;
@@ -217,10 +219,15 @@ namespace ResticBackuper.Dashboard
         private bool diagnosticExportInProgress;
         private long backupRequestPendingUntil;
         private string backupRequestBaselineRunId = string.Empty;
+        // When the pending request was made, so that what Task Scheduler recorded can be told apart from an earlier start.
+        private DateTime backupRequestedUtc;
+        private int backupRequestNumber;
         // Windows answers a backup request before it decides whether the task may start, so a task that one of its own
-        // conditions holds back (it waits for AC power, say) leaves no run and nothing else to explain it. When the pending
-        // window ends with no run, this note says so. It rides on the Back up now help until a run shows up or the next
-        // request replaces it; the run it was waiting for is remembered so that a run that did start clears it.
+        // conditions holds back (it waits for AC power, say) leaves no run and nothing else to explain it, and one that starts
+        // and ends at once (busy, not installed as it should be) leaves none either. When the pending window ends with no run,
+        // a note says what Task Scheduler recorded, and this one when it recorded no start. It rides on the Back up now help
+        // until a run shows up or the next request replaces it; the run it was waiting for is remembered so that a run that
+        // did start clears it.
         private const string BackupNotStartedNotice =
             "Windows accepted the last backup request, but the backup did not start. It may be waiting for AC power " +
             "(plug the PC in) or for another condition set in Edit schedule.";
@@ -232,6 +239,8 @@ namespace ResticBackuper.Dashboard
         private string cancellationNotice = string.Empty;
         private Brush cancellationNoticeColor;
         private long cancellationNoticeExpiresAt;
+        // The run a lasting cancel notice is about, so that it goes when another run appears.
+        private string cancellationNoticeRunId;
         private string cancellationUnavailableRunId = string.Empty;
         private TaskSchedule currentTaskSchedule;
         private string scheduleReadError = string.Empty;
@@ -390,6 +399,27 @@ namespace ResticBackuper.Dashboard
             refreshTimer.Interval = TimeSpan.FromSeconds(1);
             refreshTimer.Tick += OnRefreshTick;
             refreshTimer.Start();
+            if (showEvent != null)
+            {
+                showRequest = ThreadPool.RegisterWaitForSingleObject(
+                    showEvent,
+                    OnShowRequested,
+                    null,
+                    Timeout.Infinite,
+                    false);
+            }
+        }
+
+        // A second launch asks for the window. Raised on a thread-pool thread.
+        private void OnShowRequested(object state, bool timedOut)
+        {
+            Dispatcher.BeginInvoke(new Action(delegate
+            {
+                if (showRequest != null)
+                {
+                    ShowDashboard();
+                }
+            }));
         }
 
         private UIElement BuildInterface()
@@ -2448,7 +2478,10 @@ namespace ResticBackuper.Dashboard
 
         private bool SourceMotionAllowed()
         {
-            return DashboardVisualStyle.MotionAllowed() &&
+            // These animations move the native controls only. The web presentation covers the whole window and draws its own
+            // motion, so there they would run for the length of every backup with nobody able to see them.
+            return options != null && options.UseNativePresentation &&
+                DashboardVisualStyle.MotionAllowed() &&
                 themeResolution != null &&
                 !themeResolution.IsHighContrast;
         }
@@ -3208,7 +3241,7 @@ namespace ResticBackuper.Dashboard
             }
             if (exportDiagnosticsButton != null)
             {
-                bool conflict = BackupBlocksSourceChanges();
+                bool conflict = ProtectedWorkRunning();
                 bool enabled = currentSourceConfiguration != null &&
                     !diagnosticExportInProgress && !conflict;
                 exportDiagnosticsButton.Content = diagnosticExportInProgress
@@ -3530,10 +3563,6 @@ namespace ResticBackuper.Dashboard
 
         private async void OnRefreshTick(object sender, EventArgs args)
         {
-            if (showEvent.WaitOne(0))
-            {
-                ShowDashboard();
-            }
             CheckWebPresentationResponsive();
             if (refreshTickInFlight)
             {
@@ -4211,6 +4240,7 @@ namespace ResticBackuper.Dashboard
             }
             UpdateHeaderSubtitle();
             UpdateScheduleButton();
+            UpdateBackupButton(lastSnapshot);
             PublishWebPresentationState();
         }
 
@@ -4226,10 +4256,19 @@ namespace ResticBackuper.Dashboard
         // had: set the time to 18:00 at 21:00 and there was never going to be an 18:00 run today, but the freshness check would
         // call that slot missed until tomorrow's. When backups were current just before the change, they are taken to have been
         // current as of it, so those slots are not held against them, while the first slot after the change still has to be
-        // met. A schedule that was already overdue, paused or unread gets no such allowance, nor does the first one read after
-        // the app starts: a backup that fell behind is still reported as behind.
+        // met. A schedule that was already overdue, paused or unread gets no such allowance: a backup that fell behind is still
+        // reported as behind. An allowance that was given is kept with its run times, and the first schedule read after the app
+        // starts takes it up again when it still runs at those times.
         private void NoteScheduleReplaced(TaskSchedule previous, TaskSchedule replacement)
         {
+            if (previous == null && replacement != null && backupAlerts != null)
+            {
+                DateTime? kept = backupAlerts.CoveredThrough(BackupFreshnessEvaluator.RunTimesKey(replacement));
+                if (kept.HasValue)
+                {
+                    scheduleCoveredThroughUtc = kept;
+                }
+            }
             if (previous == null || replacement == null ||
                 BackupFreshnessEvaluator.SameRunTimes(previous, replacement))
             {
@@ -4248,6 +4287,12 @@ namespace ResticBackuper.Dashboard
             if (before.State == BackupFreshnessState.Healthy)
             {
                 scheduleCoveredThroughUtc = DateTime.UtcNow;
+                if (backupAlerts != null)
+                {
+                    backupAlerts.NoteCoveredThrough(
+                        BackupFreshnessEvaluator.RunTimesKey(replacement),
+                        scheduleCoveredThroughUtc.Value);
+                }
             }
         }
 
@@ -4834,20 +4879,22 @@ namespace ResticBackuper.Dashboard
             else if (!pending && backupRequestPendingUntil != 0)
             {
                 // The wait is over. Say once that nothing started, but only when the status is readable and shows no
-                // run since the request: an unreadable status says nothing either way. It is worded as a possibility,
-                // because the request was accepted and Windows does not say why a task did not start.
+                // run since the request: an unreadable status says nothing either way.
                 if (snapshot != null && !snapshot.IsActive && !snapshot.IsStatusUnavailable &&
                     string.IsNullOrEmpty(webTelemetryError) && !HasNewerBackupTelemetry(snapshot))
                 {
-                    backupNotStartedText = BackupNotStartedNotice;
-                    backupNotStartedBaselineRunId = backupRequestBaselineRunId;
-                    ShowTrayMessage(
-                        "Backup has not started",
-                        BackupNotStartedNotice,
-                        Forms.ToolTipIcon.Warning);
+                    if (backupRequestedUtc == default(DateTime))
+                    {
+                        ShowBackupNotStarted(BackupNotStartedNotice, backupRequestBaselineRunId);
+                    }
+                    else
+                    {
+                        ReportBackupNotStarted(backupRequestNumber, backupRequestBaselineRunId, backupRequestedUtc);
+                    }
                 }
                 backupRequestPendingUntil = 0;
                 backupRequestBaselineRunId = string.Empty;
+                backupRequestedUtc = default(DateTime);
             }
             // A run that appeared since (this one, or a scheduled one) answers the note.
             if (!string.IsNullOrEmpty(backupNotStartedText) && snapshot != null &&
@@ -4940,6 +4987,12 @@ namespace ResticBackuper.Dashboard
                 label = "Backup unavailable";
                 helpText = "Backups are off because the restore test file is missing. " + EngineProfile.Current.ReinstallAdvice();
             }
+            else if (BackupSchedulePaused())
+            {
+                // A paused task cannot be started on demand either, so the request would only be refused.
+                label = "Backups paused";
+                helpText = "Automatic backups are paused, which turns Back up now off too. Turn them back on in Edit schedule to back up.";
+            }
             else
             {
                 label = "Back up now";
@@ -4958,6 +5011,56 @@ namespace ResticBackuper.Dashboard
             AutomationProperties.SetHelpText(backupNowButton, helpText);
             AutomationProperties.SetItemStatus(backupNowButton, helpText);
             UpdateCancelButton(snapshot);
+        }
+
+        private void ShowBackupNotStarted(string text, string baselineRunId)
+        {
+            backupNotStartedText = text;
+            backupNotStartedBaselineRunId = baselineRunId;
+            ShowTrayMessage("Backup has not started", text, Forms.ToolTipIcon.Warning);
+        }
+
+        // Reads what Task Scheduler recorded before saying why no run appeared. A newer request, or a run that turned up
+        // while it was reading, makes the answer moot.
+        private async void ReportBackupNotStarted(int request, string baselineRunId, DateTime requestedUtc)
+        {
+            TaskScheduleReadResult result = await ReadScheduleOffUiThreadAsync();
+            if (Dispatcher.HasShutdownStarted)
+            {
+                return;
+            }
+            bool read = result.Succeeded && result.Schedule != null;
+            if (read && !scheduleOperationInProgress)
+            {
+                ApplyScheduleReadResult(result);
+            }
+            TelemetrySnapshot snapshot = lastSnapshot;
+            if (request != backupRequestNumber || snapshot == null || snapshot.IsActive || snapshot.IsStatusUnavailable ||
+                (!string.IsNullOrWhiteSpace(snapshot.RunId) &&
+                !string.Equals(snapshot.RunId, baselineRunId, StringComparison.OrdinalIgnoreCase)))
+            {
+                return;
+            }
+            string text = read
+                ? BackupRequestOutcome.Describe(
+                    result.Schedule,
+                    requestedUtc,
+                    DateTime.UtcNow,
+                    TimeZoneInfo.Local,
+                    !repositoryVolumeReady,
+                    AlertWording.DriveOf(
+                        currentSourceConfiguration == null ? string.Empty : currentSourceConfiguration.RepositoryPath),
+                    currentSourceConfiguration != null &&
+                        IsGoogleDriveStorage(currentSourceConfiguration.RepositoryStorageMode))
+                : null;
+            ShowBackupNotStarted(text ?? BackupNotStartedNotice, baselineRunId);
+            UpdateBackupButton(snapshot);
+            PublishWebPresentationState();
+        }
+
+        private bool BackupSchedulePaused()
+        {
+            return currentTaskSchedule != null && !currentTaskSchedule.Enabled;
         }
 
         private bool CancellationBlocksMutations(TelemetrySnapshot snapshot)
@@ -5059,6 +5162,7 @@ namespace ResticBackuper.Dashboard
 
             if (cancelActionStatus != null)
             {
+                ForgetCancelNoticeOfAnEarlierRun(snapshot);
                 if (!string.IsNullOrWhiteSpace(cancellationNotice) &&
                     (cancellationNoticeExpiresAt == MonotonicNever ||
                         !MonotonicReached(cancellationNoticeExpiresAt)))
@@ -5252,6 +5356,7 @@ namespace ResticBackuper.Dashboard
             int visibleSeconds)
         {
             cancellationNotice = message ?? string.Empty;
+            cancellationNoticeRunId = null;
             cancellationNoticeColor = foreground ?? MutedText;
             cancellationNoticeExpiresAt = visibleSeconds > 0
                 ? MonotonicAfter(TimeSpan.FromSeconds(visibleSeconds))
@@ -5283,6 +5388,26 @@ namespace ResticBackuper.Dashboard
                 peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
             }
             PublishWebPresentationState();
+        }
+
+        // A notice with no end ("the run stopped with an error") is about one run. The first readable status names that run;
+        // the next run takes the notice away.
+        private void ForgetCancelNoticeOfAnEarlierRun(TelemetrySnapshot snapshot)
+        {
+            if (cancellationNoticeExpiresAt != MonotonicNever || cancellationAwaitingTerminal || cancellationRequestInProgress ||
+                snapshot == null || snapshot.IsStatusUnavailable || string.IsNullOrWhiteSpace(snapshot.RunId))
+            {
+                return;
+            }
+            if (cancellationNoticeRunId == null)
+            {
+                cancellationNoticeRunId = snapshot.RunId;
+            }
+            else if (!string.Equals(cancellationNoticeRunId, snapshot.RunId, StringComparison.OrdinalIgnoreCase))
+            {
+                cancellationNotice = string.Empty;
+                cancellationNoticeExpiresAt = 0;
+            }
         }
 
         private void ObserveCancellationState(TelemetrySnapshot snapshot)
@@ -5425,8 +5550,17 @@ namespace ResticBackuper.Dashboard
             }
             nextScheduleRefreshAt = MonotonicAfter(TimeSpan.FromSeconds(30));
             ApplyScheduleReadResult(scheduleCheck);
-            if (currentTaskSchedule == null ||
-                currentTaskSchedule.State != BackupTaskState.Running)
+            if (currentTaskSchedule == null)
+            {
+                // Not knowing is not the same as finished.
+                SetCancellationStatus(
+                    "Rewindle couldn’t check the backup task just now, so nothing was cancelled. Try again.",
+                    Amber,
+                    12);
+                UpdateCancelButton(snapshot);
+                return;
+            }
+            if (currentTaskSchedule.State != BackupTaskState.Running)
             {
                 SetCancellationStatus(
                     "Nothing to cancel: the backup has already finished.",
@@ -6057,7 +6191,7 @@ namespace ResticBackuper.Dashboard
             }
             catch (Exception error)
             {
-                managerResult = ScheduleManagerResult.Failure(error.Message, -1);
+                managerResult = ScheduleManagerResult.Failure(error.Message, -1, ScheduleChangeOutcome.Unknown);
             }
 
             if (managerResult.UserCancelled)
@@ -6099,16 +6233,42 @@ namespace ResticBackuper.Dashboard
                 SetCurrentTaskSchedule(independentRead.Succeeded
                     ? independentRead.Schedule
                     : null);
-                SetScheduleStatus(
-                    "Windows did not confirm the new schedule. Check it before relying on it.",
-                    Rose,
-                    "error");
+                ScheduleChangeOutcome outcome = managerResult.Succeeded
+                    ? ScheduleChangeOutcome.Unknown
+                    : managerResult.Outcome;
+                string status;
+                string title = "Schedule change failed";
+                string explanation;
+                switch (outcome)
+                {
+                    case ScheduleChangeOutcome.NotChanged:
+                        status = "The schedule was not changed.";
+                        explanation = "The new schedule could not be applied. The schedule was not changed.";
+                        break;
+                    case ScheduleChangeOutcome.Restored:
+                        status = "The change failed. The previous schedule is back.";
+                        explanation = "The new schedule could not be applied, so the previous schedule was put back.";
+                        break;
+                    case ScheduleChangeOutcome.RestoreFailed:
+                        status = "Check the backup schedule: the previous one may not be back.";
+                        title = "Check the backup schedule";
+                        explanation = "The new schedule could not be applied, and the previous schedule could not be " +
+                            "restored for certain. Check the schedule shown in Rewindle, then set it again in Edit schedule.";
+                        break;
+                    default:
+                        status = "Windows did not confirm the new schedule. Check it before relying on it.";
+                        explanation = "Windows did not confirm the new schedule. Check the schedule shown in Rewindle " +
+                            "before relying on it.";
+                        break;
+                }
+                bool untouched = outcome == ScheduleChangeOutcome.NotChanged || outcome == ScheduleChangeOutcome.Restored;
+                SetScheduleStatus(status, untouched ? Amber : Rose, untouched ? "warning" : "error");
                 // One plain sentence first. What Windows reported follows it, for anyone who needs the reason.
                 DashboardDialog.Notify(
                     this,
                     themeResolution.Palette,
-                    "Schedule change failed",
-                    "Windows did not confirm the new schedule. Check the schedule shown in Rewindle before relying on it.",
+                    title,
+                    explanation,
                     new[] { "What Windows reported: " + scheduleReadError },
                     "Close",
                     true);
@@ -6160,9 +6320,18 @@ namespace ResticBackuper.Dashboard
 
         private bool BackupBlocksSourceChanges()
         {
+            // An interrupted move that is still recorded blocks every change until it is dealt with.
+            return ProtectedWorkRunning() || RepositoryRecoveryBlocksMutations();
+        }
+
+        // Something that changes what Rewindle reads is running now. The record of an interrupted move on its own is not: it
+        // stays until the move is repaired, and saving a problem report is what the page asks for when it cannot be.
+        private bool ProtectedWorkRunning()
+        {
             return scheduleOperationInProgress ||
                 repositoryOperationInProgress ||
-                RepositoryRecoveryBlocksMutations() ||
+                repositoryRecoveryInProgress ||
+                RepositoryMoveRunning() ||
                 CancellationBlocksMutations(lastSnapshot) ||
                 anomalyReviewInProgress ||
                 backupStartInProgress ||
@@ -6173,7 +6342,7 @@ namespace ResticBackuper.Dashboard
         // Why a folder change cannot be asked for now, or an empty string when it can. A change that is already waiting for its
         // Windows approval comes first: a second removal of the same folder (a second click that reached the dashboard after the
         // first was confirmed) must not open a second confirmation or a second approval prompt. BackupBlocksSourceChanges leaves
-        // it out on purpose, because diagnostics export and Restore readiness also ask it, and they are not folder changes.
+        // it out on purpose, because Restore readiness also asks it, and it is not a folder change.
         private string SourceChangeBlockedReason()
         {
             if (sourceOperationInProgress)
@@ -6198,6 +6367,7 @@ namespace ResticBackuper.Dashboard
                 currentSourceConfiguration == null ||
                 !currentSourceConfiguration.Sources.Any(source => source.IsProtectedCanary) ||
                 pendingChange != PendingChangeKind.None ||
+                BackupSchedulePaused() ||
                 (lastSnapshot != null && lastSnapshot.IsActive))
             {
                 return;
@@ -6232,6 +6402,7 @@ namespace ResticBackuper.Dashboard
                 currentSourceConfiguration == null ||
                 !currentSourceConfiguration.Sources.Any(source => source.IsProtectedCanary) ||
                 pendingChange != PendingChangeKind.None ||
+                BackupSchedulePaused() ||
                 (lastSnapshot != null && lastSnapshot.IsActive))
             {
                 UpdateBackupButton(lastSnapshot);
@@ -6239,6 +6410,7 @@ namespace ResticBackuper.Dashboard
             }
 
             string baselineRunId = lastSnapshot == null ? string.Empty : lastSnapshot.RunId;
+            DateTime requestedUtc = DateTime.UtcNow;
             backupStartInProgress = true;
             UpdateBackupButton(lastSnapshot);
             BackupTaskRequestResult result;
@@ -6279,6 +6451,8 @@ namespace ResticBackuper.Dashboard
             else
             {
                 backupRequestBaselineRunId = baselineRunId ?? string.Empty;
+                backupRequestedUtc = requestedUtc;
+                backupRequestNumber++;
                 backupRequestPendingUntil = MonotonicAfter(TimeSpan.FromSeconds(45));
                 // This request replaces the answer to the last one.
                 backupNotStartedText = string.Empty;
@@ -7528,7 +7702,7 @@ namespace ResticBackuper.Dashboard
                 // The state key is the run's phase (starting, backing up, verifying, checking...), so every step of one run
                 // lands here. Only the step from "not running" to "running" is a backup starting; the steps inside a run, and
                 // a cancel being carried out, have nothing new to announce.
-                if (!wasActive)
+                if (!wasActive && RunNoticesWanted())
                 {
                     ShowTrayMessage("Backup started", "Rewindle is backing up your files.", Forms.ToolTipIcon.Info);
                 }
@@ -7551,12 +7725,18 @@ namespace ResticBackuper.Dashboard
             }
             else if (snapshot.IsSuccess)
             {
-                ShowTrayMessage("Backup verified", "Your files were backed up, checked, and test-restored.", Forms.ToolTipIcon.Info);
+                if (RunNoticesWanted())
+                {
+                    ShowTrayMessage("Backup verified", "Your files were backed up, checked, and test-restored.", Forms.ToolTipIcon.Info);
+                }
             }
             else if (snapshot.IsFailure && !alertToastShownThisRefresh)
             {
                 // Not when this refresh already said "Backups keep failing" (see UpdateBackupAlerts), which includes this run.
-                ShowTrayMessage("Backup didn\u2019t finish", snapshot.StatusDetail, Forms.ToolTipIcon.Error);
+                if (FailureNoticeWanted())
+                {
+                    ShowTrayMessage("Backup didn\u2019t finish", snapshot.StatusDetail, Forms.ToolTipIcon.Error);
+                }
             }
             lastStateKey = snapshot.StateKey;
         }
@@ -7747,7 +7927,8 @@ namespace ResticBackuper.Dashboard
             {
                 double percent = Math.Max(0.0, Math.Min(1.0, snapshot.Percent)) * 100.0;
                 return prefix + "backup running " +
-                    Math.Round(percent, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.CurrentCulture) + "%";
+                    Math.Round(percent, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.CurrentCulture) + "%" +
+                    DescribeRunAlert();
             }
             string failingStreak = DescribeFailingStreak();
             if (failingStreak.Length > 0)
@@ -8061,6 +8242,11 @@ namespace ResticBackuper.Dashboard
         {
             // A restore approval session ends with the app (its broker also notices the closed channel and this process exiting).
             CloseRestoreFlowApprovalSession();
+            if (showRequest != null)
+            {
+                showRequest.Unregister(null);
+                showRequest = null;
+            }
             DisposeWebPresentation();
             WriteHeartbeat(lastSnapshot, false);
             refreshTimer.Stop();
