@@ -44,8 +44,19 @@ export interface KnownFolder { key: KnownFolderKey; path: string; exists: boolea
 /** What an existing Rewindle installation reported about itself. Every field is optional: the contract only promises null or an object. */
 export interface ExistingRewindle { version: string | null; installRoot: string | null }
 
+export const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+export type Weekday = typeof WEEKDAYS[number];
+
+/** What the earlier backup task chose beyond its time (`schedule_choices`), which the installer keeps. `days` is null for every day. */
+export interface ScheduleChoices {
+  days: Weekday[] | null; enabled: boolean; startWhenAvailable: boolean; wakeToRun: boolean; allowStartOnBatteries: boolean; stopIfGoingOnBatteries: boolean;
+}
+
 /** What an earlier installation backed up and when (`previous_choices`), which setting Rewindle up again starts from. */
-export interface PreviousChoices { folders: { path: string; exists: boolean }[]; schedule: string | null; vss: boolean | null }
+export interface PreviousChoices { folders: { path: string; exists: boolean }[]; schedule: string | null; vss: boolean | null; scheduleChoices: ScheduleChoices | null }
+
+/** The schedule choices this install keeps from the earlier one, or null when it starts with Rewindle's usual ones. */
+export const keptSchedule = (plan: InstallPlan | null | undefined): ScheduleChoices | null => plan?.environment.existingInstall.previousChoices?.scheduleChoices ?? null;
 
 /** A change the installed Rewindle started and has not finished (`unfinished_change`): backups wait for it. */
 export type UnfinishedChange = 'folders' | 'move' | 'keys' | 'settings';
@@ -295,6 +306,17 @@ function drivePathOrNull(value: unknown): string | null {
   return typeof value === 'string' && /^[A-Za-z]:\\[^\\]/.test(value) && !/["\u0000-\u001f]/.test(value) && value.length <= 1024 ? value : null;
 }
 
+function scheduleChoices(value: unknown): ScheduleChoices | null {
+  if (!isObject(value)) return null;
+  const { enabled, start_when_available: startWhenAvailable, wake_to_run: wakeToRun,
+    allow_start_on_batteries: allowStartOnBatteries, stop_if_going_on_batteries: stopIfGoingOnBatteries } = value;
+  if (typeof enabled !== 'boolean' || typeof startWhenAvailable !== 'boolean' || typeof wakeToRun !== 'boolean'
+    || typeof allowStartOnBatteries !== 'boolean' || typeof stopIfGoingOnBatteries !== 'boolean') return null;
+  const days = value.days === null ? null : WEEKDAYS.filter(day => list(value.days).includes(day));
+  if (days?.length === 0) return null;
+  return { days, enabled, startWhenAvailable, wakeToRun, allowStartOnBatteries, stopIfGoingOnBatteries };
+}
+
 function previousChoices(value: unknown): PreviousChoices | null {
   if (!isObject(value)) return null;
   const folders = list(value.folders).filter(isObject).flatMap(item =>
@@ -305,6 +327,7 @@ function previousChoices(value: unknown): PreviousChoices | null {
     folders,
     schedule: typeof value.schedule === 'string' && SCHEDULE_PATTERN.test(value.schedule) ? value.schedule : null,
     vss: typeof value.vss === 'boolean' ? value.vss : null,
+    scheduleChoices: scheduleChoices(value.schedule_choices),
   };
 }
 

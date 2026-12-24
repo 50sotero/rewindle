@@ -155,6 +155,8 @@ $repositoryPreviouslyInitialized = $false
 $script:protectedPythonReason = $null
 $preservedPlan = $null
 $keptExclusions = $null
+# What the backup task is registered with beyond its time (Get-InstallScheduleChoices).
+$scheduleChoices = $null
 $sources = @()
 $useVss = -not $DisableVss
 $canarySource = Join-Path $stateRoot 'Canary'
@@ -2305,6 +2307,60 @@ function Get-BackupTaskTime {
     return $null
 }
 
+# The choices of a backup task beyond its time, which Edit schedule sets: its days (null for every day), whether automatic
+# backups are on, catch-up, wake and the two battery choices. $null when the task doesn't say them.
+function Get-TaskScheduleChoices {
+    param([object]$Task)
+    try {
+        $settings = $Task.Settings
+        $trigger = @($Task.Triggers)[0]
+        $days = $null
+        if ($null -ne $trigger.PSObject.Properties['DaysOfWeek']) {
+            $names = @('Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat')
+            $mask = [int]$trigger.DaysOfWeek
+            $days = @(0..6 | Where-Object { $mask -band (1 -shl $_) } | ForEach-Object { $names[$_] })
+            if ($days.Count -eq 0) { return $null }
+        }
+        return [ordered]@{
+            days = $days
+            enabled = [bool]$settings.Enabled
+            start_when_available = [bool]$settings.StartWhenAvailable
+            wake_to_run = [bool]$settings.WakeToRun
+            allow_start_on_batteries = -not [bool]$settings.DisallowStartIfOnBatteries
+            stop_if_going_on_batteries = [bool]$settings.StopIfGoingOnBatteries
+        }
+    }
+    catch {
+        return $null
+    }
+}
+
+# The same choices as a removal noted them; $null for an older note, which has none, or one that can't be used.
+function ConvertTo-ScheduleChoices {
+    param([object]$Value)
+    try {
+        foreach ($name in @('enabled', 'start_when_available', 'wake_to_run', 'allow_start_on_batteries', 'stop_if_going_on_batteries')) {
+            if ($Value.$name -isnot [bool]) { return $null }
+        }
+        $days = $null
+        if ($null -ne $Value.days) {
+            $days = @(@('Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat') | Where-Object { @($Value.days) -ccontains $_ })
+            if ($days.Count -eq 0 -or $days.Count -ne @($Value.days).Count) { return $null }
+        }
+        return [ordered]@{
+            days = $days
+            enabled = $Value.enabled
+            start_when_available = $Value.start_when_available
+            wake_to_run = $Value.wake_to_run
+            allow_start_on_batteries = $Value.allow_start_on_batteries
+            stop_if_going_on_batteries = $Value.stop_if_going_on_batteries
+        }
+    }
+    catch {
+        return $null
+    }
+}
+
 # Whether the state folder may be read: it is a normal folder that Administrators or SYSTEM own (see Assert-StateFolderOwner).
 function Test-StateFolderTrusted {
     try {
@@ -2319,9 +2375,9 @@ function Test-StateFolderTrusted {
 
 # What the earlier installation backed up, and when, so that setting Rewindle up again starts from it: its settings and backup
 # task while it is still installed; after a removal the note the uninstaller left (previous-setup.json), or else the folders of
-# the latest verified backup. Returns { folders (path, exists), schedule, vss }, or $null when nothing says; schedule and vss are
-# $null when not known. Like Get-KeptRepository it only reads, never throws, and reads nothing from a state folder that
-# Administrators or SYSTEM don't own.
+# the latest verified backup. Returns { folders (path, exists), schedule, vss, schedule_choices }, or $null when nothing says;
+# schedule, vss and schedule_choices are $null when not known. Like Get-KeptRepository it only reads, never throws, and reads
+# nothing from a state folder that Administrators or SYSTEM don't own.
 function Get-PreviousChoices {
     try {
         $records = @(Join-Path $installRoot 'backup-config.json')
@@ -2351,13 +2407,21 @@ function Get-PreviousChoices {
                 $vss = $null
                 if ($null -ne $properties['use_vss'] -and $document.use_vss -is [bool]) { $vss = $document.use_vss }
                 $schedule = $null
+                $choices = $null
                 if ($path -eq $records[0]) {
                     $schedule = Get-BackupTaskTime
+                    try { $choices = Get-TaskScheduleChoices -Task (Get-ScheduledTask -TaskName $backupTaskName -ErrorAction Stop) }
+                    catch { }
                 }
-                elseif ($null -ne $properties['schedule'] -and [string]$document.schedule -match '^([01]\d|2[0-3]):[0-5]\d$') {
-                    $schedule = [string]$document.schedule
+                else {
+                    if ($null -ne $properties['schedule'] -and [string]$document.schedule -match '^([01]\d|2[0-3]):[0-5]\d$') {
+                        $schedule = [string]$document.schedule
+                    }
+                    if ($null -ne $properties['schedule_choices']) {
+                        $choices = ConvertTo-ScheduleChoices -Value $document.schedule_choices
+                    }
                 }
-                return [ordered]@{ folders = @($folders); schedule = $schedule; vss = $vss }
+                return [ordered]@{ folders = @($folders); schedule = $schedule; vss = $vss; schedule_choices = $choices }
             }
             catch {
                 continue
@@ -3181,6 +3245,21 @@ function Use-PreviousConsoleChoices {
     if ($null -eq $previous) { return }
     if (-not $invocationParameters.ContainsKey('Schedule') -and $previous.schedule) { $script:Schedule = $previous.schedule }
     if (-not $invocationParameters.ContainsKey('DisableVss') -and $previous.vss -eq $false) { $script:useVss = $false }
+}
+
+# The backup task keeps what the earlier installation chose beyond the time (Edit schedule in the dashboard); where nothing
+# says, it backs up every day, catches up, may wake the PC, runs on battery and is turned on.
+function Get-InstallScheduleChoices {
+    $previous = Get-PreviousChoices
+    if ($null -ne $previous -and $null -ne $previous.schedule_choices) { return $previous.schedule_choices }
+    return [ordered]@{
+        days = $null
+        enabled = $true
+        start_when_available = $true
+        wake_to_run = $true
+        allow_start_on_batteries = $true
+        stop_if_going_on_batteries = $false
+    }
 }
 
 function Resolve-SourceSelection {
@@ -4459,7 +4538,16 @@ function Write-InstallSummary {
     Write-Host "  Sources    : $($sources.Count)"
     foreach ($source in $sources) { Write-Host "    - $source" }
     if (-not $canaryAlreadyCovered) { Write-Host "    + protected restore canary ($canarySource)" }
-    Write-Host "  Schedule   : $Schedule daily"
+    $days = if ($null -eq $scheduleChoices.days) { 'daily' } else { 'on ' + (@($scheduleChoices.days) -join ', ') }
+    Write-Host "  Schedule   : $Schedule $days"
+    $kept = @(
+        if (-not $scheduleChoices.enabled) { 'automatic backups stay paused' }
+        if (-not $scheduleChoices.start_when_available) { 'a missed backup is not caught up' }
+        if (-not $scheduleChoices.wake_to_run) { 'the PC is not woken' }
+        if (-not $scheduleChoices.allow_start_on_batteries) { 'no start on battery' }
+        if ($scheduleChoices.stop_if_going_on_batteries) { 'stops on battery' }
+    )
+    if ($kept.Count -gt 0) { Write-Host "  As before  : $($kept -join '; ')" }
     Write-Host "  VSS        : $useVss"
     Write-Host "  Dashboard  : $(-not $SkipDashboard)"
     Write-Host '  First run  : real backup only when explicitly requested'
@@ -4506,6 +4594,8 @@ function Invoke-InstallPreflight {
     Resolve-RepositorySelection
     Resolve-RepositoryAccess
     Use-PreviousConsoleChoices
+    # Read now, before this install writes its own configuration into the program folder.
+    $script:scheduleChoices = Get-InstallScheduleChoices
     Resolve-SourceSelection
     # Asked before the checks that depend on the answer: an old recovery key file in the profile folder isn't checked for backups
     # without a password, so it must not stop someone who would choose none.
@@ -4554,7 +4644,8 @@ function Assert-InstallationVerified {
     }
     $backupTask = Get-ScheduledTask -TaskName $backupTaskName -ErrorAction SilentlyContinue
     if (-not $backupTask) { Stop-Verification 'the daily backup task exists' }
-    if ($backupTask.State -eq 'Disabled') { Stop-Verification 'the daily backup task is turned on' }
+    # Turned off only when automatic backups were paused before this install.
+    if ($scheduleChoices.enabled -and $backupTask.State -eq 'Disabled') { Stop-Verification 'the daily backup task is turned on' }
     $backupActions = @($backupTask.Actions)
     if ($backupActions.Count -ne 1 -or
         (Get-NormalizedPath ([string]$backupActions[0].Execute)) -ne (Get-NormalizedPath (Join-Path $installRoot 'ResticBackuperTaskLauncher.exe'))) {
@@ -4994,11 +5085,21 @@ try {
     Start-InstallPhase 'tasks'
     $scheduleTime = [DateTime]::Today.Add([TimeSpan]::ParseExact($Schedule, 'hh\:mm', [Globalization.CultureInfo]::InvariantCulture))
     $backupAction = New-ScheduledTaskAction -Execute (Join-Path $installRoot 'ResticBackuperTaskLauncher.exe') -WorkingDirectory $installRoot
-    $backupTrigger = New-ScheduledTaskTrigger -Daily -At $scheduleTime
+    if ($null -eq $scheduleChoices.days) {
+        $backupTrigger = New-ScheduledTaskTrigger -Daily -At $scheduleTime
+    }
+    else {
+        $dayNames = @{ Sun = 'Sunday'; Mon = 'Monday'; Tue = 'Tuesday'; Wed = 'Wednesday'; Thu = 'Thursday'; Fri = 'Friday'; Sat = 'Saturday' }
+        $backupTrigger = New-ScheduledTaskTrigger -Weekly -At $scheduleTime `
+            -DaysOfWeek @($scheduleChoices.days | ForEach-Object { $dayNames[$_] })
+    }
     # New-ScheduledTaskTrigger writes the start in UTC, and Windows then runs the task at that same UTC moment every day,
     # an hour off the chosen time whenever the clocks change. A start with no offset is a local clock time.
     $backupTrigger.StartBoundary = $scheduleTime.ToString('yyyy-MM-dd''T''HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
-    $backupSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Priority 7
+    $backupSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 7 `
+        -StartWhenAvailable:$scheduleChoices.start_when_available -WakeToRun:$scheduleChoices.wake_to_run `
+        -AllowStartIfOnBatteries:$scheduleChoices.allow_start_on_batteries `
+        -DontStopIfGoingOnBatteries:(-not $scheduleChoices.stop_if_going_on_batteries) -Disable:(-not $scheduleChoices.enabled)
     $backupPrincipal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Highest
     Register-ScheduledTask -TaskName $backupTaskName -Action $backupAction -Trigger $backupTrigger -Settings $backupSettings -Principal $backupPrincipal -Description 'Verified incremental Restic backup supervised by ResticBackuper.' | Out-Null
     $backupTaskCreated = $true
@@ -5087,7 +5188,13 @@ try {
         Write-Warning "Could not remove the earlier installation's note: $($_.Exception.Message)"
     }
 
-    if ($StartBackup) {
+    if ($StartBackup -and -not $scheduleChoices.enabled) {
+        # A paused task can't be started, by Windows or from Rewindle.
+        $firstBackupDetail = 'Automatic backups are paused, as before, so no first backup was started. To back up, turn them on in Rewindle under Settings, Edit schedule.'
+        Add-InstallWarning -Code 'first_backup_not_started' -Message $firstBackupDetail
+        Skip-InstallPhase 'first_backup' $firstBackupDetail
+    }
+    elseif ($StartBackup) {
         Start-InstallPhase 'first_backup'
         try {
             Start-ScheduledTask -TaskName $backupTaskName
@@ -5115,7 +5222,10 @@ try {
         Write-Host 'Copy that key off this computer before relying on the backup.' -ForegroundColor Yellow
     }
     $resultRecoveryKey = if ($script:repositoryAccessMode -ceq 'no_password') { $null } else { $recoveryKey }
-    if (-not $firstBackupStarted) {
+    if (-not $scheduleChoices.enabled) {
+        Write-Host 'Automatic backups are paused, as before. Turn them on in Rewindle under Settings, Edit schedule.' -ForegroundColor Yellow
+    }
+    elseif (-not $firstBackupStarted) {
         Write-Host "Start the first real backup with: Start-ScheduledTask -TaskName '$backupTaskName'"
     }
     [pscustomobject]@{

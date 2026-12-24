@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ContractError, INSTALL_PHASES, NO_PASSWORD_PHASE_TITLES, UNINSTALL_PHASES, accessToSend, asksForRecoveryKey, installAccess, isUnsupported,
   keptEntriesOf, locationMayHaveChanged, lowOnSpace, parsePlan, parseProgressLine, passwordPageFor, planFor, plannedAccess, recoveryNeededFor,
-  reinstallProblem, reviewIssues,
+  reinstallProblem, reviewIssues, keptSchedule,
   type InstallPlan, type InstallResult, type KnownFolderKey, type PasswordPage, type PlanInputs, type PlanVolume, type ProgressPhase,
   type RepositoryAccess, type StorageMode,
 } from './contract';
@@ -740,7 +740,8 @@ export function useWizard() {
     setNotice(null);
     reinstalling.current = kind === 'uninstall' && !!options.reinstall;
     // A backup drive short of space would refuse the first backup at once, so none is asked for (Done says when backups start).
-    const startBackup = choices.startBackup && !lowOnSpace(validation.plan, choices.repository);
+    // Nor can one start while automatic backups stay paused, as an earlier installation left them.
+    const startBackup = choices.startBackup && !lowOnSpace(validation.plan, choices.repository) && keptSchedule(base)?.enabled !== false;
     setOperation({
       operation: kind, stage: 'preparing', phases: [], lines: [], result: null, finished: null, cancelling: false, startBackup,
       reinstall: reinstalling.current, access: plannedAccess(validation.plan, choices.repository, choices.repositoryAccess),

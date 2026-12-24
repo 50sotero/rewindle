@@ -729,7 +729,35 @@ function ConvertTo-LocalTimeOfDay {
     return $null
 }
 
-# The folders, the time and the open-file setting of this installation, for the next Setup to start from. The state folder is
+# The choices of a backup task beyond its time, which Edit schedule sets: its days (null for every day), whether automatic
+# backups are on, catch-up, wake and the two battery choices. $null when the task doesn't say them.
+function Get-TaskScheduleChoices {
+    param([object]$Task)
+    try {
+        $settings = $Task.Settings
+        $trigger = @($Task.Triggers)[0]
+        $days = $null
+        if ($null -ne $trigger.PSObject.Properties['DaysOfWeek']) {
+            $names = @('Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat')
+            $mask = [int]$trigger.DaysOfWeek
+            $days = @(0..6 | Where-Object { $mask -band (1 -shl $_) } | ForEach-Object { $names[$_] })
+            if ($days.Count -eq 0) { return $null }
+        }
+        return [ordered]@{
+            days = $days
+            enabled = [bool]$settings.Enabled
+            start_when_available = [bool]$settings.StartWhenAvailable
+            wake_to_run = [bool]$settings.WakeToRun
+            allow_start_on_batteries = -not [bool]$settings.DisallowStartIfOnBatteries
+            stop_if_going_on_batteries = [bool]$settings.StopIfGoingOnBatteries
+        }
+    }
+    catch {
+        return $null
+    }
+}
+
+# The folders, the schedule and the open-file setting of this installation, for the next Setup to start from. The state folder is
 # kept, and only one that Administrators or SYSTEM own is written to: any account can create that folder, and put a link in it.
 function Save-PreviousSetup {
     param(
@@ -751,17 +779,20 @@ function Save-PreviousSetup {
         )
         if ($sources.Count -eq 0) { return }
         $schedule = $null
+        $choices = $null
         if ($null -ne $BackupTask) {
             $trigger = @($BackupTask.Triggers)[0]
             if ($null -ne $trigger) {
                 $schedule = ConvertTo-LocalTimeOfDay -StartBoundary ([string]$trigger.StartBoundary)
             }
+            $choices = Get-TaskScheduleChoices -Task $BackupTask
         }
         $record = [ordered]@{
             schema_version = 1
             removed_utc = [DateTime]::UtcNow.ToString('o')
             sources = $sources
             schedule = $schedule
+            schedule_choices = $choices
             use_vss = [bool]$Configuration.use_vss
         }
         $path = Join-Path $stateRoot 'previous-setup.json'

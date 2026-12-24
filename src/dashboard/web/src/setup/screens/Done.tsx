@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { motion } from 'motion/react';
 import { BookOpen, Check, CalendarClock, CloudOff, KeyRound, LayoutDashboard, PlayCircle } from 'lucide-react';
 import { messageOf } from '../bridge';
-import { lowOnSpace } from '../contract';
+import { keptSchedule, lowOnSpace } from '../contract';
 import { driveRoot, formatBytes, formatTime, nextRunDay, plural } from '../format';
 import { selectedPaths, selectedTotal, type Wizard } from '../useWizard';
 import { copyPlace, type RecoveryState } from './Recovery';
@@ -29,7 +29,10 @@ export function Done({ wizard, recovery }: { wizard: Wizard; recovery: RecoveryS
   const keyUnsaved = wizard.recoveryNeeded && !!keyPath && !recovery.acknowledged && (!recovery.savedTo || place === 'this-pc' || place === 'with-backups');
   const noPassword = wizard.access === 'no_password';
   const total = selectedTotal(choices, wizard.sizes);
-  const when = `${nextRunDay(choices.schedule)} at ${formatTime(choices.schedule, locale)}`;
+  // An earlier installation's days, pause and catch-up choice are kept by the installer.
+  const kept = keptSchedule(wizard.base);
+  const paused = kept?.enabled === false;
+  const when = `${nextRunDay(choices.schedule, kept?.days)} at ${formatTime(choices.schedule, locale)}`;
   const reduced = wizard.theme?.reducedMotion;
   const [keyError, setKeyError] = useState<string | null>(null);
 
@@ -71,10 +74,11 @@ export function Done({ wizard, recovery }: { wizard: Wizard; recovery: RecoveryS
         <li>
           <span className="point-icon">{started ? <PlayCircle size={18} aria-hidden="true" /> : <CalendarClock size={18} aria-hidden="true" />}</span>
           <span>
-            {started ? <><strong>Your first backup has started.</strong> It copies everything once{total.measuring ? '' : ` (${formatBytes(total.bytes, locale)})`}, so a large library can take hours. You can keep using your PC, and closing this window doesn’t stop it. Open Rewindle to watch its progress.</>
+            {paused ? <><strong>Automatic backups are paused, as before.</strong> No backup runs until you turn them on in Rewindle, under Settings › Edit schedule.</>
+              : started ? <><strong>Your first backup has started.</strong> It copies everything once{total.measuring ? '' : ` (${formatBytes(total.bytes, locale)})`}, so a large library can take hours. You can keep using your PC, and closing this window doesn’t stop it. Open Rewindle to watch its progress.</>
               : full ? <><strong>Backups start once there is more free space on the backup drive.</strong> Make room there, then open Rewindle and choose Back up now, or wait for the run {when}.</>
               : choices.startBackup ? <><strong>Your first backup didn’t start on its own.</strong> It will run {when}, or open Rewindle and choose Back up now.</>
-                : <><strong>Your first backup runs {when}.</strong> If your PC is off or asleep then, it runs when you next sign in. To start sooner, open Rewindle and choose Back up now.</>}
+                : <><strong>Your first backup runs {when}.</strong> If your PC is off or asleep then, it {kept?.startWhenAvailable === false ? 'waits for the next scheduled time' : 'runs when you next sign in'}. To start sooner, open Rewindle and choose Back up now.</>}
           </span>
         </li>
         <li>

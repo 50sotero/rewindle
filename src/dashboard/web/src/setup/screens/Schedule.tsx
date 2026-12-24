@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ChevronDown, Clock, Moon, Sun, Sunset } from 'lucide-react';
-import { issuesFor, SCHEDULE_PATTERN } from '../contract';
-import { formatTime } from '../format';
+import { issuesFor, keptSchedule, SCHEDULE_PATTERN } from '../contract';
+import { formatDays, formatTime, keptConditions } from '../format';
 import { InfoTip, IssueList, Switch } from '../ui';
 import type { Wizard } from '../useWizard';
 
@@ -14,7 +14,8 @@ const PRESETS = [
 /**
  * Step 3: when the daily backup runs. What the copy promises is what the installer's scheduled task does: a daily trigger with
  * "start when available" (a missed time runs as soon as possible), "wake to run", and an interactive principal (it runs while
- * the person is signed in to Windows). See Install-ResticBackuper.ps1, New-ScheduledTaskSettingsSet.
+ * the person is signed in to Windows). See Install-ResticBackuper.ps1, New-ScheduledTaskSettingsSet. An earlier installation's
+ * days and run conditions are kept instead (keptSchedule), so the page says those.
  */
 export function Schedule({ wizard }: { wizard: Wizard }) {
   const choices = wizard.choices!;
@@ -24,6 +25,9 @@ export function Schedule({ wizard }: { wizard: Wizard }) {
   const { errors, warnings } = issuesFor(wizard.validation.plan, 'schedule');
   const vssIssues = issuesFor(wizard.validation.plan, 'sources').errors.filter(issue => /vss|open/i.test(issue.code));
   const valid = SCHEDULE_PATTERN.test(draft);
+  const kept = keptSchedule(wizard.base);
+  const days = formatDays(kept?.days);
+  const conditions = [...(kept?.enabled === false ? ['automatic backups are paused'] : []), ...keptConditions(kept)];
   const { setScheduleDraftValid } = wizard.actions;
 
   // Next must follow what the field shows, not the last valid time; leaving the page puts the field back to that time.
@@ -40,7 +44,7 @@ export function Schedule({ wizard }: { wizard: Wizard }) {
       <div className="time-card">
         <div className="time-card-main">
           <Clock size={22} aria-hidden="true" className="time-card-icon" />
-          <label htmlFor="backup-time" className="time-label">Back up every day at</label>
+          <label htmlFor="backup-time" className="time-label">Back up {days === 'every day' ? days : `on ${days}`} at</label>
           <input id="backup-time" type="time" className="time-input" value={draft} required step={60}
             aria-invalid={!valid} aria-describedby="time-help"
             onChange={event => commit(event.target.value)} />
@@ -62,7 +66,9 @@ export function Schedule({ wizard }: { wizard: Wizard }) {
       {!valid && <p className="callout is-error" role="alert">Enter a time, like {formatTime('02:00', locale)}.</p>}
 
       <div id="time-help" className="explain-list">
-        <p><strong>Missed a backup because your PC was off or asleep?</strong> Rewindle catches up as soon as it can once you’re signed in, and Windows may wake a sleeping PC to run it.</p>
+        {kept?.startWhenAvailable !== false && kept?.wakeToRun !== false
+          && <p><strong>Missed a backup because your PC was off or asleep?</strong> Rewindle catches up as soon as it can once you’re signed in, and Windows may wake a sleeping PC to run it.</p>}
+        {conditions.length > 0 && <p><strong>Kept from before:</strong> {conditions.join(', ')}. You can change this in Rewindle after installing.</p>}
         <p>Backups run while you’re signed in to Windows, and you can keep working while they do. You can change the time later in Rewindle’s settings.</p>
       </div>
 

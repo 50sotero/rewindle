@@ -1,8 +1,8 @@
 import { CalendarClock, Cloud, CircleCheck, FolderCheck, HardDrive, LockKeyhole, LockKeyholeOpen, Pencil, PlayCircle } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Button } from '@/components/atoms/Button';
-import { lowOnSpace } from '../contract';
-import { driveLetter, folderName, formatBytes, formatTime, isWithin, nextRunDay, plural, samePath } from '../format';
+import { keptSchedule, lowOnSpace } from '../contract';
+import { driveLetter, folderName, formatBytes, formatDays, formatTime, isWithin, keptConditions, nextRunDay, plural, samePath } from '../format';
 import { Callout, IssueList, Spinner, Switch } from '../ui';
 import { onlineOnlyPaths, selectedPaths, selectedTotal, setupCanTake, type Screen, type Wizard } from '../useWizard';
 import { chosenVolume, driveName, FitCheck, holdsBackups } from './Location';
@@ -61,6 +61,12 @@ export function Review({ wizard }: { wizard: Wizard }) {
   const earlier = all.warnings.some(warning => warning.code === 'repository_exists');
   // A folder measured after Protected folders was left can turn out to hold online-only files; Install waits for them too.
   const onlineOnly = onlineOnlyPaths(choices, wizard.sizes);
+  // The days, pause and run conditions an earlier installation chose, which the installer keeps.
+  const kept = keptSchedule(wizard.base);
+  const paused = kept?.enabled === false;
+  const conditions = keptConditions(kept);
+  const days = formatDays(kept?.days);
+  const when = `${days} at ${formatTime(choices.schedule, locale)}`;
   // Folders an earlier installation backed up that no chosen folder covers now.
   const dropped = (environment.existingInstall.previousChoices?.folders ?? []).filter(folder => !paths.some(path => isWithin(folder.path, path)));
 
@@ -88,7 +94,8 @@ export function Review({ wizard }: { wizard: Wizard }) {
           <p className="review-main">{password.value}</p>
         </Row>
         <Row icon={<CalendarClock size={18} aria-hidden="true" />} title="Automatic backups" edit="Edit automatic backups" onEdit={go('schedule')}>
-          <p className="review-main">Every day at {formatTime(choices.schedule, locale)}</p>
+          <p className="review-main">{paused ? `Paused, as before (${when})` : when[0].toUpperCase() + when.slice(1)}</p>
+          {conditions.length > 0 && <p className="review-dim">Kept from before: {conditions.join(', ')}.</p>}
           <p className="review-dim">{choices.vss ? 'Includes files that are open' : 'Files that are open may be skipped'}</p>
         </Row>
       </div>
@@ -97,11 +104,12 @@ export function Review({ wizard }: { wizard: Wizard }) {
         <div className="review-row is-toggle">
           <span className="review-icon"><PlayCircle size={18} aria-hidden="true" /></span>
           <div className="review-body">
-            <Switch checked={choices.startBackup && !full} disabled={full} onChange={value => wizard.actions.setStartBackup(value)}
+            <Switch checked={choices.startBackup && !full && !paused} disabled={full || paused} onChange={value => wizard.actions.setStartBackup(value)}
               label="Run my first backup right after setup"
-              description={full ? 'Backups can’t run until there is more free space on the backup drive.' : choices.startBackup
+              description={paused ? 'Automatic backups are paused, as before, so no backup runs until you turn them on in Rewindle, under Settings › Edit schedule.'
+                : full ? 'Backups can’t run until there is more free space on the backup drive.' : choices.startBackup
                 ? `The first one copies everything${total.measuring ? '' : ` (${formatBytes(total.bytes, locale)})`}, so it can take a while. It runs in the background while you use your PC.`
-                : `The first backup will run ${nextRunDay(choices.schedule)} at ${formatTime(choices.schedule, locale)}, or you can start it from Rewindle.`} />
+                : `The first backup will run ${nextRunDay(choices.schedule, kept?.days)} at ${formatTime(choices.schedule, locale)}, or you can start it from Rewindle.`} />
           </div>
         </div>
       </div>
