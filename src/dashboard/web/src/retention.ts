@@ -197,22 +197,41 @@ export function lastRunSentence(run: RetentionLastRun, locale?: string): string 
   }
 }
 
+// The host names at most this many earlier changes: unusual ones first, always with the oldest of them (retention.py).
+const NAMED_CHANGES = 20;
+
+/** "15 Jun 2026, 2 Apr 2026 and 10 Mar 2026". */
+function listed(words: string[]): string {
+  return words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
+}
+
 /**
  * Why the person is asked to check their files before old backups go, for the card (one line, or empty when there is nothing to
- * add) or for the list of old backups (always a sentence: the list shows it only when it asks for the tick). Only a backup that
- * changed far more files than usual is described that way. One that couldn't be compared with the backup before it (the first
+ * add) or for the list of old backups (always a sentence: the list shows it only when it asks for the tick). One tick confirms
+ * every earlier change, so more than one unusual change is counted and dated: the card gives the oldest, the list all of them.
+ * Only a backup that changed far more files than usual is described that way. One that couldn't be compared with the backup before it (the first
  * backup, or the first after a folder change) or whose record doesn't say (an older backup service) gets a calm sentence instead.
  */
 export function filesCheckSentence(changes: RetentionEarlierChange[] | null | undefined, recordUnknown: boolean, place: 'card' | 'list', locale?: string): string {
   const list = changes ?? [];
-  const hold = list.find(change => change.kind === 'hold');
+  const holds = list.filter(change => change.kind === 'hold');
   const ask = 'Before anything is removed, you’ll be asked to check that your files look right.';
-  if (hold) {
-    const day = formatDay(hold.at, locale);
+  const risk = 'If you didn’t expect them, some files may be missing or damaged, and these old backups may hold the only good copies. Open your folders and check them before you continue.';
+  if (holds.length === 1) {
+    const day = formatDay(holds[0].at, locale);
     const which = day ? `A backup on ${day}` : 'A recent backup';
     return place === 'card'
       ? `${which} changed far more files than usual. ${ask}`
-      : `${which} changed far more files than usual, and those changes weren’t confirmed. If you didn’t expect them, some files may be missing or damaged, and these old backups may hold the only good copies. Open your folders and check them before you continue.`;
+      : `${which} changed far more files than usual, and those changes weren’t confirmed. ${risk}`;
+  }
+  if (holds.length > 1) {
+    const count = holds.length >= NAMED_CHANGES ? `${NAMED_CHANGES} or more` : String(holds.length);
+    // In the host's order, newest first; a backup with no readable time has no date to give.
+    const days = [...new Set(holds.map(change => formatDay(change.at, locale)).filter(Boolean))];
+    const oldest = days[days.length - 1];
+    return place === 'card'
+      ? `${count} backups changed far more files than usual${oldest ? `, the oldest on ${oldest}` : ''}. ${ask}`
+      : `${count} backups changed far more files than usual, and those changes weren’t confirmed${days.length ? `: ${listed(days)}` : ''}. ${risk}`;
   }
   if (list.length > 0) {
     return place === 'card'

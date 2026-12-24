@@ -17,6 +17,7 @@ import FolderPickerModal from '@/components/primitives/FolderPickerModal';
 import RestoreFlowModal from '@/components/primitives/RestoreFlowModal';
 import RunDetailsModal from '@/components/primitives/RunDetailsModal';
 import RetentionCard from '@/components/primitives/RetentionCard';
+import OldBackupsDialogs, { type CleanUpDialog } from '@/components/primitives/RetentionDialogs';
 import { retentionBusyNote } from './retention';
 import { Button } from '@/components/atoms/Button';
 import { Shimmer } from '@/components/atoms/Shimmer';
@@ -928,7 +929,9 @@ function CopyLinkButton({ text, label = 'Copy link' }: { text: string; label?: s
     <span className="sr-only" role="status">{copied === 'done' ? 'Link copied' : copied === 'failed' ? 'The link could not be copied' : ''}</span></>;
 }
 
-function SettingsPage({ state, send, stale = false }: { state: DashboardState; send: Send; stale?: boolean }) {
+function SettingsPage({ state, send, openCleanUpDialog, stale = false }: {
+  state: DashboardState; send: Send; openCleanUpDialog: (dialog: CleanUpDialog) => void; stale?: boolean;
+}) {
   const motionDescription = state.motion === 'Full'
     ? 'Animated transitions and feedback are always on, even when Windows reduces animation. High contrast always reduces motion.'
     : state.motion === 'Reduced'
@@ -954,7 +957,7 @@ function SettingsPage({ state, send, stale = false }: { state: DashboardState; s
         </div> : <><p className="muted-copy">Next: {formatWhen(state.schedule.nextRunAt, usableLocale(state.locale), state.schedule.nextRun)}</p>{state.schedule.clockChange && <p className="muted-copy schedule-clock-change">{state.schedule.clockChange}</p>}<details className="inline-details"><summary>Run conditions</summary><p className="muted-copy">{state.schedule.detail}</p></details></>}
         <ScheduleNotice notice={state.schedule.notice} className="schedule-notice-slot" /></div><div className="setting-controls"><Action state={state} send={send} command="editSchedule" quiet={quiet} /></div></section>
       {state.alerts && <AlertsSetting alerts={state.alerts} send={send} />}
-      <RetentionCard state={state} send={send} quiet={quiet} />
+      <RetentionCard state={state} send={send} openDialog={openCleanUpDialog} quiet={quiet} />
     </div><div className="settings-notes">
       <p className="muted-copy settings-note"><LockKeyhole size={12} aria-hidden="true" />{state.retention && state.retention.mode !== 'unsupported'
         ? 'Windows asks for your permission before the location, the schedule or clean-up changes, and before any backup is removed.'
@@ -1149,6 +1152,9 @@ export default function App() {
   const [historyView, setHistoryView] = useState<HistoryView & ActivityDateFilter>(emptyHistoryView());
   const [folderView, setFolderView] = useState<FolderView>({ query: '', unavailable: false });
   const [dismissedRunDetailsId, setDismissedRunDetailsId] = useState<string | null>(null);
+  // The Old backups counts and Turn off dialogs are the page's own; the list of old backups is open when the host says so.
+  const [cleanUpDialog, setCleanUpDialog] = useState<CleanUpDialog | null>(null);
+  const closeCleanUpDialog = useCallback(() => setCleanUpDialog(null), []);
   const scrollRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef<HTMLElement>(null);
   const previousPage = useRef<DashboardPage>('Protection');
@@ -1248,7 +1254,7 @@ export default function App() {
           return;
         }
       }
-      if (state?.sourcePicker?.open || state?.restoreFlow?.open || (state?.runDetails && dismissedRunDetailsId !== state.runDetails.id)) return;
+      if (state?.sourcePicker?.open || state?.restoreFlow?.open || cleanUpDialog || state?.retention?.review || (state?.runDetails && dismissedRunDetailsId !== state.runDetails.id)) return;
       const target = event.target;
       if (target instanceof HTMLElement && (target.matches('input, textarea, select') || target.isContentEditable)) return;
       if ((event.ctrlKey || event.metaKey) && !event.altKey && ['1', '2', '3', '4'].includes(event.key)) {
@@ -1261,7 +1267,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dismissedRunDetailsId, page, send, state?.restoreFlow?.open, state?.runDetails, state?.sourcePicker?.open]);
+  }, [cleanUpDialog, dismissedRunDetailsId, page, send, state?.restoreFlow?.open, state?.retention?.review, state?.runDetails, state?.sourcePicker?.open]);
   if (!state) return <div className="connection-screen"><img src="./rewindle-icon.svg" alt="" width="48" height="48" /><OpeningLoader send={send} /><p>{(window.rewindleNative ?? window.chrome?.webview) ? 'Loading your protected folders, backup history, and backup status.' : 'Open the desktop app to connect to your backup state.'}</p></div>;
   // The toolbar button steps System, Light, Dark and round again, so it never replaces "follow Windows" with no way back; its title says
   // where the theme is and where one press takes it.
@@ -1274,7 +1280,8 @@ export default function App() {
   const availability: Availability = !connected ? 'offline' : state.dataError ? 'dataError' : state.preview ? 'preview' : 'ok';
   const failedClose = notice?.error ? notice.text : undefined;
   // A dialog that is open shows the notice itself, so the page's toast, which would sit unseen behind it and outlive it, stays away.
-  const dialogOpen = !!state.sourcePicker?.open || !!state.restoreFlow?.open || (!!state.runDetails && dismissedRunDetailsId !== state.runDetails.id);
+  const cleanUpOpen = !!cleanUpDialog || !!state.retention?.review;
+  const dialogOpen = !!state.sourcePicker?.open || !!state.restoreFlow?.open || cleanUpOpen || (!!state.runDetails && dismissedRunDetailsId !== state.runDetails.id);
   // The later run that put the open run right, if one did, so its details do not ask for something nothing needs.
   const detailsResolvedBy = state.runDetails && !state.runDetails.success ? resolvedRuns(state.history, verifiedBackup(state)).get(state.runDetails.id) : undefined;
   return <PendingCommands.Provider value={pending}><MotionConfig reducedMotion={state.reducedMotion ? 'always' : 'never'}><div className="app-shell">
@@ -1308,7 +1315,7 @@ export default function App() {
       transition={{ duration: state.reducedMotion ? 0 : .22, ease: [.16, 1, .3, 1] }}>
       {/* A page that fails to draw is replaced by a notice, with the sidebar and the other pages still working, and is drawn again with the next state. */}
       <ErrorBoundary scope="page" label={`${page} page`} resetKey={state} onRetry={() => send('refresh')}>
-        {page === 'Protection' ? <Protection state={state} send={send} folders={folderView} setFolders={setFolderView} stale={!connected} openRunDetails={openRunDetails} /> : page === 'Activity' ? <ActivityPage state={state} send={send} view={historyView} setView={setHistoryView} openRunDetails={openRunDetails} openRestore={() => navigate('Restore')} interactive={connected} /> : page === 'Restore' ? <RestorePage state={state} send={send} /> : <SettingsPage state={state} send={send} stale={!connected} />}
+        {page === 'Protection' ? <Protection state={state} send={send} folders={folderView} setFolders={setFolderView} stale={!connected} openRunDetails={openRunDetails} /> : page === 'Activity' ? <ActivityPage state={state} send={send} view={historyView} setView={setHistoryView} openRunDetails={openRunDetails} openRestore={() => navigate('Restore')} interactive={connected} /> : page === 'Restore' ? <RestorePage state={state} send={send} /> : <SettingsPage state={state} send={send} openCleanUpDialog={setCleanUpDialog} stale={!connected} />}
       </ErrorBoundary>
       <footer className="app-footnote"><ProtectionNote access={repositoryAccessOf(state.repository.repositoryAccess)} preview={!!state.preview} /><span>{state.status.active ? <Shimmer>{state.preview ? 'Preview running' : 'Backup is running'}</Shimmer> : updatedText}</span></footer>
     </motion.main></AnimatePresence></div></div>
@@ -1323,6 +1330,10 @@ export default function App() {
     </ErrorBoundary>
     <ErrorBoundary scope="dialog" label="restore window" resetKey={!!state.restoreFlow?.open} onClose={() => send('restoreFlowClose')} note={failedClose}>
       <RestoreFlowModal flow={state.restoreFlow ?? null} reducedMotion={state.reducedMotion} availability={availability} send={send} notice={notice} dismissNotice={dismissNotice} holdNotice={holdNotice} locale={usableLocale(state.locale)} sources={state.sources} />
+    </ErrorBoundary>
+    <ErrorBoundary scope="dialog" label="old backups window" resetKey={cleanUpOpen} onClose={() => { closeCleanUpDialog(); if (state.retention?.review) send('retentionCloseReview'); }} note={failedClose}>
+      {state.retention && <OldBackupsDialogs retention={state.retention} open={cleanUpDialog} onClose={closeCleanUpDialog} send={send} reducedMotion={state.reducedMotion}
+        locale={usableLocale(state.locale)} notice={notice} dismissNotice={dismissNotice} holdNotice={holdNotice} />}
     </ErrorBoundary>
     <ErrorBoundary scope="dialog" label="run details window" resetKey={!!state.runDetails && dismissedRunDetailsId !== state.runDetails.id} onClose={closeRunDetails}>
       <RunDetailsModal details={state.runDetails ?? null} open={!!state.runDetails && dismissedRunDetailsId !== state.runDetails.id} resolvedBy={detailsResolvedBy} reducedMotion={state.reducedMotion} send={send} notice={notice} dismissNotice={dismissNotice} holdNotice={holdNotice} onRequestClose={closeRunDetails} />

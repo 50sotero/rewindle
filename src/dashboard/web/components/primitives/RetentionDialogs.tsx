@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { Archive, CircleAlert, LockKeyhole, X } from 'lucide-react';
+import { Archive, CircleAlert, Info, LockKeyhole, X } from 'lucide-react';
 import { Button } from '@/components/atoms/Button';
-import type { CommandName, RetentionState } from '@/src/native-types';
+import type { CommandName, Notice, RetentionState } from '@/src/native-types';
+import { noticeHoldProps, type NoticeHold } from '@/src/useDashboard';
 import {
   countError, filesCheckSentence, formatDay, formatMoment, groupByMonth, historySummary, monthLabel, parseCount, reasonsLabel, reasonTag, resultScreen,
   type CountKind,
@@ -9,6 +10,9 @@ import {
 import { usePendingCommand } from '@/src/pendingCommands';
 
 type Send = (command: CommandName, payload?: Record<string, string | boolean>, onResult?: (ok: boolean) => void) => void;
+/** The page's notice (useDashboard), said inside whichever of these dialogs is open: the page's own is kept away meanwhile. */
+type Notices = { notice: Notice | null; dismissNotice: () => void; holdNotice?: NoticeHold };
+export type CleanUpDialog = 'counts' | 'turnOff';
 
 // A modal <dialog> that opens and closes with `open`, gives focus back to what had it, and treats Escape as Cancel.
 function useModal(open: boolean, onCancel: () => void) {
@@ -29,11 +33,35 @@ function useModal(open: boolean, onCancel: () => void) {
   return {
     ref: dialog,
     onCancel: (event: React.SyntheticEvent) => { event.preventDefault(); onCancel(); },
+    // Escape is answered here, as a key. Left to the dialog, a second press with nothing done in between cannot be refused, and
+    // would close the list while backups are being removed.
+    onKeyDown: (event: React.KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) onCancel();
+    },
+    // Closed by the browser all the same (Escape with the focus outside the dialog): opened again while it should be open.
+    onClose: () => { const element = dialog.current; if (open && element && !element.open && element.isConnected) element.showModal(); },
   };
 }
 
-function DialogFrame({ titleId, title, lead, onClose, closeLabel, closeDisabled = false, children, footer }: {
-  titleId: string; title: string; lead?: string; onClose: () => void; closeLabel: string; closeDisabled?: boolean; children?: ReactNode; footer: ReactNode;
+// A refusal above all, which would otherwise leave the button that was pressed looking dead. The two regions are in the dialog
+// from the start, so what is put into them is announced.
+function DialogNotices({ notice, dismissNotice, holdNotice }: Notices) {
+  const said = notice && <p className={`source-notice old-backups-said ${notice.error ? 'error' : 'info'}`} {...noticeHoldProps(holdNotice)}>
+    {notice.error ? <CircleAlert size={14} aria-hidden="true" /> : <Info size={14} aria-hidden="true" />}<span>{notice.text}</span>
+    <Button type="button" size="icon-sm" variant="quiet" aria-label="Dismiss this message" onClick={dismissNotice}><X size={13} /></Button>
+  </p>;
+  return <>
+    <div role="status" aria-live="polite">{!notice?.error && said}</div>
+    <div role="alert">{notice?.error && said}</div>
+  </>;
+}
+
+function DialogFrame({ titleId, title, lead, onClose, closeLabel, closeDisabled = false, notices, children, footer }: {
+  titleId: string; title: string; lead?: string; onClose: () => void; closeLabel: string; closeDisabled?: boolean; notices: Notices;
+  children?: ReactNode; footer: ReactNode;
 }) {
   return <div className="old-backups-panel">
     <header className="old-backups-heading"><span className="old-backups-emblem"><Archive size={22} aria-hidden="true" /></span>
@@ -41,6 +69,7 @@ function DialogFrame({ titleId, title, lead, onClose, closeLabel, closeDisabled 
       <Button size="icon" variant="quiet" disabled={closeDisabled} onClick={onClose} aria-label={closeLabel}><X size={18} /></Button>
     </header>
     <div className="old-backups-body">{children}</div>
+    <DialogNotices {...notices} />
     <footer className="old-backups-footer">{footer}</footer>
   </div>;
 }
@@ -52,12 +81,16 @@ const KINDS: { kind: CountKind; label: string; help: (n: string) => string; key:
 ];
 
 /** Turn on clean-up, or change how many backups it keeps. Nothing is removed here: the list opens afterwards for the person to check. */
-export function RetentionCountsDialog({ open, retention, send, onClose, reducedMotion }: {
-  open: boolean; retention: RetentionState; send: Send; onClose: () => void; reducedMotion: boolean;
+function RetentionCountsDialog({ open, retention, send, onClose, reducedMotion, notices }: {
+  open: boolean; retention: RetentionState; send: Send; onClose: () => void; reducedMotion: boolean; notices: Notices;
 }) {
   const titleId = useId();
   const pending = usePendingCommand();
-  const modal = useModal(open, onClose);
+  const { dismissNotice } = notices;
+  // What a refused command said would otherwise outlive the dialog and show again on the page behind it.
+  const cancel = () => { dismissNotice(); onClose(); };
+  const modal = useModal(open, cancel);
+  useEffect(() => { if (open) dismissNotice(); }, [open, dismissNotice]);
   const [values, setValues] = useState({ daily: '', weekly: '', monthly: '' });
   useEffect(() => {
     if (open) setValues({ daily: String(retention.keepDaily), weekly: String(retention.keepWeekly), monthly: String(retention.keepMonthly) });
@@ -75,16 +108,18 @@ export function RetentionCountsDialog({ open, retention, send, onClose, reducedM
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!valid || blocked || pending('retentionConfigure')) return;
+    dismissNotice();
     send('retentionConfigure', {
       enabled: '1', keepDaily: String(parsed.daily), keepWeekly: String(parsed.weekly), keepMonthly: String(parsed.monthly),
     }, ok => { if (ok) onClose(); });
   };
-  return <dialog ref={modal.ref} className="old-backups-dialog app-dialog" aria-labelledby={titleId} onCancel={modal.onCancel} data-reduced-motion={reducedMotion || undefined}>
-    {open && <form onSubmit={submit}><DialogFrame titleId={titleId} title={changing ? 'Change clean-up' : 'Clean up old backups'} onClose={onClose} closeLabel="Cancel"
+  return <dialog ref={modal.ref} className="old-backups-dialog app-dialog" aria-labelledby={titleId} onCancel={modal.onCancel} onKeyDown={modal.onKeyDown}
+    onClose={modal.onClose} data-reduced-motion={reducedMotion || undefined}>
+    {open && <form onSubmit={submit}><DialogFrame titleId={titleId} title={changing ? 'Change clean-up' : 'Clean up old backups'} onClose={cancel} closeLabel="Cancel" notices={notices}
       lead="Rewindle keeps the last backup of each day, week and month below and offers to remove the rest. Nothing is removed until you check the list and confirm it."
       footer={<><span><LockKeyhole size={14} aria-hidden="true" />Windows will ask for your permission.</span><div>
         <Button type="button" size="md" onClick={() => setValues({ daily: String(retention.recommended.daily), weekly: String(retention.recommended.weekly), monthly: String(retention.recommended.monthly) })}>Use recommended</Button>
-        <Button type="button" size="md" onClick={onClose}>Cancel</Button>
+        <Button type="button" size="md" onClick={cancel}>Cancel</Button>
         <Button type="submit" size="md" variant="primary" disabled={!valid || blocked || pending('retentionConfigure')}>Save and show the list</Button>
       </div></>}>
       <div className="old-backups-counts">
@@ -102,6 +137,7 @@ export function RetentionCountsDialog({ open, retention, send, onClose, reducedM
       <ul className="old-backups-notes">
         <li>Days, weeks and months count only when a backup was made, so nothing extra is removed while your PC is off.</li>
         <li>Backups made before your current backup plan, and backups from other computers, are never removed.</li>
+        <li>After you add or remove a folder, backups of your earlier choice of folders are counted on their own, and some of them are always kept. So removing a folder doesn’t free all of its space.</li>
         <li>Removing backups frees only the space of files that changed or were deleted since; anything that is also in a backup that stays can still be restored.</li>
       </ul>
       {blocked && <p className="old-backups-error" role="alert">{retention.canConfigure.help}</p>}
@@ -110,22 +146,32 @@ export function RetentionCountsDialog({ open, retention, send, onClose, reducedM
 }
 
 /** Turning clean-up off: removes nothing, and keeps the counts for next time. */
-export function RetentionTurnOffDialog({ open, send, onClose }: { open: boolean; send: Send; onClose: () => void }) {
+function RetentionTurnOffDialog({ open, retention, send, onClose, notices }: {
+  open: boolean; retention: RetentionState; send: Send; onClose: () => void; notices: Notices;
+}) {
   const titleId = useId();
   const pending = usePendingCommand();
-  const modal = useModal(open, onClose);
+  const { dismissNotice } = notices;
+  const cancel = () => { dismissNotice(); onClose(); };
+  const modal = useModal(open, cancel);
+  useEffect(() => { if (open) dismissNotice(); }, [open, dismissNotice]);
+  const blocked = !retention.canTurnOff.enabled;
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (pending('retentionConfigure')) return;
+    if (blocked || pending('retentionConfigure')) return;
+    dismissNotice();
     send('retentionConfigure', { enabled: '0' }, ok => { if (ok) onClose(); });
   };
-  return <dialog ref={modal.ref} className="old-backups-dialog old-backups-small app-dialog" aria-labelledby={titleId} onCancel={modal.onCancel}>
-    {open && <form onSubmit={submit}><DialogFrame titleId={titleId} title="Turn off clean-up?" onClose={onClose} closeLabel="Cancel"
+  return <dialog ref={modal.ref} className="old-backups-dialog old-backups-small app-dialog" aria-labelledby={titleId} onCancel={modal.onCancel}
+    onKeyDown={modal.onKeyDown} onClose={modal.onClose}>
+    {open && <form onSubmit={submit}><DialogFrame titleId={titleId} title="Turn off clean-up?" onClose={cancel} closeLabel="Cancel" notices={notices}
       lead="Rewindle will keep every new backup from now on. Nothing is removed, and your settings are kept for next time."
       footer={<><span><LockKeyhole size={14} aria-hidden="true" />Windows will ask for your permission.</span><div>
-        <Button type="button" size="md" onClick={onClose}>Cancel</Button>
-        <Button type="submit" size="md" variant="primary" disabled={pending('retentionConfigure')}>Turn off</Button>
-      </div></>} /></form>}
+        <Button type="button" size="md" onClick={cancel}>Cancel</Button>
+        <Button type="submit" size="md" variant="primary" disabled={blocked || pending('retentionConfigure')}>Turn off</Button>
+      </div></>}>
+      {blocked && !pending('retentionConfigure') && <p className="old-backups-error" role="alert">{retention.canTurnOff.help}</p>}
+    </DialogFrame></form>}
   </dialog>;
 }
 
@@ -134,28 +180,34 @@ export function RetentionTurnOffDialog({ open, send, onClose }: { open: boolean;
  * person saw and their two confirmations; the host binds the removal to the exact list it captured, and refuses it if the list
  * on disk has changed since.
  */
-export function RetentionReviewDialog({ retention, send, locale }: { retention: RetentionState; send: Send; locale?: string }) {
+function RetentionReviewDialog({ retention, send, locale, notices }: { retention: RetentionState; send: Send; locale?: string; notices: Notices }) {
   const review = retention.review;
   const titleId = useId();
   const pending = usePendingCommand();
+  const { dismissNotice } = notices;
   const running = !!review?.running || (retention.operation.active && retention.operation.action === 'apply');
-  const close = () => { if (!running) send('retentionCloseReview'); };
-  const modal = useModal(!!review, close);
+  const close = () => { if (!running) { dismissNotice(); send('retentionCloseReview'); } };
+  const shown = !!review;
+  const modal = useModal(shown, close);
+  useEffect(() => { if (shown) dismissNotice(); }, [shown, dismissNotice]);
   const [listChecked, setListChecked] = useState(false);
   const [filesChecked, setFilesChecked] = useState(false);
   const captureKey = review?.captureKey ?? '';
   useEffect(() => { setListChecked(false); setFilesChecked(false); }, [captureKey]);
-  if (!review) return <dialog ref={modal.ref} className="old-backups-dialog app-dialog" aria-labelledby={titleId} onCancel={modal.onCancel} />;
+  if (!review) return <dialog ref={modal.ref} className="old-backups-dialog app-dialog" aria-labelledby={titleId} onCancel={modal.onCancel}
+    onKeyDown={modal.onKeyDown} onClose={modal.onClose} />;
 
   const screen = resultScreen(review);
   // A changed list is shown again only when there is a new one to offer; otherwise the result ends the dialog.
   const showList = !screen || (review.result?.status === 'preview_changed' && review.result.reason !== 'closed') || review.result?.status === 'declined';
   const count = review.removeCount;
   const title = review.pruneOnly ? 'Finish freeing space?' : `Remove ${count.toLocaleString('en-US')} old ${count === 1 ? 'backup' : 'backups'}?`;
-  const ready = listChecked && (!review.needsFilesConfirmed || filesChecked) && !review.changed && !running && !pending('retentionApply');
+  const busy = running ? '' : review.busy || '';
+  const ready = listChecked && (!review.needsFilesConfirmed || filesChecked) && !review.changed && !running && !busy && !pending('retentionApply');
   const remove = (event: FormEvent) => {
     event.preventDefault();
     if (!ready) return;
+    dismissNotice();
     send('retentionApply', { removeCount: String(count), confirmList: true, confirmEarlierChanges: filesChecked });
   };
   const page = review.page;
@@ -164,8 +216,10 @@ export function RetentionReviewDialog({ retention, send, locale }: { retention: 
   const monthTotals = new Map(review.months.map(month => [month.month, month.count]));
   const turnPage = (list: 'remove' | 'keep', offset: number) => send('retentionReviewPage', { list, offset: String(offset) });
 
-  return <dialog ref={modal.ref} className="old-backups-dialog old-backups-review app-dialog" aria-labelledby={titleId} onCancel={modal.onCancel}>
+  return <dialog ref={modal.ref} className="old-backups-dialog old-backups-review app-dialog" aria-labelledby={titleId} onCancel={modal.onCancel}
+    onKeyDown={modal.onKeyDown} onClose={modal.onClose}>
     <form onSubmit={remove}><DialogFrame titleId={titleId} title={screen && !showList ? screen.title : title} onClose={close} closeLabel="Close the list of old backups" closeDisabled={running}
+      notices={notices}
       lead={screen && !showList ? undefined : review.pruneOnly
         ? 'The backups removed last time still take up space. Rewindle frees it and checks your remaining backups. Nothing else is removed.'
         : 'These backups are removed from your backup location. A file is only lost if it exists solely in these backups: anything that is also in a backup that stays can still be restored.'}
@@ -177,11 +231,13 @@ export function RetentionReviewDialog({ retention, send, locale }: { retention: 
       <div role="status" aria-live="polite">
         {screen && <p className={`source-notice old-backups-result ${screen.tone}`}>{!showList && <strong>{screen.title}. </strong>}{screen.text}</p>}
         {review.changed && <div className="old-backups-changed"><CircleAlert size={14} aria-hidden="true" /><span>This list was updated. Nothing was removed.</span>
-          <Button type="button" size="sm" onClick={() => send('retentionOpenReview')}>Show the new list</Button></div>}
+          <Button type="button" size="sm" onClick={() => { dismissNotice(); send('retentionOpenReview'); }}>Show the new list</Button></div>}
         {running && <p className="muted-copy">Removing old backups… This window updates when it finishes.</p>}
+        {showList && busy && <p className="old-backups-busy">{busy}</p>}
       </div>
       {showList && <>
         {!review.pruneOnly && <p className="old-backups-overview">{count.toLocaleString('en-US')} to remove · {review.keepCount.toLocaleString('en-US')} stay{newestKept ? ` · your newest backup, from ${newestKept}, stays` : ''}</p>}
+        {!review.pruneOnly && <p className="muted-copy old-backups-earlier">Backups of an earlier choice of folders are counted on their own, so some of them stay however old they are.</p>}
         {review.needsFilesConfirmed && <section className="old-backups-check" aria-label="Check your files first">
           <h3>Check your files first</h3>
           <p>{filesCheckSentence(review.earlierChanges, review.earlierChangesUnknown, 'list', locale)}</p>
@@ -213,4 +269,18 @@ export function RetentionReviewDialog({ retention, send, locale }: { retention: 
       </>}
     </DialogFrame></form>
   </dialog>;
+}
+
+/**
+ * The Old backups dialogs. App draws them beside its other dialogs, not inside the Settings card: the host opens the list itself
+ * once turning clean-up on has listed the backups, whatever page is showing, and refuses other actions until it is closed.
+ */
+export default function OldBackupsDialogs({ retention, open, onClose, send, reducedMotion, locale, ...notices }: {
+  retention: RetentionState; open: CleanUpDialog | null; onClose: () => void; send: Send; reducedMotion: boolean; locale?: string;
+} & Notices) {
+  return <>
+    <RetentionCountsDialog open={open === 'counts'} retention={retention} send={send} onClose={onClose} reducedMotion={reducedMotion} notices={notices} />
+    <RetentionTurnOffDialog open={open === 'turnOff'} retention={retention} send={send} onClose={onClose} notices={notices} />
+    <RetentionReviewDialog retention={retention} send={send} locale={locale} notices={notices} />
+  </>;
 }

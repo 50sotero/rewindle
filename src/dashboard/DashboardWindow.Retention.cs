@@ -1038,13 +1038,17 @@ namespace ResticBackuper.Dashboard
             string status = view.PreviewStatus;
             string blocked = view.BlockedReason ?? string.Empty;
             // The dashboard knows some reasons before the engine is asked again: a list made before the latest backup is
-            // not offered when that backup already shows why clean-up has to wait.
+            // not offered when that backup already shows why clean-up has to wait. A backup that stopped because the drive
+            // was too full is not one of them: it made no backup, and clean-up is how the drive gets room again. The
+            // engine checks the runs before it too.
             TelemetrySnapshot snapshot = lastSnapshot;
             string live = string.Empty;
             if (snapshot != null && !snapshot.IsActive)
             {
+                bool failed = snapshot.IsFailure &&
+                    !string.Equals(snapshot.FailureCode, "repository_low_space", StringComparison.Ordinal);
                 live = snapshot.LastVerifiedFinishedUtc == null ? "no_verified_backup"
-                    : snapshot.IsFailure || snapshot.IsCancelled ? "last_backup_not_verified"
+                    : failed || snapshot.IsCancelled ? "last_backup_not_verified"
                     : snapshot.HasMaintenanceHold ? "change_review_open"
                     : string.Empty;
             }
@@ -1078,7 +1082,7 @@ namespace ResticBackuper.Dashboard
             return preview;
         }
 
-        // Each earlier backup to look over with its kind, newest first as the engine lists them. The page words a "hold" as
+        // Each earlier backup to look over with its kind, in the engine's order (unusual changes first). The page words a "hold" as
         // unusual changes and the other kinds as backups that could not be compared (retention.ts filesCheckSentence).
         private static object[] BuildWebRetentionEarlierChanges(List<RetentionEarlierChange> changes)
         {
@@ -1139,6 +1143,8 @@ namespace ResticBackuper.Dashboard
             review["pruneOnly"] = capture.RemoveCount == 0 && capture.PrunePending;
             review["changed"] = retentionReviewChanged;
             review["running"] = retentionOperationInProgress && retentionOperationAction == "apply";
+            // Why Remove would be refused right now (a backup started while the list was being read), or empty.
+            review["busy"] = retentionOperationInProgress ? string.Empty : RetentionBusyReason();
             review["captureKey"] = capture.PreviewSha256 == null ? string.Empty : capture.PreviewSha256.Substring(0, 12);
             // Each backup belongs to the month of its own recorded time, as the engine counts it.
             List<object> months = new List<object>();

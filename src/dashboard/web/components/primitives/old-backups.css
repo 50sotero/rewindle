@@ -22,6 +22,12 @@ html[data-reduced-motion=true] .old-backups-spinner { animation: none; }
 .old-backups-emblem { display: grid; place-items: center; width: 47px; height: 47px; border-radius: var(--r-panel); background: var(--accent-tint); color: var(--accent); flex-shrink: 0; }
 .old-backups-body { overflow-y: auto; padding: 20px 25px; min-height: 0; font-size: var(--type-sm); line-height: 1.6; }
 .old-backups-body:empty { display: none; }
+/* What the page was told while one of these dialogs is open (a refusal above all), between the body and the footer, where it is
+   seen however far the list is scrolled. */
+.old-backups-panel .old-backups-said { flex-shrink: 0; align-items: center; margin: 0 25px 12px; }
+.old-backups-said span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.old-backups-busy { margin: 0 0 14px; color: var(--orange-ink); }
+.old-backups-earlier { margin: -8px 0 14px; }
 .old-backups-footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 16px 25px; border-top: 1px solid var(--line); flex-shrink: 0; }
 .old-backups-footer > span { display: flex; align-items: flex-start; gap: 8px; color: var(--ink-3); font-size: var(--type-xs); line-height: 1.5; max-width: 52%; }
 .old-backups-footer > span svg { flex-shrink: 0; margin-top: 2px; }
