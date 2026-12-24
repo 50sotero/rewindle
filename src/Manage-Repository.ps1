@@ -141,6 +141,14 @@ $destinationStorageMode = $null
 $destinationDriveFsRoot = $null
 $destinationDriveFsCache = $null
 $repositoryManifestSha256 = $null
+$destinationSerial = $null
+$retiredRecovery = $null
+$retiredRecoveryRecord = $null
+$recoveryRetired = $false
+$originalBundleConfigBytes = $null
+$originalBundleManifestBytes = $null
+$reconnected = $false
+$leftoverFolder = $null
 
 function Test-Administrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -407,6 +415,16 @@ function Initialize-ResultChannel {
     Assert-NormalDirectoryChain -Directory $resultRoot
     Assert-ResultAcl -Path $resultRoot -UserSid $currentSid
     foreach ($entry in Get-ChildItem -LiteralPath $resultRoot -Force) {
+        # Write-AtomicJson's temporary file, left behind when the manager was killed while writing it (a power cut or a
+        # sign-out during a move). Nothing reads it, so it never stops a later move or Repair. It is deleted once it is
+        # too old to belong to a write that is still under way.
+        if (-not $entry.PSIsContainer -and -not ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+            $entry.Name -match '^\.rr-[0-9a-f]{12}\.tmp$') {
+            if ($entry.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddHours(-1)) {
+                try { [IO.File]::Delete($entry.FullName) } catch { }
+            }
+            continue
+        }
         if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             $entry.Name -notmatch '^[0-9a-f]{64}\.json(\.progress\.json)?$') {
             throw "The protected repository-result directory contains an unexpected entry: $($entry.Name)"
@@ -436,7 +454,8 @@ function Write-Progress {
         [bool]$Cancellable
     )
     if (-not $resultChannelReady) { return }
-    $elapsed = if ($null -eq $copyStartedUtc) { 0.0 } else { ([DateTime]::UtcNow - $copyStartedUtc).TotalSeconds }
+    $copying = $Stage -eq 'copying'
+    $elapsed = if (-not $copying -or $null -eq $copyStartedUtc) { 0.0 } else { ([DateTime]::UtcNow - $copyStartedUtc).TotalSeconds }
     $throughput = if ($elapsed -gt 0.0) { [double]$bytesCopied / $elapsed } else { 0.0 }
     $remaining = if ($throughput -gt 0.0 -and $bytesTotal -gt $bytesCopied) { [double]($bytesTotal - $bytesCopied) / $throughput } else { $null }
     $document = [ordered]@{
@@ -459,13 +478,25 @@ function Write-Progress {
         files_total = $filesTotal
         bytes_copied = $bytesCopied
         bytes_total = $bytesTotal
-        throughput_bytes_per_second = [Math]::Round($throughput, 2)
+        throughput_bytes_per_second = if ($copying) { [Math]::Round($throughput, 2) } else { $null }
         estimated_seconds_remaining = if ($null -eq $remaining) { $null } else { [Math]::Round($remaining, 1) }
         updated_utc = [DateTime]::UtcNow.ToString('o')
         cancellable = $Cancellable
     }
-    Write-AtomicJson -Path $progressPath -Value $document -Kind Result
+    # Progress is only for the window that watches. A reader or a scanner that holds the file for a moment must never stop
+    # a move or a rollback, so a write that fails is dropped and the next one replaces it.
+    try { Write-AtomicJson -Path $progressPath -Value $document -Kind Result }
+    catch { }
     $script:lastProgressUtc = [DateTime]::UtcNow
+}
+
+function Write-VerificationProgress {
+    # Called as each file of a full read is hashed: at most every 0.75 s, the bar moves from -From to -To.
+    param([string]$Stage, [string]$Message, [double]$From, [double]$To, [long]$Done, [long]$Total)
+    if (([DateTime]::UtcNow - $lastProgressUtc).TotalSeconds -lt 0.75) { return }
+    $fraction = if ($Total -gt 0) { [Math]::Min(1.0, [double]$Done / $Total) } else { 1.0 }
+    Write-Progress -Stage $Stage -Message ('{0} ({1}%).' -f $Message, [int][Math]::Floor(100.0 * $fraction)) `
+        -Percent ($From + ($To - $From) * $fraction) -Cancellable $false
 }
 
 function Write-FinalResult {
@@ -493,6 +524,7 @@ function Write-FinalResult {
         repository_manifest_sha256 = $repositoryManifestSha256
         files_copied = $filesCopied
         bytes_copied = $bytesCopied
+        reconnected = $reconnected
         error = if ([string]::IsNullOrWhiteSpace($ErrorMessage)) { $null } else { $ErrorMessage.Substring(0, [Math]::Min(2000, $ErrorMessage.Length)) }
         finished_utc = [DateTime]::UtcNow.ToString('o')
     }
@@ -523,6 +555,7 @@ function Write-RecoveryResult {
         old_repository_retained = if ($Ok) { $true } else { $null }
         recovery_tools_directory = if ($Ok) { $recoveredOldRecovery } else { $null }
         abandoned_recovery_tools_directory = $recoveredNewRecovery
+        leftover_path = $leftoverFolder
         error = if ([string]::IsNullOrWhiteSpace($ErrorMessage)) { $null } else { $ErrorMessage.Substring(0, [Math]::Min(2000, $ErrorMessage.Length)) }
         finished_utc = [DateTime]::UtcNow.ToString('o')
     }
@@ -716,6 +749,35 @@ function Assert-ReadyNtfsDestination {
         if (@(Get-ChildItem -LiteralPath $Destination -Force).Count -ne 0) {
             throw 'The repository destination must be missing or completely empty; existing repositories are never adopted.'
         }
+    }
+}
+
+function Assert-ReadyRecoveryDestination {
+    # Rewindle's recovery tools go beside the new backup folder. That folder is refused by its own name, so the person is
+    # not told to empty the folder they chose.
+    param([string]$Destination)
+    if ((Test-Path -LiteralPath $Destination -PathType Container) -and
+        @(Get-ChildItem -LiteralPath $Destination -Force).Count -ne 0) {
+        throw "Nothing was moved: the folder $Destination already holds files. Rewindle keeps its recovery tools there, beside the new backup folder, so choose a new location inside a different folder."
+    }
+    Assert-ReadyNtfsDestination -Destination $Destination
+}
+
+function Assert-RetainedRecoveryTools {
+    # The recovery tools an earlier Google Drive location left in ProgramData. They are set aside only when they are
+    # Rewindle's own: protected, complete, unchanged and naming a Google Drive location.
+    param([string]$Directory)
+    try {
+        Assert-ProtectedTreeAcl -Path $Directory
+        $named = (Read-JsonObject -File (Join-Path $Directory 'backup-config.json')).Json.repository
+        $namedRepository = Get-CanonicalLocalPath -Value ([string]$named)
+        if ((Get-StorageModeForPath -Repository $namedRepository) -ne $driveFsMode) {
+            throw 'They do not name a Google Drive location.'
+        }
+        [void](Get-ValidatedRecoveryBundle -Directory $Directory -ExpectedRepository $namedRepository)
+    }
+    catch {
+        throw "Nothing was moved: the folder $Directory, where Rewindle keeps its recovery tools for Google Drive, holds something it did not write. Details: $($_.Exception.Message)"
     }
 }
 
@@ -1012,8 +1074,14 @@ function Get-StageLayoutPolicy {
 
 function Get-TreeInventory {
     # -ResticLayout Skip or Refuse limits the inventory to Restic's own files (Get-ResticLayoutVerdict): Skip leaves
-    # anything else out without reading it, Refuse stops. Recovery tools use the whole tree (All).
-    param([string]$Root, [ValidateSet('All', 'Skip', 'Refuse')][string]$ResticLayout = 'All')
+    # anything else out without reading it, Refuse stops. Recovery tools use the whole tree (All). -NoHash lists names and
+    # sizes without reading any file. -OnHashed runs after each file read, with the bytes read so far and in all.
+    param(
+        [string]$Root,
+        [ValidateSet('All', 'Skip', 'Refuse')][string]$ResticLayout = 'All',
+        [switch]$NoHash,
+        [scriptblock]$OnHashed
+    )
     Assert-NormalDirectoryChain -Directory $Root
     $directories = [Collections.Generic.List[string]]::new()
     $files = [Collections.Generic.List[string]]::new()
@@ -1050,10 +1118,22 @@ function Get-TreeInventory {
                 $records.Add([pscustomobject]@{
                     RelativePath = $relative
                     Bytes = [long]$item.Length
-                    Sha256 = Get-FileSha256Hex -File $item.FullName
+                    Sha256 = $null
                 })
             }
         }
+    }
+    if ($NoHash) {
+        return [pscustomobject]@{
+            Root = $Root; Directories = $directories; Files = $files; Records = $records
+            Bytes = $totalBytes; MaximumBytes = $maximumBytes; ManifestSha256 = $null
+        }
+    }
+    $bytesRead = 0L
+    for ($index = 0; $index -lt $records.Count; $index++) {
+        $records[$index].Sha256 = Get-FileSha256Hex -File $files[$index]
+        $bytesRead += $records[$index].Bytes
+        if ($null -ne $OnHashed) { & $OnHashed $bytesRead $totalBytes }
     }
     $manifestRows = @(
         $records |
@@ -1102,8 +1182,9 @@ function Copy-Inventory {
         [IO.File]::Copy($source, $target, $false)
         [IO.File]::SetLastWriteTimeUtc($target, [IO.File]::GetLastWriteTimeUtc($source))
         $targetItem = Get-Item -LiteralPath $target -Force
-        if ([long]$record.Bytes -ne $targetItem.Length -or
-            -not [string]::Equals([string]$record.Sha256, (Get-FileSha256Hex -File $target), [StringComparison]::Ordinal)) {
+        # The contents are read back once, when the whole copy is checked: the backups against this inventory, the
+        # recovery tools against their manifest.
+        if ([long]$record.Bytes -ne $targetItem.Length) {
             throw "Copied file verification failed: $relative"
         }
         $script:filesCopied++
@@ -1118,7 +1199,7 @@ function Copy-Inventory {
         if ($ReportProgress -and ([DateTime]::UtcNow - $lastProgressUtc).TotalSeconds -ge 0.75) {
             $fraction = if ($bytesTotal -gt 0) { [double]$bytesCopied / $bytesTotal } else { 1.0 }
             Write-Progress -Stage copying -Message 'Copying your backups and the recovery tools.' `
-                -Percent (5.0 + 70.0 * $fraction) -Cancellable $false
+                -Percent (10.0 + 45.0 * $fraction) -Cancellable $false
         }
     }
     Assert-PinnedDirectory -Pin $Pin
@@ -1128,15 +1209,36 @@ function Assert-TreeMatchesInventory {
     param(
         [string]$Root,
         [pscustomobject]$Expected,
-        [ValidateSet('All', 'Skip', 'Refuse')][string]$ResticLayout = 'All'
+        [ValidateSet('All', 'Skip', 'Refuse')][string]$ResticLayout = 'All',
+        [scriptblock]$OnHashed
     )
-    $actual = Get-TreeInventory -Root $Root -ResticLayout $ResticLayout
+    $actual = Get-TreeInventory -Root $Root -ResticLayout $ResticLayout -OnHashed $OnHashed
     if ($actual.Records.Count -ne $Expected.Records.Count -or
         $actual.Bytes -ne $Expected.Bytes -or
         -not [string]::Equals($actual.ManifestSha256, $Expected.ManifestSha256, [StringComparison]::Ordinal)) {
         throw "Repository inventory/commit manifest mismatch: $Root"
     }
     return $actual
+}
+
+function Assert-TreeListingMatches {
+    # The same files with the same sizes, without reading them again. Their contents were read and compared once, right
+    # after the copy; since then the folder has been held, and a local one only administrators can write to.
+    param(
+        [string]$Root,
+        [pscustomobject]$Expected,
+        [ValidateSet('All', 'Skip', 'Refuse')][string]$ResticLayout = 'All'
+    )
+    $actual = Get-TreeInventory -Root $Root -ResticLayout $ResticLayout -NoHash
+    $listing = {
+        param($Inventory)
+        return @($Inventory.Records | Sort-Object RelativePath | ForEach-Object { "$($_.RelativePath)|$($_.Bytes)" }) -join "`n"
+    }
+    if ($actual.Records.Count -ne $Expected.Records.Count -or
+        $actual.Bytes -ne $Expected.Bytes -or
+        -not [string]::Equals((& $listing $actual), (& $listing $Expected), [StringComparison]::Ordinal)) {
+        throw "Repository inventory/commit manifest mismatch: $Root"
+    }
 }
 
 function New-ProtectedStagingDirectory {
@@ -1188,7 +1290,7 @@ function Assert-RepositoryTreeSecurity {
         return
     }
     Assert-NormalDirectoryChain -Directory $Path
-    [void](Get-TreeInventory -Root $Path -ResticLayout (Get-StageLayoutPolicy -StorageMode $StorageMode))
+    [void](Get-TreeInventory -Root $Path -ResticLayout (Get-StageLayoutPolicy -StorageMode $StorageMode) -NoHash)
 }
 
 function Restore-EmptyDirectorySecurity {
@@ -1653,7 +1755,7 @@ function Get-ConfiguredStorageBinding {
             throw 'DriveFS path bindings are invalid with local_ntfs.'
         }
         $expectedRecovery = Get-CanonicalLocalPath -Value (
-            Join-Path (Split-Path -Parent $Repository) 'RecoveryTools')
+            [IO.Path]::Combine((Split-Path -Parent $Repository), 'RecoveryTools'))
         if (-not (Test-PathEqual -Left $RecoveryTools -Right $expectedRecovery)) {
             throw 'The local_ntfs recovery-tools directory is not the repository sibling required by v1.'
         }
@@ -1726,6 +1828,9 @@ function Assert-CurrentDriveFsRepository {
 }
 
 function Get-ValidatedConfiguration {
+    # -FoundRepository: the backup folder's drive now has another letter (see Test-BackupDriveRelettered). The settings
+    # still name the old letter; everything on the drive is checked where it is now.
+    param([string]$FoundRepository)
     $loaded = Read-JsonObject -File $configPath
     if ((Get-Sha256Hex -Bytes $loaded.RawBytes) -ne $canonicalConfigHash) {
         throw 'The protected configuration changed after the relocation request was prepared.'
@@ -1768,10 +1873,17 @@ function Get-ValidatedConfiguration {
     }
     $storage = Get-ConfiguredStorageBinding -Configuration $configuration `
         -Repository $repository -RecoveryTools $recoveryTools
-    foreach ($directory in @($installRoot, $stateRoot, $repository, $recoveryTools)) {
+    $presentRepository = $repository
+    $presentRecoveryTools = $recoveryTools
+    if ($FoundRepository) {
+        if ($storage.Mode -ne $localNtfsMode) { throw 'Only a backup folder on a drive can be found under a new letter.' }
+        $presentRepository = $FoundRepository
+        $presentRecoveryTools = [IO.Path]::Combine((Split-Path -Parent $FoundRepository), 'RecoveryTools')
+    }
+    foreach ($directory in @($installRoot, $stateRoot, $presentRepository, $presentRecoveryTools)) {
         Assert-NormalDirectoryChain -Directory $directory
     }
-    $requiredFiles = @((Join-Path $repository 'config'), $resticExecutable, $pythonExecutable)
+    $requiredFiles = @((Join-Path $presentRepository 'config'), $resticExecutable, $pythonExecutable)
     if ($access -ceq 'password') {
         # Only a backup with a password has a protected secret and the helper that reveals it.
         $requiredFiles += @((Join-Path $installRoot 'secret_store.py'), $secretFile)
@@ -1787,7 +1899,7 @@ function Get-ValidatedConfiguration {
     if ($access -ceq 'password') {
         $protectedBindings += ,@($secretFile, 'DPAPI secret file')
     }
-    $protectedBindings += ,@($recoveryTools, 'Recovery tools')
+    $protectedBindings += ,@($presentRecoveryTools, 'Recovery tools')
     if ($access -ceq 'password') {
         # A backup without a password has no recovery key; an older install's file is left alone and never looked at.
         $protectedBindings += ,@([string]$configuration.recovery_key_file, 'Recovery key')
@@ -1796,12 +1908,12 @@ function Get-ValidatedConfiguration {
         Assert-NtfsProtectedPath -Path $binding[0] -Label $binding[1]
     }
     if ($storage.Mode -eq $localNtfsMode) {
-        Assert-NtfsProtectedPath -Path $repository -Label 'local_ntfs repository'
+        Assert-NtfsProtectedPath -Path $presentRepository -Label 'local_ntfs repository'
     }
     else {
         Assert-CurrentDriveFsRepository -Repository $repository
     }
-    $actualSerial = Get-VolumeSerial -Path $repository
+    $actualSerial = Get-VolumeSerial -Path $presentRepository
     if ($configuration.repository_volume_serial -isnot [string] -or
         [string]$configuration.repository_volume_serial -notmatch '^[0-9A-Fa-f]{8}$' -or
         -not [string]::Equals([string]$configuration.repository_volume_serial, $actualSerial, [StringComparison]::OrdinalIgnoreCase)) {
@@ -1809,7 +1921,7 @@ function Get-ValidatedConfiguration {
     }
     if ($configuration.use_vss -isnot [bool]) { throw 'Configured use_vss value must be a JSON Boolean.' }
     $protectedPaths = Get-ValidatedTopologyPaths -Configuration $configuration `
-        -BaseProtectedPaths @($repository, $installRoot, $stateRoot, $recoveryTools)
+        -BaseProtectedPaths @($presentRepository, $installRoot, $stateRoot, $presentRecoveryTools)
     $canarySource = Get-CanonicalLocalPath -Value (Split-Path -Parent $canaryFile)
     $sources = [Collections.Generic.List[string]]::new()
     $sourceSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -2197,9 +2309,9 @@ function Assert-ActivationTrees {
     )
     Assert-NormalDirectoryChain -Directory $Repository
     Assert-NormalDirectoryChain -Directory $Recovery
-    [void](Assert-TreeMatchesInventory -Root $Repository -Expected $RepositoryInventory `
-        -ResticLayout (Get-StageLayoutPolicy -StorageMode $StorageMode))
-    [void](Get-TreeInventory -Root $Recovery)
+    Assert-TreeListingMatches -Root $Repository -Expected $RepositoryInventory `
+        -ResticLayout (Get-StageLayoutPolicy -StorageMode $StorageMode)
+    [void](Get-TreeInventory -Root $Recovery -NoHash)
     Assert-RepositoryTreeSecurity -Path $Repository -StorageMode $StorageMode
     Assert-ProtectedTreeAcl -Path $Recovery
     Assert-ResticIdentityEqual -Expected $ExpectedIdentity -Actual (
@@ -2223,17 +2335,15 @@ function New-RuntimeManifestBytes {
     return ConvertTo-Utf8JsonBytes -Value $Manifest
 }
 
-function Update-StagedRecoveryBundle {
+function New-RecoveryBundleBytes {
+    # The recovery tools' settings and manifest as they are to read at their new place.
     param(
-        [string]$Directory,
+        [pscustomobject]$Bundle,
         [string]$Repository,
         [string]$VolumeSerial,
         [string]$RecoveryDirectory,
-        [pscustomobject]$ExpectedBefore,
         [pscustomobject]$ExpectedAfter
     )
-    $bundle = Get-ValidatedRecoveryBundle -Directory $Directory -ExpectedRepository $canonicalCurrent `
-        -AllowOwnershipMarker -ExpectedPlan $ExpectedBefore
     $bundle.Config.repository = $Repository
     $bundle.Config.repository_volume_serial = $VolumeSerial
     $bundle.Config.recovery_tools_directory = $RecoveryDirectory
@@ -2254,7 +2364,6 @@ function Update-StagedRecoveryBundle {
         }
     }
     $configBytes = ConvertTo-Utf8JsonBytes -Value $bundle.Config
-    [IO.File]::WriteAllBytes($bundle.ConfigPath, $configBytes)
     $found = 0
     foreach ($record in @($bundle.Manifest.files)) {
         if ([string]::Equals([string]$record.name, 'backup-config.json', [StringComparison]::OrdinalIgnoreCase)) {
@@ -2267,7 +2376,28 @@ function Update-StagedRecoveryBundle {
     $bundle.Manifest.repository = $Repository
     Set-JsonProperty -Object $bundle.Manifest -Name 'created_utc' -Value ([DateTime]::UtcNow.ToString('o'))
     Set-JsonProperty -Object $bundle.Manifest -Name 'last_update_reason' -Value 'Protected repository relocated'
-    [IO.File]::WriteAllBytes($bundle.ManifestPath, (ConvertTo-Utf8JsonBytes -Value $bundle.Manifest))
+    return [pscustomobject]@{
+        ConfigBytes = [byte[]]$configBytes
+        ManifestBytes = [byte[]](ConvertTo-Utf8JsonBytes -Value $bundle.Manifest)
+        Manifest = $bundle.Manifest
+    }
+}
+
+function Update-StagedRecoveryBundle {
+    param(
+        [string]$Directory,
+        [string]$Repository,
+        [string]$VolumeSerial,
+        [string]$RecoveryDirectory,
+        [pscustomobject]$ExpectedBefore,
+        [pscustomobject]$ExpectedAfter
+    )
+    $bundle = Get-ValidatedRecoveryBundle -Directory $Directory -ExpectedRepository $canonicalCurrent `
+        -AllowOwnershipMarker -ExpectedPlan $ExpectedBefore
+    $updated = New-RecoveryBundleBytes -Bundle $bundle -Repository $Repository -VolumeSerial $VolumeSerial `
+        -RecoveryDirectory $RecoveryDirectory -ExpectedAfter $ExpectedAfter
+    [IO.File]::WriteAllBytes($bundle.ConfigPath, $updated.ConfigBytes)
+    [IO.File]::WriteAllBytes($bundle.ManifestPath, $updated.ManifestBytes)
     [void](Get-ValidatedRecoveryBundle -Directory $Directory -ExpectedRepository $Repository `
         -AllowOwnershipMarker -ExpectedPlan $ExpectedAfter)
 }
@@ -2382,6 +2512,60 @@ function Get-CurrentProcessCreationFileTime {
     finally { $process.Dispose() }
 }
 
+function Test-DestinationPresent {
+    # Whether the drive (or Google Drive folder) a move wrote to is still there. A drive that has gone, or a different one
+    # that now has its letter, is never read or written.
+    param([string]$Destination, [string]$StorageMode, [string]$VolumeSerial)
+    if ($StorageMode -eq $driveFsMode) { return [IO.Directory]::Exists($expectedDriveFsRoot) }
+    try {
+        return [string]::Equals((Get-VolumeSerial -Path $Destination), $VolumeSerial, [StringComparison]::OrdinalIgnoreCase)
+    }
+    catch { return $false }
+}
+
+function New-FolderRecord {
+    # A folder as the journal names it: its path and which folder it is (volume serial and file ID).
+    param([string]$Path, [object]$Identity)
+    return [ordered]@{ path = $Path; volume_serial = [string]$Identity.VolumeSerial; file_id = [string]$Identity.FileId }
+}
+
+function Test-RecordedFolder {
+    param([string]$Path, [object]$Record)
+    if (-not [IO.Directory]::Exists($Path)) { return $false }
+    $pin = Open-PinnedDirectory -Path $Path
+    try {
+        return $pin.VolumeSerial -ceq [string]$Record.volume_serial -and $pin.FileId -ceq [string]$Record.file_id
+    }
+    finally { Close-PinnedDirectory -Pin $pin }
+}
+
+function Remove-DiscardedFolder {
+    # Removes a folder the journal lists for discarding only while it is still that very folder, so a removal that stopped
+    # part-way can be finished, and whatever else is at the path (the picked folder, put back empty) stays. Returns
+    # whether something else that holds files is there.
+    param([object]$Record)
+    $path = [string]$Record.path
+    if (-not [IO.Directory]::Exists($path)) { return $false }
+    if (-not (Test-RecordedFolder -Path $path -Record $Record)) {
+        return @(Get-ChildItem -LiteralPath $path -Force).Count -ne 0
+    }
+    Remove-OwnedTree -Path $path -ExpectedParent (Split-Path -Parent $path) -ExpectedIdentity ([pscustomobject]@{
+        VolumeSerial = [string]$Record.volume_serial; FileId = [string]$Record.file_id
+    })
+    return $false
+}
+
+function Restore-RetiredRecoveryTools {
+    # A move to Google Drive renames aside the recovery tools an earlier Google Drive location left in ProgramData. An
+    # undone move gives them their name back.
+    param([string]$Retired, [object]$Record, [string]$Recovery)
+    if (Test-Path -LiteralPath $Recovery) { return }
+    if (-not (Test-RecordedFolder -Path $Retired -Record $Record)) { return }
+    $pin = Open-PinnedDirectory -Path $Retired
+    try { [void](Move-PinnedDirectory -Pin $pin -Destination $Recovery) }
+    finally { Close-PinnedDirectory -Pin $pin }
+}
+
 function Write-Journal {
     param([string]$State)
     if ($null -eq $script:journalDocument) { throw 'Relocation journal is not initialized.' }
@@ -2409,6 +2593,109 @@ function Get-JournalProperty {
     return $property.Value
 }
 
+function Restore-ReboundBundle {
+    # Puts the recovery tools' two rewritten files back, and removes a half-written one, which would otherwise make the
+    # recovery tools look tampered with.
+    param([string]$Directory, [byte[]]$ConfigBytes, [byte[]]$ManifestBytes,
+        [string]$IntendedConfigSha256, [string]$IntendedManifestSha256)
+    Assert-NormalDirectoryChain -Directory $Directory
+    foreach ($entry in @(Get-ChildItem -LiteralPath $Directory -Force)) {
+        if (-not $entry.PSIsContainer -and
+            $entry.Name -match '^\.(backup-config|recovery-manifest)\.json\.[0-9a-f]{32}\.tmp$') {
+            [IO.File]::Delete($entry.FullName)
+        }
+    }
+    foreach ($file in @(
+        @((Join-Path $Directory 'backup-config.json'), $ConfigBytes, $IntendedConfigSha256),
+        @((Join-Path $Directory 'recovery-manifest.json'), $ManifestBytes, $IntendedManifestSha256))) {
+        if (-not [IO.File]::Exists($file[0])) { continue }
+        $current = Get-FileSha256Hex -File $file[0]
+        if ($current -ceq $file[2]) { Set-AtomicFileBytes -Target $file[0] -Bytes ([byte[]]$file[1]) }
+        elseif ($current -cne (Get-Sha256Hex -Bytes ([byte[]]$file[1]))) {
+            throw "The recovery tools changed outside the unfinished change of drive letter: $($file[0])"
+        }
+    }
+}
+
+function Repair-PendingRebind {
+    # Undoes an unfinished change of drive letter (see the reconnect branch below). Nothing was copied, so the protected
+    # settings and records go back to what they were, whether or not the drive is still connected.
+    param([object]$Journal)
+    $journal = $Journal
+    foreach ($name in @(
+        'schema_version','action','request_nonce','request_digest','request_user_sid','expected_config_sha256',
+        'plan_id','previous_config_generation','config_generation','destination_volume_serial',
+        'old_repository','new_repository','old_recovery_tools','new_recovery_tools',
+        'original_config_base64','original_runtime_manifest_base64','intended_config_sha256',
+        'intended_runtime_manifest_sha256','original_bundle_config_base64','original_bundle_manifest_base64',
+        'intended_bundle_config_sha256','intended_bundle_manifest_sha256',
+        'original_repository_record_base64','intended_repository_record_sha256'
+    )) { [void](Get-JournalProperty -Journal $journal -Name $name) }
+    if ($journal.schema_version -ne 1 -or [string]$journal.action -cne 'relocate' -or
+        [string]$journal.request_nonce -cnotmatch '^[0-9a-f]{64}$' -or
+        [string]$journal.destination_volume_serial -cnotmatch '^[0-9A-Fa-f]{8}$') {
+        throw 'Pending relocation journal has an invalid protocol header.'
+    }
+    if (-not [string]::Equals([string]$journal.request_user_sid, $currentSid, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Pending relocation journal belongs to another Windows user.'
+    }
+    $oldRepository = Get-CanonicalLocalPath -Value ([string]$journal.old_repository)
+    $pendingNew = Get-CanonicalLocalPath -Value ([string]$journal.new_repository)
+    $oldRecovery = Get-CanonicalLocalPath -Value ([string]$journal.old_recovery_tools)
+    $pendingRecovery = Get-CanonicalLocalPath -Value ([string]$journal.new_recovery_tools)
+    if (-not (Test-PathEqual -Left $oldRepository.Substring(2) -Right $pendingNew.Substring(2)) -or
+        -not (Test-PathEqual -Left $oldRecovery -Right ([IO.Path]::Combine((Split-Path -Parent $oldRepository), 'RecoveryTools'))) -or
+        -not (Test-PathEqual -Left $pendingRecovery -Right ([IO.Path]::Combine((Split-Path -Parent $pendingNew), 'RecoveryTools')))) {
+        throw 'Pending relocation journal paths are not one backup folder under two drive letters.'
+    }
+    $expectedPendingDigest = Get-RequestDigest -Sid $currentSid -CurrentRepository $oldRepository `
+        -Destination $pendingNew -ConfigSha256 ([string]$journal.expected_config_sha256) -Nonce ([string]$journal.request_nonce)
+    if (-not [string]::Equals($expectedPendingDigest, [string]$journal.request_digest, [StringComparison]::Ordinal)) {
+        throw 'Pending relocation journal request binding is invalid.'
+    }
+    [byte[]]$savedConfig = [Convert]::FromBase64String([string]$journal.original_config_base64)
+    [byte[]]$savedManifest = [Convert]::FromBase64String([string]$journal.original_runtime_manifest_base64)
+    [byte[]]$savedBundleConfig = [Convert]::FromBase64String([string]$journal.original_bundle_config_base64)
+    [byte[]]$savedBundleManifest = [Convert]::FromBase64String([string]$journal.original_bundle_manifest_base64)
+    $savedConfigHash = Get-Sha256Hex -Bytes $savedConfig
+    if ($savedConfigHash -ne [string]$journal.expected_config_sha256) {
+        throw 'Pending relocation journal original configuration hash is invalid.'
+    }
+    if ((Get-FileSha256Hex -File $configPath) -notin @($savedConfigHash, [string]$journal.intended_config_sha256) -or
+        (Get-FileSha256Hex -File $runtimeManifestPath) -notin @(
+            (Get-Sha256Hex -Bytes $savedManifest), [string]$journal.intended_runtime_manifest_sha256)) {
+        throw 'Protected metadata changed outside the pending relocation transaction; automatic recovery is unsafe.'
+    }
+    $script:recoveredOldRepository = $oldRepository
+    $script:recoveredOldRecovery = $oldRecovery
+    $script:recoveredNewRepository = $pendingNew
+    $script:recoveredNewRecovery = $pendingRecovery
+    $script:planId = [string]$journal.plan_id
+    $script:previousConfigGeneration = [long]$journal.previous_config_generation
+    $script:newConfigGeneration = [long]$journal.config_generation
+    if ((Get-FileSha256Hex -File $configPath) -ne $savedConfigHash) { Set-AtomicFileBytes -Target $configPath -Bytes $savedConfig }
+    if ((Get-FileSha256Hex -File $runtimeManifestPath) -ne (Get-Sha256Hex -Bytes $savedManifest)) {
+        Set-AtomicFileBytes -Target $runtimeManifestPath -Bytes $savedManifest
+    }
+    if ($null -ne $journal.original_repository_record_base64) {
+        [byte[]]$savedRecord = [Convert]::FromBase64String([string]$journal.original_repository_record_base64)
+        if ([IO.File]::Exists($repositoryRecordPath) -and
+            (Get-FileSha256Hex -File $repositoryRecordPath) -ceq [string]$journal.intended_repository_record_sha256) {
+            Set-RepositoryRecordBytes -Bytes $savedRecord
+        }
+    }
+    # The recovery tools are on the backup drive, under whichever letter it has now.
+    foreach ($directory in @($pendingRecovery, $oldRecovery)) {
+        if (Test-DestinationPresent -Destination $directory -StorageMode $localNtfsMode `
+                -VolumeSerial ([string]$journal.destination_volume_serial)) {
+            Restore-ReboundBundle -Directory $directory -ConfigBytes $savedBundleConfig -ManifestBytes $savedBundleManifest `
+                -IntendedConfigSha256 ([string]$journal.intended_bundle_config_sha256) `
+                -IntendedManifestSha256 ([string]$journal.intended_bundle_manifest_sha256)
+            break
+        }
+    }
+}
+
 function Repair-PendingRelocation {
     if (-not [IO.File]::Exists($journalPath)) {
         if ([IO.Directory]::Exists($journalPath)) { throw 'The pending relocation journal path is a directory.' }
@@ -2418,6 +2705,11 @@ function Repair-PendingRelocation {
     Assert-ResultAcl -Path $journalPath -UserSid $currentSid
     $loaded = Read-JsonObject -File $journalPath
     $journal = $loaded.Json
+    if ([string](Get-JournalProperty -Journal $journal -Name 'state') -ceq 'rebinding') {
+        Repair-PendingRebind -Journal $journal
+        [IO.File]::Delete($journalPath)
+        return $true
+    }
     foreach ($name in @(
         'schema_version','action','request_nonce','request_digest','request_user_sid','expected_config_sha256',
         'plan_id','previous_config_generation','config_generation','destination_volume_serial',
@@ -2440,7 +2732,7 @@ function Repair-PendingRelocation {
         [string]$journal.destination_storage_mode -notin @($localNtfsMode, $driveFsMode) -or
         [long]$journal.repository_file_count -le 0 -or [long]$journal.repository_bytes -lt 0 -or
         [string]$journal.destination_volume_serial -cnotmatch '^[0-9A-Fa-f]{8}$' -or
-        [string]$journal.state -notin @('copying','verifying','prepared','repository_promoted','recovery_promoted','config_published','manifest_published','committed')) {
+        [string]$journal.state -notin @('copying','verifying','prepared','repository_promoted','recovery_promoted','config_published','manifest_published','committed','discarding')) {
         throw 'Pending relocation journal has an invalid protocol header.'
     }
     if (-not [string]::Equals([string]$journal.request_user_sid, $currentSid, [StringComparison]::OrdinalIgnoreCase)) {
@@ -2460,16 +2752,17 @@ function Repair-PendingRelocation {
     $expectedOldRecovery = if ($oldStorageMode -eq $driveFsMode) {
         $driveFsRecoveryRoot
     } else {
-        Get-CanonicalLocalPath -Value (Join-Path (Split-Path -Parent $oldRepository) 'RecoveryTools')
+        Get-CanonicalLocalPath -Value ([IO.Path]::Combine((Split-Path -Parent $oldRepository), 'RecoveryTools'))
     }
+    # [IO.Path]::Combine, not Join-Path: Join-Path fails when the destination's drive letter is gone.
     $expectedPendingRecovery = if ($pendingStorageMode -eq $driveFsMode) {
         $driveFsRecoveryRoot
     } else {
-        Get-CanonicalLocalPath -Value (Join-Path $pendingParent 'RecoveryTools')
+        Get-CanonicalLocalPath -Value ([IO.Path]::Combine($pendingParent, 'RecoveryTools'))
     }
-    $expectedRepositoryStage = Get-CanonicalLocalPath -Value (Join-Path $pendingParent ".restic-repository-$($journal.request_nonce).staging")
+    $expectedRepositoryStage = Get-CanonicalLocalPath -Value ([IO.Path]::Combine($pendingParent, ".restic-repository-$($journal.request_nonce).staging"))
     $expectedRecoveryParent = Get-CanonicalLocalPath -Value (Split-Path -Parent $expectedPendingRecovery)
-    $expectedRecoveryStage = Get-CanonicalLocalPath -Value (Join-Path $expectedRecoveryParent ".restic-recovery-$($journal.request_nonce).staging")
+    $expectedRecoveryStage = Get-CanonicalLocalPath -Value ([IO.Path]::Combine($expectedRecoveryParent, ".restic-recovery-$($journal.request_nonce).staging"))
     if (-not (Test-PathEqual -Left $oldRecovery -Right $expectedOldRecovery) -or
         -not (Test-PathEqual -Left $pendingRecovery -Right $expectedPendingRecovery) -or
         -not (Test-PathEqual -Left (Get-CanonicalLocalPath -Value ([string]$journal.repository_stage)) -Right $expectedRepositoryStage) -or
@@ -2630,113 +2923,181 @@ function Repair-PendingRelocation {
         DriveFsCache = if ($pendingStorageMode -eq $driveFsMode) { $expectedDriveFsCache } else { $null }
     }
 
-    $repoStageExists = Test-Path -LiteralPath $expectedRepositoryStage -PathType Container
-    $recoveryStageExists = Test-Path -LiteralPath $expectedRecoveryStage -PathType Container
-    $repoPromotedByState = [string]$journal.state -in @(
-        'repository_promoted','recovery_promoted','config_published','manifest_published','committed'
-    )
-    $recoveryPromotedByState = [string]$journal.state -in @(
-        'recovery_promoted','config_published','manifest_published','committed'
-    )
-    $repoOwned = $repoPromotedByState -or (
-        [string]$journal.state -eq 'prepared' -and -not $repoStageExists -and
-        (Test-Path -LiteralPath $pendingNew -PathType Container)
-    )
-    $recoveryOwned = $recoveryPromotedByState -or (
-        [string]$journal.state -eq 'repository_promoted' -and -not $recoveryStageExists -and
-        (Test-Path -LiteralPath $pendingRecovery -PathType Container)
-    )
-    $candidates = [Collections.Generic.List[object]]::new()
-    if ($repoStageExists) { $candidates.Add([pscustomobject]@{ Path = $expectedRepositoryStage; Kind = 'repository' }) }
-    if ($repoOwned -and (Test-Path -LiteralPath $pendingNew -PathType Container)) {
-        $candidates.Add([pscustomobject]@{ Path = $pendingNew; Kind = 'repository' })
+    # Nothing on a destination that has gone is read, changed or recreated; the old location is put back all the same.
+    $destinationPresent = Test-DestinationPresent -Destination $pendingNew -StorageMode $pendingStorageMode `
+        -VolumeSerial ([string]$journal.destination_volume_serial)
+    $destinationRoot = [IO.Path]::GetPathRoot($pendingNew)
+    $reachable = {
+        param([string]$Path)
+        return $destinationPresent -or -not (Test-PathEqual -Left ([IO.Path]::GetPathRoot($Path)) -Right $destinationRoot)
     }
-    if ($recoveryStageExists) { $candidates.Add([pscustomobject]@{ Path = $expectedRecoveryStage; Kind = 'recovery' }) }
-    if ($recoveryOwned -and (Test-Path -LiteralPath $pendingRecovery -PathType Container)) {
-        $candidates.Add([pscustomobject]@{ Path = $pendingRecovery; Kind = 'recovery' })
-    }
+    $ownFolders = @($expectedRepositoryStage, $expectedRecoveryStage, $pendingNew, $pendingRecovery)
     $candidatePins = @{}
-    foreach ($candidate in $candidates) {
-        if (-not (Test-Path -LiteralPath $candidate.Path)) { continue }
-        # Held from its first check until just before its removal, which then proves by file ID that it is the same
-        # folder, so what is checked here is what goes.
-        $candidatePin = Open-PinnedDirectory -Path $candidate.Path
-        $script:repairPins.Add($candidatePin)
-        $candidatePins[$candidate.Path] = $candidatePin
-        $isDriveFsRepositoryCandidate = $candidate.Kind -eq 'repository' -and
-            $pendingStorageMode -eq $driveFsMode
-        if ($isDriveFsRepositoryCandidate) {
-            Assert-NormalDirectoryChain -Directory $candidate.Path
-        }
-        else {
-            Assert-ProtectedTreeAcl -Path $candidate.Path
-        }
-        $ownershipMarker = Join-Path $candidate.Path '.relocation-owner.json'
-        if ([string]$journal.state -eq 'copying' -and
-            ((Test-PathEqual -Left $candidate.Path -Right $expectedRepositoryStage) -or
-             (Test-PathEqual -Left $candidate.Path -Right $expectedRecoveryStage))) {
-            # In copying state, an exact protected nonce stage may be empty or
-            # partial if power failed between directory creation and its marker.
-            # Exact journal path + protected ACL is the ownership proof for
-            # NTFS. DriveFS cannot enforce that ACL and therefore requires its
-            # nonce-bound marker even in the copying state.
-            if ($isDriveFsRepositoryCandidate -and
-                -not (Test-Path -LiteralPath $ownershipMarker -PathType Leaf)) {
-                throw 'Unmarked DriveFS staging cannot be removed automatically.'
+    if ([string]$journal.state -ceq 'discarding') {
+        # An earlier Repair or rollback checked these folders and began removing them, so they are not checked again (a
+        # partly removed copy would fail): each goes while it is still the folder recorded.
+        $discardProperty = $journal.PSObject.Properties['discard']
+        if ($null -eq $discardProperty) { throw 'Pending relocation journal is missing: discard' }
+        $discard = @($discardProperty.Value)
+        foreach ($record in $discard) {
+            $recordedPath = Get-CanonicalLocalPath -Value ([string]$record.path)
+            if (@($ownFolders | Where-Object { Test-PathEqual -Left $_ -Right $recordedPath }).Count -eq 0 -or
+                [string]$record.volume_serial -cnotmatch '^[0-9A-F]{8}$' -or
+                [string]$record.file_id -cnotmatch '^[0-9A-F]{16}$') {
+                throw 'Pending relocation journal lists a folder to remove that is not one of its own.'
             }
-            if (Test-Path -LiteralPath $ownershipMarker -PathType Leaf) {
+        }
+    }
+    else {
+        $repoStageExists = (& $reachable $expectedRepositoryStage) -and
+            (Test-Path -LiteralPath $expectedRepositoryStage -PathType Container)
+        $recoveryStageExists = (& $reachable $expectedRecoveryStage) -and
+            (Test-Path -LiteralPath $expectedRecoveryStage -PathType Container)
+        $newExists = (& $reachable $pendingNew) -and (Test-Path -LiteralPath $pendingNew -PathType Container)
+        $newRecoveryExists = (& $reachable $pendingRecovery) -and (Test-Path -LiteralPath $pendingRecovery -PathType Container)
+        # The picked folder, still or again empty, is not a copy: nothing to check, and it stays.
+        if ($newExists -and [bool]$journal.destination_initially_existed -and
+            @(Get-ChildItem -LiteralPath $pendingNew -Force).Count -eq 0) { $newExists = $false }
+        if ($newRecoveryExists -and [bool]$journal.recovery_initially_existed -and
+            @(Get-ChildItem -LiteralPath $pendingRecovery -Force).Count -eq 0) { $newRecoveryExists = $false }
+        $repoPromotedByState = [string]$journal.state -in @(
+            'repository_promoted','recovery_promoted','config_published','manifest_published','committed'
+        )
+        $recoveryPromotedByState = [string]$journal.state -in @(
+            'recovery_promoted','config_published','manifest_published','committed'
+        )
+        $repoOwned = $repoPromotedByState -or ([string]$journal.state -eq 'prepared' -and -not $repoStageExists)
+        $recoveryOwned = $recoveryPromotedByState -or
+            ([string]$journal.state -eq 'repository_promoted' -and -not $recoveryStageExists)
+        $candidates = [Collections.Generic.List[object]]::new()
+        if ($repoStageExists) { $candidates.Add([pscustomobject]@{ Path = $expectedRepositoryStage; Kind = 'repository' }) }
+        if ($repoOwned -and $newExists) { $candidates.Add([pscustomobject]@{ Path = $pendingNew; Kind = 'repository' }) }
+        if ($recoveryStageExists) { $candidates.Add([pscustomobject]@{ Path = $expectedRecoveryStage; Kind = 'recovery' }) }
+        if ($recoveryOwned -and $newRecoveryExists) { $candidates.Add([pscustomobject]@{ Path = $pendingRecovery; Kind = 'recovery' }) }
+        foreach ($candidate in $candidates) {
+            if (-not (Test-Path -LiteralPath $candidate.Path)) { continue }
+            # Held from its first check until just before its removal, which then proves by file ID that it is the same
+            # folder, so what is checked here is what goes.
+            $candidatePin = Open-PinnedDirectory -Path $candidate.Path
+            $script:repairPins.Add($candidatePin)
+            $candidatePins[$candidate.Path] = $candidatePin
+            $isDriveFsRepositoryCandidate = $candidate.Kind -eq 'repository' -and
+                $pendingStorageMode -eq $driveFsMode
+            if ($isDriveFsRepositoryCandidate) {
+                Assert-NormalDirectoryChain -Directory $candidate.Path
+            }
+            else {
+                Assert-ProtectedTreeAcl -Path $candidate.Path
+            }
+            $ownershipMarker = Join-Path $candidate.Path '.relocation-owner.json'
+            if ([string]$journal.state -eq 'copying' -and
+                ((Test-PathEqual -Left $candidate.Path -Right $expectedRepositoryStage) -or
+                 (Test-PathEqual -Left $candidate.Path -Right $expectedRecoveryStage))) {
+                # In copying state, an exact protected nonce stage may be empty or
+                # partial if power failed between directory creation and its marker.
+                # Exact journal path + protected ACL is the ownership proof for
+                # NTFS. DriveFS cannot enforce that ACL and therefore requires its
+                # nonce-bound marker even in the copying state.
+                if ($isDriveFsRepositoryCandidate -and
+                    -not (Test-Path -LiteralPath $ownershipMarker -PathType Leaf)) {
+                    throw 'Unmarked DriveFS staging cannot be removed automatically.'
+                }
+                if (Test-Path -LiteralPath $ownershipMarker -PathType Leaf) {
+                    Assert-StageOwnershipMarker -Directory $candidate.Path -Journal $journal
+                }
+            }
+            elseif (Test-Path -LiteralPath $ownershipMarker -PathType Leaf) {
                 Assert-StageOwnershipMarker -Directory $candidate.Path -Journal $journal
             }
-        }
-        elseif (Test-Path -LiteralPath $ownershipMarker -PathType Leaf) {
-            Assert-StageOwnershipMarker -Directory $candidate.Path -Journal $journal
-        }
-        elseif ($candidate.Kind -eq 'repository') {
-            $candidateIdentity = Get-ResticIdentity -Validated $validatedOld -Repository $candidate.Path
-            Assert-ResticIdentityEqual -Expected $oldIdentity -Actual $candidateIdentity
-            $candidateInventory = Get-TreeInventory -Root $candidate.Path `
-                -ResticLayout (Get-StageLayoutPolicy -StorageMode $pendingStorageMode)
-            if ($candidateInventory.Records.Count -ne [long]$journal.repository_file_count -or
-                $candidateInventory.Bytes -ne [long]$journal.repository_bytes -or
-                -not [string]::Equals(
-                    $candidateInventory.ManifestSha256,
-                    [string]$journal.repository_manifest_sha256,
-                    [StringComparison]::Ordinal
-                )) {
-                throw 'Pending relocation repository does not match its commit manifest.'
+            elseif ($candidate.Kind -eq 'repository') {
+                $candidateIdentity = Get-ResticIdentity -Validated $validatedOld -Repository $candidate.Path
+                Assert-ResticIdentityEqual -Expected $oldIdentity -Actual $candidateIdentity
+                $candidateInventory = Get-TreeInventory -Root $candidate.Path `
+                    -ResticLayout (Get-StageLayoutPolicy -StorageMode $pendingStorageMode) -OnHashed {
+                    param($Done, $Total)
+                    Write-VerificationProgress -Stage activating -Message 'Checking the unfinished copy before removing it' `
+                        -From 5 -To 90 -Done $Done -Total $Total
+                }
+                if ($candidateInventory.Records.Count -ne [long]$journal.repository_file_count -or
+                    $candidateInventory.Bytes -ne [long]$journal.repository_bytes -or
+                    -not [string]::Equals(
+                        $candidateInventory.ManifestSha256,
+                        [string]$journal.repository_manifest_sha256,
+                        [StringComparison]::Ordinal
+                    )) {
+                    throw 'Pending relocation repository does not match its commit manifest.'
+                }
+            }
+            else {
+                [void](Get-ValidatedRecoveryBundle -Directory $candidate.Path -ExpectedRepository $pendingNew `
+                    -ExpectedPlan $expectedPendingPlan)
             }
         }
-        else {
-            [void](Get-ValidatedRecoveryBundle -Directory $candidate.Path -ExpectedRepository $pendingNew `
-                -ExpectedPlan $expectedPendingPlan)
-        }
+        # Recorded before anything goes, so a removal that a locked file, a power cut or a restart stops part-way is
+        # finished by the next Repair.
+        $discard = @($candidatePins.Values | ForEach-Object { New-FolderRecord -Path $_.Path -Identity $_ })
+        Set-JsonProperty -Object $journal -Name 'discard' -Value $discard
+        Set-JsonProperty -Object $journal -Name 'state' -Value 'discarding'
+        Set-JsonProperty -Object $journal -Name 'updated_utc' -Value ([DateTime]::UtcNow.ToString('o'))
+        Write-AtomicJson -Path $journalPath -Value $journal -Kind Protected
     }
     foreach ($candidatePin in $candidatePins.Values) { Close-PinnedDirectory -Pin $candidatePin }
-    if (Test-Path -LiteralPath $expectedRepositoryStage) {
-        Remove-OwnedTree -Path $expectedRepositoryStage -ExpectedParent $pendingParent `
-            -ExpectedIdentity $candidatePins[$expectedRepositoryStage]
+    $leftover = if ($destinationPresent) { $null } else { $pendingParent }
+    foreach ($record in $discard) {
+        if ((& $reachable ([string]$record.path)) -and (Remove-DiscardedFolder -Record $record)) {
+            $leftover = [string]$record.path
+        }
     }
-    if (Test-Path -LiteralPath $expectedRecoveryStage) {
-        Remove-OwnedTree -Path $expectedRecoveryStage -ExpectedParent $expectedRecoveryParent `
-            -ExpectedIdentity $candidatePins[$expectedRecoveryStage]
-    }
-    if ($repoOwned -and (Test-Path -LiteralPath $pendingNew)) {
-        Remove-OwnedTree -Path $pendingNew -ExpectedParent $pendingParent -ExpectedIdentity $candidatePins[$pendingNew]
-    }
-    if ([bool]$journal.destination_initially_existed -and -not (Test-Path -LiteralPath $pendingNew)) {
+    if ([bool]$journal.destination_initially_existed -and (& $reachable $pendingNew) -and
+        -not (Test-Path -LiteralPath $pendingNew)) {
         Restore-EmptyDirectorySecurity -Path $pendingNew -Sddl ([string]$journal.destination_original_sddl) `
             -Attributes ([int]$journal.destination_original_attributes)
     }
-    if ($recoveryOwned -and (Test-Path -LiteralPath $pendingRecovery)) {
-        Remove-OwnedTree -Path $pendingRecovery -ExpectedParent $expectedRecoveryParent `
-            -ExpectedIdentity $candidatePins[$pendingRecovery]
-    }
-    if ([bool]$journal.recovery_initially_existed -and -not (Test-Path -LiteralPath $pendingRecovery)) {
+    if ([bool]$journal.recovery_initially_existed -and (& $reachable $pendingRecovery) -and
+        -not (Test-Path -LiteralPath $pendingRecovery)) {
         Restore-EmptyDirectorySecurity -Path $pendingRecovery -Sddl ([string]$journal.recovery_original_sddl) `
             -Attributes ([int]$journal.recovery_original_attributes)
     }
+    $retiredProperty = $journal.PSObject.Properties['retired_recovery_tools']
+    if ($null -ne $retiredProperty -and $null -ne $retiredProperty.Value) {
+        $retired = Get-CanonicalLocalPath -Value ([string]$retiredProperty.Value.path)
+        if (-not (Test-PathEqual -Left $pendingRecovery -Right $driveFsRecoveryRoot) -or
+            -not (Test-PathEqual -Left $retired -Right "$pendingRecovery.retired-$($journal.request_nonce)")) {
+            throw 'Pending relocation journal names unexpected set-aside recovery tools.'
+        }
+        Restore-RetiredRecoveryTools -Retired $retired -Record $retiredProperty.Value -Recovery $pendingRecovery
+    }
+    $script:leftoverFolder = $leftover
     [IO.File]::Delete($journalPath)
     return $true
+}
+
+function Test-BackupDriveRelettered {
+    # Whether the new location is the current backup folder itself, on the same drive, which Windows now shows under
+    # another letter: the same path apart from the letter, the configured volume serial at the new letter and not at the
+    # old one. Nothing then needs copying; the settings only have to name the new letter.
+    param([object]$Configuration)
+    $serial = $Configuration.PSObject.Properties['repository_volume_serial']
+    if ($null -eq $serial -or [string]$serial.Value -notmatch '^[0-9A-Fa-f]{8}$' -or
+        (Get-StorageModeForPath -Repository $canonicalCurrent) -ne $localNtfsMode -or
+        (Get-StorageModeForPath -Repository $canonicalNew) -ne $localNtfsMode -or
+        -not (Test-PathEqual -Left $canonicalCurrent.Substring(2) -Right $canonicalNew.Substring(2))) {
+        return $false
+    }
+    return (Test-DestinationPresent -Destination $canonicalNew -StorageMode $localNtfsMode -VolumeSerial ([string]$serial.Value)) -and
+        -not (Test-DestinationPresent -Destination $canonicalCurrent -StorageMode $localNtfsMode -VolumeSerial ([string]$serial.Value))
+}
+
+function Assert-BackupDrivePresent {
+    # A move reads the current backup folder. When its drive is gone, say what can be done instead of failing on a path.
+    param([object]$Configuration)
+    $serial = $Configuration.PSObject.Properties['repository_volume_serial']
+    if ($null -eq $serial -or [string]$serial.Value -notmatch '^[0-9A-Fa-f]{8}$' -or
+        (Get-StorageModeForPath -Repository $canonicalCurrent) -ne $localNtfsMode) { return }
+    if (-not (Test-DestinationPresent -Destination $canonicalCurrent -StorageMode $localNtfsMode -VolumeSerial ([string]$serial.Value))) {
+        $letter = $canonicalCurrent.Substring(0, 2)
+        throw "Nothing was changed: the drive that holds your backups ($letter) isn't connected. Connect it and try again. If Windows gave it a new letter, choose Change location and pick your backup folder on it. If the drive is lost or broken, uninstall Rewindle and run Setup again to start new backups on another drive."
+    }
 }
 
 function Assert-PublishedConfiguration {
@@ -2867,6 +3228,130 @@ try {
             throw 'A pending repository relocation was safely rolled back to the retained old repository. Refresh and retry.'
         }
     }
+    # A folder change that stopped half way is undone by the next folder change, but only while the settings it wrote are
+    # still there. Moving the backup location would rewrite them and leave it impossible to finish.
+    $sourceUpdateJournal = Join-Path $stateRoot 'source-update.journal.json'
+    if ([IO.File]::Exists($sourceUpdateJournal) -or [IO.Directory]::Exists($sourceUpdateJournal)) {
+        throw 'Nothing was moved: a change to the folders you back up did not finish. Add or remove a folder in Rewindle, which finishes that change first, then change the location.'
+    }
+    $configuredNow = Read-JsonObject -File $configPath
+    if ((Get-Sha256Hex -Bytes $configuredNow.RawBytes) -eq $canonicalConfigHash) {
+        if (Test-BackupDriveRelettered -Configuration $configuredNow.Json) {
+            # The same folder on the same drive under a new letter. Everything is checked there; then the settings, the
+            # recovery tools' copy of them and the record of the location are pointed at it under the journal.
+            $validated = Get-ValidatedConfiguration -FoundRepository $canonicalNew
+            $planId = $validated.PlanId
+            $previousConfigGeneration = [long]$validated.ConfigGeneration
+            if ($previousConfigGeneration -eq [long]::MaxValue) {
+                throw 'Configured config_generation cannot be incremented because it reached the supported maximum.'
+            }
+            $newConfigGeneration = $previousConfigGeneration + 1
+            $runtime = Get-ValidatedRuntimeManifest
+            $repositoryRecord = Get-ValidatedRepositoryRecord
+            $sourceStorageMode = $localNtfsMode
+            $destinationStorageMode = $localNtfsMode
+            $newRecovery = Get-CanonicalLocalPath -Value ([IO.Path]::Combine((Split-Path -Parent $canonicalNew), 'RecoveryTools'))
+            Assert-ProtectedTreeAcl -Path $newRecovery
+            $recoveryPin = Open-PinnedDirectory -Path $newRecovery
+            $bundle = Get-ValidatedRecoveryBundle -Directory $newRecovery -ExpectedRepository $validated.Repository `
+                -ExpectedPlan $validated
+            $foundIdentity = Get-ResticIdentity -Validated $validated -Repository $canonicalNew
+            if ($null -ne $repositoryRecord -and
+                -not [string]::Equals($repositoryRecord.RepositoryId, $foundIdentity.RepositoryId, [StringComparison]::OrdinalIgnoreCase)) {
+                throw 'The folder you chose holds a different set of backups, so nothing was changed.'
+            }
+            $volumeSerial = [string]$validated.Json.repository_volume_serial
+            $liveJson = ([Text.UTF8Encoding]::new($false, $true).GetString($validated.RawBytes) | ConvertFrom-Json)
+            $liveJson.repository = $canonicalNew
+            $liveJson.recovery_tools_directory = $newRecovery
+            $liveJson.config_generation = $newConfigGeneration
+            $stagedPlan = [pscustomobject]@{
+                Json = $liveJson; PlanId = $validated.PlanId; ConfigGeneration = $newConfigGeneration
+                CloudPlaceholderPolicy = $validated.CloudPlaceholderPolicy; Sources = $validated.Sources
+                IdentityMap = $validated.IdentityMap; StorageMode = $localNtfsMode
+                DriveFsRoot = $null; DriveFsCache = $null
+            }
+            [byte[]]$newConfigBytes = ConvertTo-Utf8JsonBytes -Value $liveJson
+            [byte[]]$newManifestBytes = New-RuntimeManifestBytes -Manifest $runtime.Json -NewConfigBytes $newConfigBytes
+            $newBundle = New-RecoveryBundleBytes -Bundle $bundle -Repository $canonicalNew -VolumeSerial $volumeSerial `
+                -RecoveryDirectory $newRecovery -ExpectedAfter $stagedPlan
+            if ($null -ne $repositoryRecord) {
+                $originalRepositoryRecordBytes = $repositoryRecord.RawBytes
+                [byte[]]$newRepositoryRecordBytes = New-RelocatedRepositoryRecordBytes -Record $repositoryRecord `
+                    -RecoveryManifest $newBundle.Manifest -VolumeSerial $volumeSerial
+            }
+            $originalConfigBytes = $validated.RawBytes
+            $originalManifestBytes = $runtime.RawBytes
+            $originalBundleConfigBytes = $bundle.ConfigBytes
+            $originalBundleManifestBytes = $bundle.ManifestBytes
+            $script:journalDocument = [ordered]@{
+                schema_version = 1
+                action = 'relocate'
+                request_nonce = $canonicalNonce
+                request_digest = $canonicalDigest
+                request_user_sid = $currentSid
+                expected_config_sha256 = $canonicalConfigHash
+                plan_id = $validated.PlanId
+                previous_config_generation = $previousConfigGeneration
+                config_generation = $newConfigGeneration
+                destination_volume_serial = $volumeSerial
+                old_repository = $validated.Repository
+                new_repository = $canonicalNew
+                old_recovery_tools = $validated.RecoveryTools
+                new_recovery_tools = $newRecovery
+                original_config_base64 = [Convert]::ToBase64String($originalConfigBytes)
+                original_runtime_manifest_base64 = [Convert]::ToBase64String($originalManifestBytes)
+                original_bundle_config_base64 = [Convert]::ToBase64String($originalBundleConfigBytes)
+                original_bundle_manifest_base64 = [Convert]::ToBase64String($originalBundleManifestBytes)
+                intended_config_sha256 = Get-Sha256Hex -Bytes $newConfigBytes
+                intended_runtime_manifest_sha256 = Get-Sha256Hex -Bytes $newManifestBytes
+                intended_bundle_config_sha256 = Get-Sha256Hex -Bytes $newBundle.ConfigBytes
+                intended_bundle_manifest_sha256 = Get-Sha256Hex -Bytes $newBundle.ManifestBytes
+                original_repository_record_base64 = if ($null -eq $originalRepositoryRecordBytes) { $null } else {
+                    [Convert]::ToBase64String($originalRepositoryRecordBytes)
+                }
+                intended_repository_record_sha256 = if ($null -eq $newRepositoryRecordBytes) { $null } else {
+                    Get-Sha256Hex -Bytes $newRepositoryRecordBytes
+                }
+                owner_process_id = $PID
+                owner_process_creation_filetime_utc = Get-CurrentProcessCreationFileTime
+                state = 'rebinding'
+                created_utc = [DateTime]::UtcNow.ToString('o')
+                updated_utc = [DateTime]::UtcNow.ToString('o')
+            }
+            Write-Journal -State rebinding
+            Write-Progress -Stage activating -Message 'Pointing Rewindle at your backup folder under its new drive letter.' `
+                -Percent 60 -Cancellable $false
+            Assert-PinnedDirectory -Pin $recoveryPin
+            Set-AtomicFileBytes -Target $bundle.ConfigPath -Bytes $newBundle.ConfigBytes
+            Set-AtomicFileBytes -Target $bundle.ManifestPath -Bytes $newBundle.ManifestBytes
+            Assert-InjectionAllowed -Point 2
+            Set-AtomicFileBytes -Target $configPath -Bytes $newConfigBytes
+            Assert-InjectionAllowed -Point 3
+            Set-AtomicFileBytes -Target $runtimeManifestPath -Bytes $newManifestBytes
+            Assert-InjectionAllowed -Point 4
+            Assert-PublishedConfiguration -ExpectedRepository $canonicalNew -ExpectedRecovery $newRecovery `
+                -ExpectedVolume $volumeSerial -ExpectedPlan $stagedPlan
+            [void](Get-ValidatedRuntimeManifest)
+            [void](Get-ValidatedRecoveryBundle -Directory $newRecovery -ExpectedRepository $canonicalNew `
+                -ExpectedPlan $stagedPlan)
+            if ($null -ne $newRepositoryRecordBytes) {
+                Set-RepositoryRecordBytes -Bytes $newRepositoryRecordBytes
+                if ((Get-FileSha256Hex -File $repositoryRecordPath) -cne (Get-Sha256Hex -Bytes $newRepositoryRecordBytes)) {
+                    throw 'The record of the new backup location could not be written, so the change was undone. Try again.'
+                }
+            }
+            Assert-InjectionAllowed -Point 5
+            [IO.File]::Delete($journalPath)
+            $journalReady = $false
+            Close-PinnedDirectory -Pin $recoveryPin
+            $reconnected = $true
+            Write-Progress -Stage complete -Message 'Your backup folder was found under its new drive letter.' -Percent 100 -Cancellable $false
+            Write-FinalResult -Ok $true -Changed $true -ErrorMessage $null
+            exit 0
+        }
+        Assert-BackupDrivePresent -Configuration $configuredNow.Json
+    }
     $validated = Get-ValidatedConfiguration
     $planId = $validated.PlanId
     $previousConfigGeneration = [long]$validated.ConfigGeneration
@@ -2904,7 +3389,16 @@ try {
     if (Test-PathEqual -Left $newRecovery -Right $validated.RecoveryTools) {
         throw 'Relocation requires a distinct NTFS recovery-tools destination.'
     }
-    Assert-ReadyNtfsDestination -Destination $newRecovery
+    if ($destinationStorageMode -eq $driveFsMode -and (Test-Path -LiteralPath $newRecovery -PathType Container) -and
+        @(Get-ChildItem -LiteralPath $newRecovery -Force).Count -ne 0) {
+        # Left by an earlier Google Drive location. They are renamed aside when the new ones go in, and kept.
+        Assert-RetainedRecoveryTools -Directory $newRecovery
+        $retiredRecovery = "$newRecovery.retired-$canonicalNonce"
+        if (Test-Path -LiteralPath $retiredRecovery) { throw "Nonce staging path already exists: $retiredRecovery" }
+    }
+    else {
+        Assert-ReadyRecoveryDestination -Destination $newRecovery
+    }
     Assert-NoOverlap -Candidate $canonicalNew -Other $newRecovery -Message 'New repository overlaps its recovery tools'
     foreach ($protected in $validated.ProtectedPaths) {
         Assert-NoOverlap -Candidate $canonicalNew -Other $protected -Message 'New repository overlaps protected backup state'
@@ -2916,7 +3410,7 @@ try {
     }
 
     $destinationInitiallyExisted = Test-Path -LiteralPath $canonicalNew -PathType Container
-    $recoveryInitiallyExisted = Test-Path -LiteralPath $newRecovery -PathType Container
+    $recoveryInitiallyExisted = $null -eq $retiredRecovery -and (Test-Path -LiteralPath $newRecovery -PathType Container)
     if ($destinationInitiallyExisted) {
         $destinationOriginalSddl = (Get-Acl -LiteralPath $canonicalNew).GetSecurityDescriptorSddlForm(
             [Security.AccessControl.AccessControlSections]::All)
@@ -2938,7 +3432,11 @@ try {
 
     # Only Restic's own files are copied. A Google Drive folder keeps no permissions, so anything a program running as
     # the user drops into the current backup folder is left behind instead of being copied with administrator rights.
-    $repositoryInventory = Get-TreeInventory -Root $validated.Repository -ResticLayout Skip
+    $repositoryInventory = Get-TreeInventory -Root $validated.Repository -ResticLayout Skip -OnHashed {
+        param($Done, $Total)
+        Write-VerificationProgress -Stage preflight -Message 'Reading your backups before copying them' `
+            -From 1 -To 10 -Done $Done -Total $Total
+    }
     $stageLayout = Get-StageLayoutPolicy -StorageMode $destinationStorageMode
     $recoveryInventory = Get-TreeInventory -Root $validated.RecoveryTools
     $repositoryManifestSha256 = $repositoryInventory.ManifestSha256
@@ -3051,7 +3549,7 @@ try {
         throw 'The record of the current backup location belongs to a different backup, so nothing was moved. Run Rewindle Setup and choose reinstall or repair, then try again.'
     }
     $copyStartedUtc = [DateTime]::UtcNow
-    Write-Progress -Stage copying -Message 'Copying your backups and the recovery tools.' -Percent 5 -Cancellable $false
+    Write-Progress -Stage copying -Message 'Copying your backups and the recovery tools.' -Percent 10 -Cancellable $false
     # Each stage is held from its creation until it has its final name (see Open-PinnedDirectory), so every write below
     # by path lands in it and nowhere else.
     $repositoryStagePin = New-RepositoryStagingDirectory -Path $repositoryStage -StorageMode $destinationStorageMode
@@ -3077,12 +3575,22 @@ try {
     Assert-StageOwnershipMarker -Directory $recoveryStage -Journal $script:journalDocument
     [IO.File]::Delete((Join-Path $repositoryStage '.relocation-owner.json'))
     [IO.File]::Delete((Join-Path $recoveryStage '.relocation-owner.json'))
-    Write-Progress -Stage verifying -Message 'Verifying repository identity, snapshot history, and Restic structure.' -Percent 78 -Cancellable $false
+    Write-Progress -Stage verifying -Message 'Verifying repository identity, snapshot history, and Restic structure.' -Percent 56 -Cancellable $false
     $copiedIdentity = Get-ResticIdentity -Validated $validated -Repository $repositoryStage
     Assert-ResticIdentityEqual -Expected $sourceIdentity -Actual $copiedIdentity
     [void](Invoke-ResticCapture -Validated $validated -Repository $repositoryStage -CommandArguments @('check'))
-    [void](Assert-TreeMatchesInventory -Root $repositoryStage -Expected $repositoryInventory -ResticLayout $stageLayout)
-    [void](Assert-TreeMatchesInventory -Root $validated.Repository -Expected $repositoryInventory -ResticLayout Skip)
+    [void](Assert-TreeMatchesInventory -Root $repositoryStage -Expected $repositoryInventory -ResticLayout $stageLayout `
+        -OnHashed {
+            param($Done, $Total)
+            Write-VerificationProgress -Stage verifying -Message 'Checking the copy against your backups' `
+                -From 60 -To 78 -Done $Done -Total $Total
+        })
+    [void](Assert-TreeMatchesInventory -Root $validated.Repository -Expected $repositoryInventory -ResticLayout Skip `
+        -OnHashed {
+            param($Done, $Total)
+            Write-VerificationProgress -Stage verifying -Message 'Checking that your backups did not change during the copy' `
+                -From 78 -To 92 -Done $Done -Total $Total
+        })
     $sourceIdentityAfterCopy = Get-ResticIdentity -Validated $validated -Repository $validated.Repository
     Assert-ResticIdentityEqual -Expected $sourceIdentity -Actual $sourceIdentityAfterCopy
     if ($destinationStorageMode -eq $localNtfsMode) {
@@ -3098,7 +3606,7 @@ try {
     Assert-EmptyDestinationUnchanged -Path $canonicalNew -InitiallyExisted $destinationInitiallyExisted -OriginalSddl $destinationOriginalSddl
     Assert-NormalDirectoryChain -Directory $repositoryStage
     Assert-PinnedDirectory -Pin $repositoryStagePin
-    [void](Assert-TreeMatchesInventory -Root $repositoryStage -Expected $repositoryInventory -ResticLayout $stageLayout)
+    Assert-TreeListingMatches -Root $repositoryStage -Expected $repositoryInventory -ResticLayout $stageLayout
     Assert-RepositoryTreeSecurity -Path $repositoryStage -StorageMode $destinationStorageMode
     Assert-ResticIdentityEqual -Expected $sourceIdentity -Actual (Get-ResticIdentity -Validated $validated -Repository $repositoryStage)
     if ($destinationInitiallyExisted) { [IO.Directory]::Delete($canonicalNew, $false) }
@@ -3111,13 +3619,24 @@ try {
     Write-Journal -State repository_promoted
     Assert-InjectionAllowed -Point 1
 
-    Assert-EmptyDestinationUnchanged -Path $newRecovery -InitiallyExisted $recoveryInitiallyExisted -OriginalSddl $recoveryOriginalSddl
     Assert-NormalDirectoryChain -Directory $recoveryStage
     Assert-PinnedDirectory -Pin $recoveryStagePin
-    [void](Get-TreeInventory -Root $recoveryStage)
     Assert-ProtectedTreeAcl -Path $recoveryStage
     [void](Get-ValidatedRecoveryBundle -Directory $recoveryStage -ExpectedRepository $canonicalNew `
         -ExpectedPlan $stagedPlan)
+    if ($null -ne $retiredRecovery) {
+        # Its identity is written down before it is renamed, so an undone move can give it its name back.
+        $retiredPin = Open-PinnedDirectory -Path $newRecovery
+        try {
+            $retiredRecoveryRecord = New-FolderRecord -Path $retiredRecovery -Identity $retiredPin
+            $script:journalDocument['retired_recovery_tools'] = $retiredRecoveryRecord
+            Write-Journal -State repository_promoted
+            [void](Move-PinnedDirectory -Pin $retiredPin -Destination $retiredRecovery)
+            $recoveryRetired = $true
+        }
+        finally { Close-PinnedDirectory -Pin $retiredPin }
+    }
+    Assert-EmptyDestinationUnchanged -Path $newRecovery -InitiallyExisted $recoveryInitiallyExisted -OriginalSddl $recoveryOriginalSddl
     if ($recoveryInitiallyExisted) { [IO.Directory]::Delete($newRecovery, $false) }
     if ($TestCrashAfterEmptyDestinationRemoval -eq 2) { Stop-Process -Id $PID -Force }
     $recoveryPromotedIdentity = Move-PinnedDirectory -Pin $recoveryStagePin -Destination $newRecovery
@@ -3156,7 +3675,7 @@ try {
         -ExpectedPlan $stagedPlan)
     $finalIdentity = Get-ResticIdentity -Validated $validated -Repository $canonicalNew
     Assert-ResticIdentityEqual -Expected $sourceIdentity -Actual $finalIdentity
-    [void](Assert-TreeMatchesInventory -Root $canonicalNew -Expected $repositoryInventory -ResticLayout $stageLayout)
+    Assert-TreeListingMatches -Root $canonicalNew -Expected $repositoryInventory -ResticLayout $stageLayout
     Assert-PinnedDirectory -Pin $repositoryPin
     Assert-PinnedDirectory -Pin $recoveryPin
     if ($destinationStorageMode -eq $driveFsMode) {
@@ -3194,6 +3713,7 @@ catch {
     foreach ($pin in @($repositoryStagePin, $recoveryStagePin, $repositoryPin, $recoveryPin) + @($repairPins)) {
         Close-PinnedDirectory -Pin $pin
     }
+    $journalWasWritten = $journalReady
     if ($journalReady) {
         try {
             if ($null -ne $originalConfigBytes -and (Test-Path -LiteralPath $configPath -PathType Leaf)) {
@@ -3216,44 +3736,95 @@ catch {
         }
         catch { $rollbackErrors.Add("backup location record: $($_.Exception.Message)") }
         try {
-            if ($repositoryPromoted) {
-                Remove-OwnedTree -Path $canonicalNew -ExpectedParent (Split-Path -Parent $canonicalNew) `
-                    -ExpectedIdentity $repositoryPromotedIdentity
+            if ($null -ne $originalBundleConfigBytes) {
+                Restore-ReboundBundle -Directory $newRecovery -ConfigBytes $originalBundleConfigBytes `
+                    -ManifestBytes $originalBundleManifestBytes `
+                    -IntendedConfigSha256 ([string]$script:journalDocument['intended_bundle_config_sha256']) `
+                    -IntendedManifestSha256 ([string]$script:journalDocument['intended_bundle_manifest_sha256'])
             }
-            if ($destinationInitiallyExisted -and -not (Test-Path -LiteralPath $canonicalNew)) {
+        }
+        catch { $rollbackErrors.Add("recovery tools: $($_.Exception.Message)") }
+    }
+    # Removes what a move made. Nothing on a destination that has gone is read, changed or recreated.
+    $destinationPresent = $true
+    if ($null -ne $destinationSerial) {
+        $destinationPresent = Test-DestinationPresent -Destination $canonicalNew `
+            -StorageMode $destinationStorageMode -VolumeSerial $destinationSerial
+    }
+    $reachable = {
+        param([string]$Path)
+        return $destinationPresent -or
+            -not (Test-PathEqual -Left ([IO.Path]::GetPathRoot($Path)) -Right ([IO.Path]::GetPathRoot($canonicalNew)))
+    }
+    $made = [Collections.Generic.List[object]]::new()
+    if ($repositoryPromoted) { $made.Add(@($canonicalNew, $repositoryPromotedIdentity)) }
+    if ($recoveryPromoted) { $made.Add(@($newRecovery, $recoveryPromotedIdentity)) }
+    foreach ($stage in @(@($repositoryStage, $repositoryStagePin), @($recoveryStage, $recoveryStagePin))) {
+        if ($null -ne $stage[0] -and $null -ne $stage[1]) { $made.Add($stage) }
+    }
+    $discard = @($made | Where-Object { & $reachable $_[0] } | ForEach-Object { New-FolderRecord -Path $_[0] -Identity $_[1] })
+    $removalRecorded = $true
+    if ($journalReady -and $discard.Count -gt 0) {
+        # Written first, so that Repair can finish a removal that stops part-way.
+        try {
+            $script:journalDocument['discard'] = $discard
+            Write-Journal -State discarding
+        }
+        catch { $removalRecorded = $false; $rollbackErrors.Add("journal: $($_.Exception.Message)") }
+    }
+    if ($removalRecorded) {
+        foreach ($record in $discard) {
+            try { [void](Remove-DiscardedFolder -Record $record) }
+            catch { $rollbackErrors.Add("removing $($record.path): $($_.Exception.Message)") }
+        }
+    }
+    # A staging folder that was made but could not be held has no identity to record.
+    foreach ($stage in @(@($repositoryStage, $repositoryStagePin), @($recoveryStage, $recoveryStagePin))) {
+        if ([string]::IsNullOrWhiteSpace($stage[0]) -or $null -ne $stage[1]) { continue }
+        try {
+            if ((& $reachable $stage[0]) -and (Test-Path -LiteralPath $stage[0])) {
+                Remove-OwnedTree -Path $stage[0] -ExpectedParent (Split-Path -Parent $stage[0]) -ExpectedIdentity $null
+            }
+        }
+        catch { $rollbackErrors.Add("staging cleanup: $($_.Exception.Message)") }
+    }
+    if ($journalWasWritten -and $removalRecorded) {
+        try {
+            if ($destinationInitiallyExisted -and (& $reachable $canonicalNew) -and
+                -not (Test-Path -LiteralPath $canonicalNew)) {
                 Restore-EmptyDirectorySecurity -Path $canonicalNew -Sddl $destinationOriginalSddl `
                     -Attributes $destinationOriginalAttributes
             }
         }
         catch { $rollbackErrors.Add("new repository: $($_.Exception.Message)") }
         try {
-            if ($recoveryPromoted) {
-                Remove-OwnedTree -Path $newRecovery -ExpectedParent (Split-Path -Parent $newRecovery) `
-                    -ExpectedIdentity $recoveryPromotedIdentity
-            }
-            if ($recoveryInitiallyExisted -and -not (Test-Path -LiteralPath $newRecovery)) {
+            if ($recoveryInitiallyExisted -and (& $reachable $newRecovery) -and
+                -not (Test-Path -LiteralPath $newRecovery)) {
                 Restore-EmptyDirectorySecurity -Path $newRecovery -Sddl $recoveryOriginalSddl `
                     -Attributes $recoveryOriginalAttributes
             }
         }
         catch { $rollbackErrors.Add("new recovery tools: $($_.Exception.Message)") }
-        if ($rollbackErrors.Count -eq 0) {
-            try { [IO.File]::Delete($journalPath); $journalReady = $false }
-            catch { $rollbackErrors.Add("journal cleanup: $($_.Exception.Message)") }
-        }
-    }
-    foreach ($stage in @(
-        [pscustomobject]@{ Path = $repositoryStage; Pin = $repositoryStagePin },
-        [pscustomobject]@{ Path = $recoveryStage; Pin = $recoveryStagePin })) {
-        if (-not [string]::IsNullOrWhiteSpace($stage.Path) -and (Test-Path -LiteralPath $stage.Path)) {
-            try {
-                Remove-OwnedTree -Path $stage.Path -ExpectedParent (Split-Path -Parent $stage.Path) -ExpectedIdentity $stage.Pin
+        try {
+            if ($recoveryRetired) {
+                Restore-RetiredRecoveryTools -Retired $retiredRecovery -Record $retiredRecoveryRecord -Recovery $newRecovery
             }
-            catch { $rollbackErrors.Add("staging cleanup: $($_.Exception.Message)") }
         }
+        catch { $rollbackErrors.Add("earlier recovery tools: $($_.Exception.Message)") }
+    }
+    if ($journalReady -and $rollbackErrors.Count -eq 0) {
+        try { [IO.File]::Delete($journalPath); $journalReady = $false }
+        catch { $rollbackErrors.Add("journal cleanup: $($_.Exception.Message)") }
+    }
+    if ($journalWasWritten -and -not $destinationPresent) {
+        $leftoverFolder = Split-Path -Parent $canonicalNew
+        $failure = "$failure The drive you were moving to is no longer connected, so a partly copied folder may be left on it, in $leftoverFolder. Your backups in the old location are complete."
     }
     if ($rollbackErrors.Count -gt 0) {
-        $failure = "$failure Rollback needs attention and the pending journal will keep backups blocked: $($rollbackErrors -join '; ')"
+        $consequence = if ($journalReady) {
+            'Rollback needs attention and the pending journal will keep backups blocked'
+        } else { 'Cleanup needs attention' }
+        $failure = "$failure ${consequence}: $($rollbackErrors -join '; ')"
     }
     try { Write-Progress -Stage failed -Message $failure -Percent 0 -Cancellable $false } catch { }
     try {

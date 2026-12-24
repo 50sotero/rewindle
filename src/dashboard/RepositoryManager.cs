@@ -1183,9 +1183,14 @@ namespace ResticBackuper.Dashboard
                 {
                     return;
                 }
+                // Read without locking the file against the manager, which replaces it as the work goes on.
+                string json = TryReadSharedText(progressPath);
+                if (json == null)
+                {
+                    return;
+                }
                 IDictionary<string, object> document =
-                    new JavaScriptSerializer().DeserializeObject(
-                        File.ReadAllText(progressPath, Encoding.UTF8)) as IDictionary<string, object>;
+                    new JavaScriptSerializer().DeserializeObject(json) as IDictionary<string, object>;
                 if (document == null ||
                     ReadInteger(document, "schema_version") != 1 ||
                     !ElevatedRequestSecurity.FixedEquals(ReadString(document, "request_nonce"), nonce) ||
@@ -1258,9 +1263,14 @@ namespace ResticBackuper.Dashboard
                 {
                     return;
                 }
+                // Read without locking the file against the manager, which replaces it as the work goes on.
+                string json = TryReadSharedText(progressPath);
+                if (json == null)
+                {
+                    return;
+                }
                 IDictionary<string, object> document =
-                    new JavaScriptSerializer().DeserializeObject(
-                        File.ReadAllText(progressPath, Encoding.UTF8)) as IDictionary<string, object>;
+                    new JavaScriptSerializer().DeserializeObject(json) as IDictionary<string, object>;
                 if (document == null)
                 {
                     return;
