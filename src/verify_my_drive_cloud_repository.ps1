@@ -45,6 +45,8 @@ $googleDriveWait = [TimeSpan]::FromMinutes(30)
 $networkWait = [TimeSpan]::FromMinutes(15)
 # On such a late start the missed backup starts at about the same moment; it gets this long to take the run lock first.
 $backupHeadStart = [TimeSpan]::FromMinutes(15)
+# A backup set for this soon after goes first too: finding the check on the run lock, it would be skipped for the night.
+$backupDueSoon = [TimeSpan]::FromHours(3)
 # How long the check waits for a backup (or a protected change) that holds the run lock.
 $backupWait = [TimeSpan]::FromHours(6)
 # Google Drive for desktop may still be uploading what the latest backup added. While it is, the check lets go of the run lock
@@ -1630,26 +1632,49 @@ function Get-LatestBackupStartUtc {
     return $null
 }
 
+function Get-DueBackupUtc {
+    # When Windows next starts the backup task, if that is soon enough for the check to let it go first and still finish
+    # in its own time; otherwise $null, as for a task that is paused or can't be read.
+    param([Parameter(Mandatory)] [DateTime]$CheckDeadlineUtc)
+
+    try {
+        $service = New-Object -ComObject 'Schedule.Service'
+        $service.Connect()
+        $next = ([DateTime]$service.GetFolder('\').GetTask('ResticBackuper').NextRunTime).ToUniversalTime()
+    }
+    catch {
+        return $null
+    }
+    $now = [DateTime]::UtcNow
+    if ($next -le $now -or $next -gt $now.Add($backupDueSoon) -or $next -ge $CheckDeadlineUtc.Subtract($uploadWaitReserve)) {
+        return $null
+    }
+    return $next
+}
+
 function Wait-ForBackupHeadStart {
     # After a night the PC was off or asleep, Windows starts the missed backup and this check at about the same moment,
     # and the one that takes the run lock second gives up: a backup that can't start waits for the next night. So while
     # the latest backup is more than 20 hours old (a backup is due, or was missed), the check gives a backup time to start
-    # first. Until a backup starts or that time is up it only reads the backup's status file: trying the run lock could
-    # itself be what stops the backup.
+    # first. A backup set for shortly after the check (DueBackupUtc) is waited for until its time and as long again. Until
+    # a backup starts or that time is up the check only reads the backup's status file: trying the run lock could itself be
+    # what stops the backup.
     param(
         [Parameter(Mandatory)] [string]$StatusPath,
         [Parameter(Mandatory)] [DateTime]$CheckStartedUtc,
         [Parameter(Mandatory)] [TimeSpan]$HeadStart,
-        [double]$PollSeconds = 15
+        [double]$PollSeconds = 15,
+        [Nullable[DateTime]]$DueBackupUtc = $null
     )
 
     $latestStartUtc = Get-LatestBackupStartUtc -StatusPath $StatusPath
-    if ($null -ne $latestStartUtc -and
+    if ($null -eq $DueBackupUtc -and $null -ne $latestStartUtc -and
         ($CheckStartedUtc - $latestStartUtc) -lt [TimeSpan]::FromHours(20)) {
         return $false
     }
+    $from = if ($null -ne $DueBackupUtc) { $DueBackupUtc } else { [DateTime]::UtcNow }
     [void](Wait-Until `
-        -DeadlineUtc ([DateTime]::UtcNow.Add($HeadStart)) `
+        -DeadlineUtc ($from.Add($HeadStart)) `
         -PollSeconds $PollSeconds `
         -Condition {
             $currentStartUtc = Get-LatestBackupStartUtc -StatusPath $StatusPath
@@ -2203,7 +2228,8 @@ try {
     [void](Wait-ForBackupHeadStart `
         -StatusPath $backupStatusPath `
         -CheckStartedUtc $checkStartedUtc `
-        -HeadStart $backupHeadStart)
+        -HeadStart $backupHeadStart `
+        -DueBackupUtc (Get-DueBackupUtc -CheckDeadlineUtc $checkDeadlineUtc))
     $backupWaitDeadlineUtc = [DateTime]::UtcNow.Add($backupWait)
     if ($backupWaitDeadlineUtc -gt $checkDeadlineUtc) {
         $backupWaitDeadlineUtc = $checkDeadlineUtc
@@ -2465,7 +2491,8 @@ try {
         [void](Wait-ForBackupHeadStart `
             -StatusPath $backupStatusPath `
             -CheckStartedUtc ([DateTime]::UtcNow) `
-            -HeadStart $backupHeadStart)
+            -HeadStart $backupHeadStart `
+            -DueBackupUtc (Get-DueBackupUtc -CheckDeadlineUtc $checkDeadlineUtc))
         $backupWaitDeadlineUtc = [DateTime]::UtcNow.Add($backupWait)
         if ($backupWaitDeadlineUtc -gt $checkDeadlineUtc) {
             $backupWaitDeadlineUtc = $checkDeadlineUtc
