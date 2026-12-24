@@ -43,6 +43,7 @@ from secret_store import (
     replace_secret,
     restrict_acl,
     verify_restricted_acl,
+    verify_state_record_acl,
     write_recovery_key,
 )
 
@@ -85,7 +86,7 @@ def _normal_file(path: Path) -> bool:
 def _read_json(path: Path) -> Any:
     if not _normal_file(path) or path.stat().st_size > MAX_JSON_BYTES:
         raise RuntimeError(f"Protected rotation record is missing or unsafe: {path.name}")
-    verify_restricted_acl(path)
+    verify_state_record_acl(path, verify_restricted_acl)
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 

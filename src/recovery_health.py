@@ -38,7 +38,7 @@ from restic_common import (
     validate_repository_volume,
     windows_volume_metadata,
 )
-from secret_store import verify_protected_readonly_acl, verify_restricted_acl
+from secret_store import verify_protected_readonly_acl, verify_restricted_acl, verify_state_record_acl
 
 
 SCHEMA = "ResticBackuper.RecoveryHealth.v1"
@@ -657,7 +657,7 @@ def inspect(
         rotation_path = state_directory / "key-rotation-latest.json"
         if rotation_path.exists() or rotation_path.is_symlink():
             try:
-                acl_verifier(rotation_path)
+                verify_state_record_acl(rotation_path, acl_verifier)
                 rotation = load_object(rotation_path)
                 if (
                     rotation.get("schema") != "ResticBackuper.KeyRotation.v1"

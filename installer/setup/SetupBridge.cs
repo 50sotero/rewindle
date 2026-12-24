@@ -72,6 +72,10 @@ namespace Rewindle.Setup
         private CancellationTokenSource planCancellation;
         private SetupOperation operation;
         private ProgressLine installResult;
+        // Whether the running removal is the first half of a reinstall, and whether such a removal has happened with no install
+        // since.
+        private bool reinstallRemoval;
+        private bool removedForReinstall;
         private string repositoryRoot;
         private volatile bool closing;
 
@@ -93,6 +97,18 @@ namespace Rewindle.Setup
                     current = operation;
                 }
                 return current != null && current.IsPastCancel;
+            }
+        }
+
+        // Rewindle was removed to be set up again, and isn't yet: backups are off, so closing the window is asked about.
+        public bool RemovedForReinstall
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return removedForReinstall;
+                }
             }
         }
 
@@ -572,6 +588,10 @@ namespace Rewindle.Setup
                 {
                     repositoryRoot = Path.GetPathRoot(inputs.Repository);
                 }
+                else
+                {
+                    reinstallRemoval = Json.Bool(request.Payload, "reinstall") == true;
+                }
             }
 
             Dictionary<string, object> started = new Dictionary<string, object>();
@@ -585,13 +605,14 @@ namespace Rewindle.Setup
         }
 
         // The installed uninstaller sits in the protected install folder, where only administrators can change it, so it is the
-        // one to run elevated, as long as it speaks the progress contract this setup reads. An uninstaller installed by an earlier
-        // release (0.2.0-alpha.1) has no -ProgressPath and would refuse the call; then, as when there is none (a broken install),
-        // the copy in this setup's own bundle is used.
+        // one to run elevated, as long as it speaks the progress contract this setup reads and takes the care this setup's own
+        // does. An earlier release's doesn't (0.2.0-alpha.1 has no -ProgressPath and would refuse the call); then, as when there
+        // is none (a broken install), the copy in this setup's own bundle is used.
         private string UninstallScriptPath()
         {
             string installed = Path.Combine(environment.ProgramFilesFolder, InstalledProductFolder, InstallerContract.UninstallScript);
-            return File.Exists(installed) && SupportsProgressFeed(installed) ? installed : environment.BundledUninstallScriptPath;
+            return File.Exists(installed) && SupportsProgressFeed(installed) && WaitsForRunningWork(installed)
+                ? installed : environment.BundledUninstallScriptPath;
         }
 
         // How to run a script elevated when it comes from this setup's own unpacked bundle; null for the uninstaller installed in
@@ -632,6 +653,20 @@ namespace Rewindle.Setup
         // Reads at most 512 KB; a file that can't be read counts as not supporting it.
         internal static bool SupportsProgressFeed(string scriptPath)
         {
+            string text = ScriptText(scriptPath);
+            return Regex.IsMatch(text, @"\[string\]\s*\$ProgressPath\b", RegexOptions.IgnoreCase) &&
+                text.IndexOf(InstallerContract.ProgressSchema, StringComparison.Ordinal) >= 0;
+        }
+
+        // Whether an uninstaller leaves everything in place while a restore or move is running (it then also removes the program
+        // folder so that a removal cut short can be run again, and notes the folders for the next setup).
+        internal static bool WaitsForRunningWork(string scriptPath)
+        {
+            return ScriptText(scriptPath).IndexOf("-Code 'operation_running'", StringComparison.Ordinal) >= 0;
+        }
+
+        private static string ScriptText(string scriptPath)
+        {
             try
             {
                 using (FileStream stream = new FileStream(scriptPath, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -639,14 +674,12 @@ namespace Rewindle.Setup
                 {
                     char[] buffer = new char[512 * 1024];
                     int read = reader.ReadBlock(buffer, 0, buffer.Length);
-                    string text = new string(buffer, 0, read);
-                    return Regex.IsMatch(text, @"\[string\]\s*\$ProgressPath\b", RegexOptions.IgnoreCase) &&
-                        text.IndexOf(InstallerContract.ProgressSchema, StringComparison.Ordinal) >= 0;
+                    return new string(buffer, 0, read);
                 }
             }
             catch (Exception)
             {
-                return false;
+                return string.Empty;
             }
         }
 
@@ -657,10 +690,17 @@ namespace Rewindle.Setup
                 lock (gate)
                 {
                     object outcome;
-                    if (operation != null && operation.Kind == SetupOperation.Install &&
-                        data.TryGetValue("outcome", out outcome) && "succeeded".Equals(outcome))
+                    if (operation != null && data.TryGetValue("outcome", out outcome) && "succeeded".Equals(outcome))
                     {
-                        installResult = operation.Result;
+                        if (operation.Kind == SetupOperation.Install)
+                        {
+                            installResult = operation.Result;
+                            removedForReinstall = false;
+                        }
+                        else if (reinstallRemoval)
+                        {
+                            removedForReinstall = true;
+                        }
                     }
                 }
             }

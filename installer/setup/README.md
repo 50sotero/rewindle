@@ -73,13 +73,13 @@ dropped unless it comes from the page's own address, is a JSON object under 256 
 | `getPlan` | `inputs` are checked (absolute drive-letter paths without quotes, control characters or `..`; at most 64 folders, none containing `;`; a `HH:mm` time; known storage modes) and become an argument array. |
 | `browseFolder`, `browseRepositoryFolder` | The Windows folder chooser, shown after the message handler returns; the answer must be an existing folder. |
 | `measureFolders`, `cancelMeasure` | Up to 32 checked paths; sizes stream as events, two folders at a time; junctions and symbolic links are not followed. |
-| `install`, `uninstall`, `cancelInstall` | `choices` must be complete and valid; one operation at a time; cancel only before the Windows prompt. |
+| `install`, `uninstall`, `cancelInstall` | `choices` must be complete and valid; one operation at a time; cancel only before the Windows prompt. `uninstall` with `reinstall: true` is the first half of a reinstall. The installed uninstaller is run only when it leaves running work alone (an earlier release's does not); otherwise this setup's own copy is. |
 | `openDashboard` | Starts the installed dashboard only: `ResticBackuperDashboard.exe` in `%ProgramFiles%\ResticBackuper`; a path the installer reported is not trusted beyond that. |
 | `saveRecoveryKeyCopy`, `showRecoveryKey` | Work on the key path the installer reported (a `.txt`, under 64 KB, not a link), never one the page names; the copy is read back and compared. If only administrators can read the key, the page is told to show it in Explorer instead. |
 | `copyText` | At most 64 KB to the clipboard. |
 | `openUrl` | One of `readme`, `issues`, `license`, `requirements`, each a fixed address of the project's own. |
 | `setZoom` | `in`, `out` or `reset`. |
-| `close` | Closes the window, unless an elevated install is working. |
+| `close` | Closes the window, unless an elevated install is working. Between the removal half of a reinstall and a successful install it asks first, because backups are off. |
 
 ## Security
 

@@ -633,11 +633,13 @@ function Invoke-SelfElevation {
         '-NoProfile',
         '-ExecutionPolicy', 'Bypass',
         '-File', (Quote-ProcessArgument $PSCommandPath),
-        '-Schedule', (Quote-ProcessArgument $Schedule),
         '-MinimumFreeGiB', [string]$MinimumFreeGiB,
         '-RepositoryStorageMode', (Quote-ProcessArgument $RepositoryStorageMode),
         '-ExpectedUserSid', (Quote-ProcessArgument $sid)
     )
+    if ($invocationParameters.ContainsKey('Schedule')) {
+        $arguments += @('-Schedule', (Quote-ProcessArgument $Schedule))
+    }
     if ($invocationParameters.ContainsKey('RepositoryAccess')) {
         $arguments += @('-RepositoryAccess', (Quote-ProcessArgument $RepositoryAccess))
     }
@@ -923,7 +925,9 @@ function Assert-TreeMatchesManifest {
         [string]$Root,
         [object]$Manifest,
         [string]$Label,
-        [string]$Code = 'payload_corrupt'
+        [string]$Code = 'payload_corrupt',
+        # A file the tree may hold on top of the manifest, as a path relative to the root.
+        [string]$Also
     )
     Assert-NormalDirectory -Path $Root
     Assert-NoReparsePath -Path $Root -Recurse
@@ -950,7 +954,7 @@ function Assert-TreeMatchesManifest {
             Stop-PayloadFinding -Code $Code -Console "$Label integrity check failed: $relative"
         }
     }
-    $actual = @(Get-ChildItem -LiteralPath $Root -Recurse -File -Force)
+    $actual = @(Get-ChildItem -LiteralPath $Root -Recurse -File -Force | Where-Object { $_.FullName.Substring($Root.Length + 1) -ne $Also })
     if ($actual.Count -ne $Manifest.file_count) {
         Stop-PayloadFinding -Code $Code -Console "$Label has unmanifested or missing files."
     }
@@ -960,6 +964,33 @@ function Assert-TreeMatchesManifest {
             Stop-PayloadFinding -Code $Code -Console "$Label contains an unmanifested file: $relative"
         }
     }
+}
+
+# The list of files the program folder is about to get. It is written before anything is copied, so that an install cut off
+# half way (a restart, a killed process) leaves a folder the uninstaller still knows is Rewindle's and can remove.
+# New-RuntimeManifest replaces it once everything is there.
+function Write-ProvisionalRuntimeManifest {
+    param(
+        [string]$Root,
+        [object]$Payload,
+        [string]$Version
+    )
+    $files = @(
+        foreach ($entry in $Payload.files) {
+            [ordered]@{ relative_path = [string]$entry.relative_path; bytes = [long]$entry.bytes; sha256 = [string]$entry.sha256 }
+        }
+        # Written after the copy, before the full list is.
+        [ordered]@{ relative_path = 'backup-config.json'; bytes = 0; sha256 = '' }
+    )
+    $manifest = [ordered]@{
+        schema_version = 1
+        product = $productName
+        version = $Version
+        created_utc = [DateTime]::UtcNow.ToString('o')
+        file_count = $files.Count
+        files = $files
+    }
+    Write-Utf8NoBom -Path (Join-Path $Root 'runtime-manifest.json') -Text ($manifest | ConvertTo-Json -Depth 7)
 }
 
 function Assert-DashboardAssetsManifest {
@@ -1296,23 +1327,87 @@ function New-ProtectedDirectorySecurity {
     return $acl
 }
 
+function Get-FolderHandleVolume {
+    param([IntPtr]$Handle, [string]$Path)
+    $native = Get-InstallerNativeMethods
+    # BY_HANDLE_FILE_INFORMATION: the volume serial is at offset 28.
+    $information = [byte[]]::new(52)
+    if (-not $native::GetFileInformationByHandle($Handle, $information)) {
+        throw "Could not read which volume holds the folder (Windows error $([Runtime.InteropServices.Marshal]::GetLastWin32Error())): $Path"
+    }
+    return [BitConverter]::ToUInt32($information, 28)
+}
+
+# Holds a folder where it is: until the returned handle is closed, neither the folder nor one above it can be renamed, deleted
+# or swapped for a link. A data drive usually lets every account rename the folders above the backup folder, and icacls goes
+# by path for as long as it runs. The folder opened must really be at -Path, not somewhere a link above it leads.
+function Open-FolderPin {
+    param([string]$Path)
+    $native = Get-InstallerNativeMethods
+    $full = Get-FeedLongPath $Path
+    # List access (data access, without which the hold would not count), read and write shared but never delete, OPEN_EXISTING,
+    # and FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT: a link in the folder's place is opened, not followed.
+    $handle = $native::CreateFileW($full, [uint32]0x00100081, [uint32]3, [IntPtr]::Zero, [uint32]3, [uint32]0x02200000, [IntPtr]::Zero)
+    if ($handle.ToInt64() -eq -1) {
+        throw "Could not hold the folder in place to protect it (Windows error $([Runtime.InteropServices.Marshal]::GetLastWin32Error())): $Path"
+    }
+    try {
+        # Where it is with every link resolved: the path within its volume (VOLUME_NAME_NONE, which also works where Windows
+        # gives a volume no drive-letter path), and which volume that is.
+        $buffer = [byte[]]::new(65536)
+        $length = $native::GetFinalPathNameByHandleW($handle, $buffer, [uint32]32767, [uint32]4)
+        if ($length -eq 0) { $length = $native::GetFinalPathNameByHandleW($handle, $buffer, [uint32]32767, [uint32]12) }
+        $within = if ($length -gt 0 -and $length -lt 32767) { [Text.Encoding]::Unicode.GetString($buffer, 0, [int]$length * 2) } else { '' }
+        # FILE_READ_ATTRIBUTES and everything shared: only to ask which volume the drive letter stands for.
+        $root = $native::CreateFileW([IO.Path]::GetPathRoot($full), [uint32]0x00100080, [uint32]7, [IntPtr]::Zero, [uint32]3, [uint32]0x02200000, [IntPtr]::Zero)
+        if ($root.ToInt64() -eq -1) {
+            throw "Could not open the drive of the folder (Windows error $([Runtime.InteropServices.Marshal]::GetLastWin32Error())): $Path"
+        }
+        try { $rootVolume = Get-FolderHandleVolume -Handle $root -Path $Path }
+        finally { $null = $native::CloseHandle($root) }
+        if (-not [string]::Equals($within, $full.Substring(2), [StringComparison]::OrdinalIgnoreCase) -or
+            (Get-FolderHandleVolume -Handle $handle -Path $Path) -ne $rootVolume) {
+            Stop-InstallValidation -Code 'protected_path_reparse_point' -Field 'environment' `
+                -Message 'A link or junction appeared above one of Rewindle''s folders, so setup stopped. Remove the link, then start Setup again.' `
+                -Console "The folder is not at its own path, so a link above it leads elsewhere: $Path" -Path $Path
+        }
+    }
+    catch {
+        $null = $native::CloseHandle($handle)
+        throw
+    }
+    return $handle
+}
+
 function Set-ProtectedDirectory {
     param(
         [string]$Path,
         [string]$UserSid
     )
-    Assert-NormalDirectory -Path $Path
-    $acl = New-ProtectedDirectorySecurity -UserSid $UserSid
-    Set-Acl -LiteralPath $Path -AclObject $acl
-    if (@(Get-ChildItem -LiteralPath $Path -Force).Count -gt 0) {
-        & $icacls (Join-Path $Path '*') /reset /T /C /L | Out-Null
+    # Held from before the first check until the last permission change, so nothing can be swapped for a link in between.
+    $pin = Open-FolderPin -Path $Path
+    try {
+        Assert-NormalDirectory -Path $Path
+        $acl = New-ProtectedDirectorySecurity -UserSid $UserSid
+        Set-Acl -LiteralPath $Path -AclObject $acl
+        # icacls /T follows junctions, /L or not, so a link below this folder would send the permission changes that follow into
+        # whatever it points to. This looks again now that the folder's own permissions keep the user from adding one.
+        Assert-NoReparsePath -Path $Path -Recurse -Code 'protected_path_reparse_point' -Field 'environment' `
+            -Message ('A link or junction appeared inside one of Rewindle''s folders, so setup stopped. Remove the link, then ' +
+                'start Setup again.')
+        if (@(Get-ChildItem -LiteralPath $Path -Force).Count -gt 0) {
+            & $icacls (Join-Path $Path '*') /reset /T /C /L | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "Resetting child ACLs failed for $Path"
+            }
+        }
+        & $icacls $Path /setowner '*S-1-5-32-544' /T /C /L | Out-Null
         if ($LASTEXITCODE -ne 0) {
-            throw "Resetting child ACLs failed for $Path"
+            throw "Assigning protected ownership failed for $Path"
         }
     }
-    & $icacls $Path /setowner '*S-1-5-32-544' /T /C /L | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "Assigning protected ownership failed for $Path"
+    finally {
+        $null = (Get-InstallerNativeMethods)::CloseHandle($pin)
     }
 }
 
@@ -1384,6 +1479,53 @@ function Protect-RunLockFile {
         if ($stream.Length -eq 0) { $stream.WriteByte(0); $stream.Flush($true) }
     }
     finally { $stream.Dispose() }
+}
+
+function Repair-KeptStateProtection {
+    param([string]$StateRoot, [string]$UserSid)
+    # Set-ProtectedDirectory gives everything in the state folder that folder's inherited permissions. The managers and the
+    # restore drill want permissions of their own on these, and refuse a results folder or a drill record without them, so
+    # without this an install over kept state leaves Restore, Edit schedule, folder changes, Change location and clean-up
+    # failing. The results folders hold only short-lived receipts, which the managers make again.
+    foreach ($name in @('BackupManagerResults', 'RepositoryManagerResults', 'RestoreManagerResults',
+            'RetentionManagerResults', 'ScheduleManagerResults', 'SourceManagerResults')) {
+        $folder = Join-Path $StateRoot $name
+        if (-not (Test-Path -LiteralPath $folder)) { continue }
+        Assert-NormalDirectory -Path $folder
+        [IO.Directory]::Delete($folder, $true)
+    }
+    $history = Join-Path $StateRoot 'restore-history.json'
+    if (-not (Test-Path -LiteralPath $history)) { return }
+    $item = Get-Item -LiteralPath $history -Force
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Expected a normal, non-reparse file: $history"
+    }
+    # The permissions Manage-Restore.ps1 gives the drill record: Administrators and SYSTEM change it, the user reads it.
+    $security = [Security.AccessControl.FileSecurity]::new()
+    $security.SetAccessRuleProtection($true, $false)
+    $security.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+    $read = [Security.AccessControl.FileSystemRights]::ReadAndExecute -bor [Security.AccessControl.FileSystemRights]::Synchronize
+    foreach ($rule in @(
+            @('S-1-5-18', [Security.AccessControl.FileSystemRights]::FullControl),
+            @('S-1-5-32-544', [Security.AccessControl.FileSystemRights]::FullControl),
+            @($UserSid, $read),
+            @('S-1-3-4', $read))) {
+        $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            [Security.Principal.SecurityIdentifier]::new([string]$rule[0]), $rule[1],
+            [Security.AccessControl.AccessControlType]::Allow))
+    }
+    [IO.File]::SetAccessControl($history, $security)
+}
+
+# Renames the records of changes an earlier installation never finished, which would otherwise stop every backup. Nothing they
+# name is touched. This runs after the initializer, which has checked that the saved password and recovery key agree.
+function Move-UnfinishedChangeRecords {
+    foreach ($change in @(Get-UnfinishedChanges)) {
+        # The new name must not end in .journal.json: clean-up treats every such file as a change still under way.
+        $aside = '{0}.set-aside-{1}' -f $change.file, [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ')
+        [IO.File]::Move((Join-Path $stateRoot $change.file), (Join-Path $stateRoot $aside))
+        Add-InstallWarning -Code 'unfinished_change_set_aside' -Message $change.notice
+    }
 }
 
 function Get-DefaultRepository {
@@ -1500,11 +1642,12 @@ function Assert-SourceDrive {
 
 $script:installerNative = $null
 
-# GetVolumeInformationW (the file-system flags and the longest name a volume allows, which tell a Google Drive mount apart) and
-# the three calls that ask Windows which physical disks hold a volume. The P/Invoke stubs are emitted in memory (Reflection.Emit,
-# run only), never compiled: csc.exe would work through files in %TEMP%, a folder the account's own unelevated programs can
-# change while the installer runs elevated and loads what was compiled there. SetLastError is set, as DllImport would set it,
-# so Marshal.GetLastWin32Error reports each call's own error.
+# GetVolumeInformationW (the file-system flags and the longest name a volume allows, which tell a Google Drive mount apart),
+# the three calls that ask Windows which physical disks hold a volume, and the two that say which folder a handle holds and
+# where it really is (see Open-FolderPin). The P/Invoke stubs are emitted in memory (Reflection.Emit, run only), never
+# compiled: csc.exe would work through files in %TEMP%, a folder the account's own unelevated programs can change while the
+# installer runs elevated and loads what was compiled there. SetLastError is set, as DllImport would set it, so
+# Marshal.GetLastWin32Error reports each call's own error.
 function Get-InstallerNativeMethods {
     if ($null -ne $script:installerNative) { return $script:installerNative }
     $assemblyName = [Reflection.AssemblyName]::new('ResticBackuperInstaller.Native.' + [Guid]::NewGuid().ToString('N'))
@@ -1521,7 +1664,9 @@ function Get-InstallerNativeMethods {
         @{ Name = 'GetVolumeInformationW'; Return = [bool]; Parameters = @([string], [Text.StringBuilder], [int], $outUInt32, $outUInt32, $outUInt32, [Text.StringBuilder], [int]) },
         @{ Name = 'CreateFileW'; Return = [IntPtr]; Parameters = @([string], [uint32], [uint32], [IntPtr], [uint32], [uint32], [IntPtr]) },
         @{ Name = 'DeviceIoControl'; Return = [bool]; Parameters = @([IntPtr], [uint32], [IntPtr], [uint32], [byte[]], [uint32], $outUInt32, [IntPtr]) },
-        @{ Name = 'CloseHandle'; Return = [bool]; Parameters = @([IntPtr]) }
+        @{ Name = 'CloseHandle'; Return = [bool]; Parameters = @([IntPtr]) },
+        @{ Name = 'GetFileInformationByHandle'; Return = [bool]; Parameters = @([IntPtr], [byte[]]) },
+        @{ Name = 'GetFinalPathNameByHandleW'; Return = [uint32]; Parameters = @([IntPtr], [byte[]], [uint32], [uint32]) }
     )) {
         $method = $type.DefineMethod($definition.Name, [Reflection.MethodAttributes]'Public, Static, PinvokeImpl, HideBySig',
             $definition.Return, [Type[]]$definition.Parameters)
@@ -1940,8 +2085,22 @@ function Test-LegacyEngineInstalled {
     }
 }
 
+# Whether Rewindle's program folder is there. An empty one is no installation: a removal leaves one behind when a program still
+# had it as its working folder. One that can't be read counts as there.
+function Test-ProgramFilesPresent {
+    if (-not (Test-Path -LiteralPath $installRoot)) { return $false }
+    try {
+        $item = Get-Item -LiteralPath $installRoot -Force
+        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $true }
+        return @(Get-ChildItem -LiteralPath $installRoot -Force | Select-Object -First 1).Count -gt 0
+    }
+    catch {
+        return $true
+    }
+}
+
 function Get-RewindleInstallInfo {
-    $rootExists = Test-Path -LiteralPath $installRoot
+    $rootExists = Test-ProgramFilesPresent
     $registered = Test-Path -LiteralPath $installRegistry
     # A Start menu shortcut or a backup, dashboard or Google Drive verification task left behind by a removed program folder
     # counts too: setup refuses to install over them, and the uninstaller (run from setup's maintenance page) removes them after
@@ -1985,6 +2144,116 @@ function Test-KeptRepositoryPath {
     # GetFullPath folds "." and ".." segments, doubled separators and trailing dots, so only a path that was already in that form
     # comes back unchanged.
     return ([string]::Equals($full, $Value, [StringComparison]::Ordinal) -and -not $full.EndsWith('\'))
+}
+
+# The local time of day (HH:mm) a task trigger's start means, or $null when it can't be read. 0.2.0-alpha.1 and alpha.2 kept
+# New-ScheduledTaskTrigger's own start, which is in UTC ("...T05:00:00Z" for 02:00 at UTC-3); one without an offset is already
+# a local clock time.
+function ConvertTo-LocalTimeOfDay {
+    param([string]$StartBoundary)
+    if ($StartBoundary -match '(Z|[+-]\d{2}:\d{2})$') {
+        $invariant = [Globalization.CultureInfo]::InvariantCulture
+        $moment = [DateTimeOffset]::MinValue
+        if (-not [DateTimeOffset]::TryParse($StartBoundary, $invariant, [Globalization.DateTimeStyles]::None, [ref]$moment)) { return $null }
+        return $moment.ToLocalTime().ToString('HH:mm', $invariant)
+    }
+    if ($StartBoundary -match 'T([01]\d|2[0-3]):([0-5]\d)') { return $Matches[1] + ':' + $Matches[2] }
+    return $null
+}
+
+# The local time of day the backup task runs, or $null when it can't be read.
+function Get-BackupTaskTime {
+    try {
+        $task = Get-ScheduledTask -TaskName $backupTaskName -ErrorAction Stop
+        return ConvertTo-LocalTimeOfDay -StartBoundary ([string]@($task.Triggers)[0].StartBoundary)
+    }
+    catch {
+    }
+    return $null
+}
+
+# Whether the state folder may be read: it is a normal folder that Administrators or SYSTEM own (see Assert-StateFolderOwner).
+function Test-StateFolderTrusted {
+    try {
+        return ((Test-Path -LiteralPath $stateRoot -PathType Container) -and
+            -not ((Get-Item -LiteralPath $stateRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+            (Test-TrustedStateOwner -OwnerSid (Get-FeedOwnerSid -Path $stateRoot)))
+    }
+    catch {
+        return $false
+    }
+}
+
+# What the earlier installation backed up, and when, so that setting Rewindle up again starts from it: its settings and backup
+# task while it is still installed; after a removal the note the uninstaller left (previous-setup.json), or else the folders of
+# the latest verified backup. Returns { folders (path, exists), schedule, vss }, or $null when nothing says; schedule and vss are
+# $null when not known. Like Get-KeptRepository it only reads, never throws, and reads nothing from a state folder that
+# Administrators or SYSTEM don't own.
+function Get-PreviousChoices {
+    try {
+        $records = @(Join-Path $installRoot 'backup-config.json')
+        if (Test-StateFolderTrusted) {
+            $records += @((Join-Path $stateRoot 'previous-setup.json'), (Join-Path $stateRoot 'last-success.json'))
+        }
+        foreach ($path in $records) {
+            try {
+                if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+                if ((Get-Item -LiteralPath $path -Force).Length -gt 16MB) { continue }
+                $document = [IO.File]::ReadAllText($path, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
+                $properties = $document.PSObject.Properties
+                if ($null -eq $properties['schema_version'] -or $document.schema_version -ne 1 -or $null -eq $properties['sources']) { continue }
+                $folders = @()
+                $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                foreach ($source in @($document.sources)) {
+                    if ($source -isnot [string] -or $source.Length -gt 1024 -or $source -notmatch '^[A-Za-z]:\\' -or
+                        $source -match '["*?<>|\x00-\x1f]') { continue }
+                    $full = [IO.Path]::GetFullPath($source)
+                    # The restore canary is Rewindle's own folder, not one the person chose.
+                    if ((Test-IsWithin -Candidate $full -Parent $stateRoot) -or (Test-IsWithin -Candidate $full -Parent $installRoot)) { continue }
+                    if (-not $seen.Add($full)) { continue }
+                    $folders += [ordered]@{ path = $full; exists = [bool](Test-Path -LiteralPath $full -PathType Container) }
+                    if ($folders.Count -ge 64) { break }
+                }
+                if ($folders.Count -eq 0) { continue }
+                $vss = $null
+                if ($null -ne $properties['use_vss'] -and $document.use_vss -is [bool]) { $vss = $document.use_vss }
+                $schedule = $null
+                if ($path -eq $records[0]) {
+                    $schedule = Get-BackupTaskTime
+                }
+                elseif ($null -ne $properties['schedule'] -and [string]$document.schedule -match '^([01]\d|2[0-3]):[0-5]\d$') {
+                    $schedule = [string]$document.schedule
+                }
+                return [ordered]@{ folders = @($folders); schedule = $schedule; vss = $vss }
+            }
+            catch {
+                continue
+            }
+        }
+    }
+    catch {
+    }
+    return $null
+}
+
+# Changes an earlier installation started and never finished. The engine starts no backup while one's record is in the state
+# folder, and only that installation could finish it.
+function Get-UnfinishedChanges {
+    if (-not (Test-StateFolderTrusted)) { return }
+    foreach ($change in @(
+        @('source-update.journal.json', 'folders',
+            'Rewindle was removed before it finished changing your backup folders. Setup sets that unfinished change aside so backups can run. Check that the folders you back up are the ones you want.'),
+        @('repository-relocation.journal.json', 'move',
+            'Rewindle was removed before it finished moving your backups. Setup sets that unfinished move aside so backups can run. Check that the backup location is the one you want; the move may have left a partial copy at the new place.'),
+        @('credential-rotation.journal.json', 'keys',
+            'Rewindle was removed before it finished changing your backup keys. Setup sets that unfinished change aside so backups can run. Run the Recovery readiness check in Rewindle and keep a new copy of your recovery key.'),
+        @('plan-migration.journal.json', 'settings',
+            'Rewindle was removed before it finished changing your backup settings. Setup sets that unfinished change aside so backups can run. Check your settings in Rewindle.')
+    )) {
+        if (Test-Path -LiteralPath (Join-Path $stateRoot $change[0]) -PathType Leaf) {
+            [pscustomobject]@{ file = $change[0]; kind = $change[1]; notice = $change[2] }
+        }
+    }
 }
 
 # The time a record was written, from one of its ISO-8601 UTC fields. Windows PowerShell leaves those as text; a newer
@@ -2571,6 +2840,21 @@ function Get-SourceCandidates {
                 -Message 'Choose at least one folder to back up.' -Console '-SourceList is required with -Unattended.'
         }
         else {
+            $previous = Get-PreviousChoices
+            if ($null -ne $previous) {
+                foreach ($missing in @($previous.folders | Where-Object { -not $_.exists })) {
+                    Write-Warning "Backed up before, but not found on this PC now: $($missing.path)"
+                }
+                # The folder list is separated by semicolons, so a folder with one in its name (the dashboard takes it) can't be given.
+                foreach ($unfit in @($previous.folders | Where-Object { $_.exists -and $_.path.Contains(';') })) {
+                    Write-Warning "Backed up before, but setup can't take a folder with a semicolon in its name (add it in Rewindle afterwards): $($unfit.path)"
+                }
+                $before = @($previous.folders | Where-Object { $_.exists -and -not $_.path.Contains(';') } | ForEach-Object { $_.path })
+                if ($before.Count -gt 0) {
+                    $defaults = $before
+                    Write-Host 'Suggesting the folders the earlier installation backed up.'
+                }
+            }
             $shown = $defaults -join ';'
             $answer = Read-Host "Source folders, separated by semicolons [$shown]"
             $script:SourceList = if ([string]::IsNullOrWhiteSpace($answer)) { $shown } else { $answer.Trim() }
@@ -2631,6 +2915,16 @@ function Test-SourceCandidate {
         }
     }
     return $source
+}
+
+# A console install over an earlier one starts from its backup time and open-file setting, unless they were given. Its folders are
+# offered at the folder question.
+function Use-PreviousConsoleChoices {
+    if ($Unattended) { return }
+    $previous = Get-PreviousChoices
+    if ($null -eq $previous) { return }
+    if (-not $invocationParameters.ContainsKey('Schedule') -and $previous.schedule) { $script:Schedule = $previous.schedule }
+    if (-not $invocationParameters.ContainsKey('DisableVss') -and $previous.vss -eq $false) { $script:useVss = $false }
 }
 
 function Resolve-SourceSelection {
@@ -2955,7 +3249,7 @@ function Assert-RepositoryTarget {
 # Returns findings; it never throws.
 function Get-InstallationConflicts {
     $conflicts = @()
-    if (Test-Path -LiteralPath $installRoot) {
+    if (Test-ProgramFilesPresent) {
         $conflicts += New-InstallFinding -Code 'already_installed' -Field 'environment' `
             -Message 'Rewindle is already installed on this PC. Remove it first (your backups are kept), then run setup again.' `
             -Console "ResticBackuper is already installed at $installRoot. This alpha refuses in-place upgrades; uninstall the app binaries first (data is preserved)." `
@@ -3014,6 +3308,13 @@ function Get-InstallWarnings {
             -Path $repositoryPath
         $finding.console = $null
         $warnings += $finding
+    }
+    # With the program files still there, the installed Rewindle can finish it; nothing is set aside until they are gone.
+    if (-not (Test-ProgramFilesPresent)) {
+        foreach ($change in @(Get-UnfinishedChanges)) {
+            $warnings += New-InstallFinding -Code 'unfinished_change_set_aside' -Field 'environment' -Message $change.notice `
+                -Console $change.notice -Path $stateRoot
+        }
     }
     # A choice that contradicts the recorded way those backups open. The install checks the backups themselves before it
     # changes anything and refuses a choice that doesn't match; this only says so beforehand.
@@ -3213,6 +3514,14 @@ function Invoke-PlanMode {
     if ($RepositoryStorageMode -eq 'google_drivefs_stream' -and $DriveFsMyDriveRoot) {
         $drivefsRootResolved = $DriveFsMyDriveRoot
     }
+    $previousChoices = Get-PreviousChoices
+    # Only the installed Rewindle can finish a change; without its program files the warning above says what happens instead.
+    $unfinishedChange = $null
+    if (Test-ProgramFilesPresent) {
+        # Through a variable: an empty pipeline assigned directly is written to the JSON as {}, not null.
+        $first = @(Get-UnfinishedChanges) | Select-Object -First 1
+        if ($null -ne $first) { $unfinishedChange = [string]$first.kind }
+    }
     $plan = [ordered]@{
         schema = 'Rewindle.InstallPlan.v1'
         ok = ($planErrors.Count -eq 0)
@@ -3249,6 +3558,8 @@ function Invoke-PlanMode {
                 legacy_personal_edition = [bool]$legacy
                 kept_repository = if ($null -ne $keptRepository) { $keptRepository.repository } else { $null }
                 kept_repository_access = if ($null -ne $keptRepository) { $keptRepository.repository_access } else { $null }
+                previous_choices = $previousChoices
+                unfinished_change = $unfinishedChange
             }
             volumes = @(
                 foreach ($entry in $volumes) {
@@ -3643,6 +3954,16 @@ function Write-InstallSummary {
     Write-Host '  First run  : real backup only when explicitly requested'
 }
 
+# Said under the summary: what an earlier installation backed up and no chosen folder covers now.
+function Write-UnchosenFolderWarning {
+    $previous = Get-PreviousChoices
+    if ($null -eq $previous) { return }
+    foreach ($folder in @($previous.folders)) {
+        $covered = @($sources | Where-Object { Test-IsWithin -Candidate $folder.path -Parent $_ }).Count -gt 0
+        if (-not $covered) { Write-Warning "Backed up before, but not chosen now: $($folder.path)" }
+    }
+}
+
 function Invoke-InstallPreflight {
     Start-InstallPhase 'preflight'
     Assert-ScheduleValue
@@ -3670,6 +3991,7 @@ function Invoke-InstallPreflight {
     Resolve-StorageSettings
     Resolve-RepositorySelection
     Resolve-RepositoryAccess
+    Use-PreviousConsoleChoices
     Resolve-SourceSelection
     # Asked before the checks that depend on the answer: an old recovery key file in the profile folder isn't checked for backups
     # without a password, so it must not stop someone who would choose none.
@@ -3682,6 +4004,7 @@ function Invoke-InstallPreflight {
     }
 
     Write-InstallSummary
+    Write-UnchosenFolderWarning
     foreach ($warning in @(Get-InstallWarnings)) {
         if ($warning.console) {
             Write-Warning $warning.console
@@ -3965,12 +4288,17 @@ try {
     if ($RepositoryStorageMode -eq 'google_drivefs_stream') {
         Assert-DriveFsProviderTransaction -Directory $repositoryParent
     }
-    New-Item -ItemType Directory -Path $installRoot | Out-Null
+    # An empty folder a removal left behind is used as it is; the preflight refused anything else.
+    if (-not (Test-Path -LiteralPath $installRoot -PathType Container)) {
+        New-Item -ItemType Directory -Path $installRoot | Out-Null
+    }
     $runtimeCreated = $true
+    Write-ProvisionalRuntimeManifest -Root $installRoot -Payload $payloadManifest -Version $version
     foreach ($item in Get-ChildItem -LiteralPath $payloadRoot -Force) {
         Copy-Item -LiteralPath $item.FullName -Destination $installRoot -Recurse -Force
     }
-    Assert-TreeMatchesManifest -Root $installRoot -Manifest $payloadManifest -Label 'Installed payload' -Code 'payload_copy_failed'
+    Assert-TreeMatchesManifest -Root $installRoot -Manifest $payloadManifest -Label 'Installed payload' -Code 'payload_copy_failed' `
+        -Also 'runtime-manifest.json'
     $python = Join-Path $installRoot 'Python\python.exe'
     $initializer = Join-Path $installRoot 'initialize_repository.py'
     # Backups already in the folder that no record describes are asked about now, by the program just installed and before the
@@ -4110,6 +4438,8 @@ try {
     Set-ProtectedDirectory -Path $installRoot -UserSid $currentSid
     Set-ProtectedDirectory -Path $stateRoot -UserSid $currentSid
     Protect-RunLockFile -StateRoot $stateRoot
+    Repair-KeptStateProtection -StateRoot $stateRoot -UserSid $currentSid
+    Move-UnfinishedChangeRecords
     if ($RepositoryStorageMode -eq 'local_ntfs') {
         Set-ProtectedDirectory -Path $repositoryPath -UserSid $currentSid
     }
@@ -4202,6 +4532,13 @@ try {
         }
     }
     Complete-InstallPhase 'verification' $verificationDetail
+    # The note a removal left for this setup has served: from here the installed settings say what is backed up.
+    try {
+        [IO.File]::Delete((Join-Path $stateRoot 'previous-setup.json'))
+    }
+    catch {
+        Write-Warning "Could not remove the earlier installation's note: $($_.Exception.Message)"
+    }
 
     if ($StartBackup) {
         Start-InstallPhase 'first_backup'

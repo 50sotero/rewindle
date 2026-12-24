@@ -145,7 +145,7 @@ function FailureNotice({ wizard, operation, onCopy, copied }: { wizard: Wizard; 
     const declined = /permission|declin|uac/i.test(finished.message) || operation.phases.length === 0;
     return (
       <Callout tone="info" icon={<ShieldAlert size={18} aria-hidden="true" />} title={declined ? 'Windows permission wasn’t given' : 'Setup was cancelled'}>
-        <p>Nothing on this PC was changed.</p>
+        <p>{wizard.removed && !uninstall ? 'Rewindle was already removed, so backups are off until Setup finishes.' : 'Nothing on this PC was changed.'}</p>
         <p>{uninstall ? 'To remove Rewindle,' : 'To install Rewindle,'} choose <strong>Try again</strong> and select <strong>Yes</strong> when Windows asks.</p>
       </Callout>
     );
@@ -159,6 +159,10 @@ function FailureNotice({ wizard, operation, onCopy, copied }: { wizard: Wizard; 
     <Callout tone="error" title="What went wrong">
       <p className="failure-message">{message}</p>
       {notes.map(note => <p key={note}>{note}</p>)}
+      {wizard.removed && !uninstall && <p>Rewindle was removed before this install, so backups are off until Setup finishes.</p>}
+      {uninstall && operation.phases.some(phase => phase.phase === 'tasks' && phase.state === 'completed') && (
+        <p>The scheduled backups were already removed, so backups are off until Rewindle is installed again.</p>
+      )}
       {uninstall
         ? <p>Your backups were not touched. Try again, or remove Rewindle from Settings › Apps › Installed apps.</p>
         : mismatch

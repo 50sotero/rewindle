@@ -15,7 +15,7 @@ sys.path.insert(0, str(SOURCE))
 
 import anomaly_review  # noqa: E402
 from restic_common import RunLock, atomic_write_json  # noqa: E402
-from secret_store import restrict_acl, secure_directory  # noqa: E402
+from secret_store import restrict_acl  # noqa: E402
 
 
 PLAN_ID = "10000000-0000-4000-8000-000000000088"
@@ -59,7 +59,9 @@ class ReviewFixture:
         self.excludes.write_text("**/__pycache__\n", encoding="utf-8")
         self.restic = root / "restic.exe"
         self.restic.write_bytes(b"fixture")
-        secure_directory(self.state)
+        # A state folder its user can change, whoever runs this: for an elevated run secure_directory keeps them out.
+        self.state.mkdir()
+        restrict_acl(self.state, directory=True)
         self.config_path = root / "config.json"
         self.config = {
             "schema_version": 1,

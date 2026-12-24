@@ -623,6 +623,14 @@ key restores these folders from this repository, which the update doesn't
 change, and the first backup after it restores its canary with the updated
 Restic. Otherwise the reinstall starts the next generation.
 
+A reinstall also resets the permissions of everything in the kept state folder
+to the folder's own. Setup then removes the managers' short-lived result
+folders, which the managers make again, and protects `restore-history.json`
+again, because the managers and the readiness check refuse either without
+permissions of its own. The key-change and review records keep the folder's
+permissions: the engine accepts a record there that only Administrators and
+SYSTEM can change.
+
 Cloud-placeholder classification uses per-call Win32 extended-length paths, so
 included names beyond `MAX_PATH` remain classifiable without changing the
 machine-wide registry policy. To keep the preflight aligned with the actual

@@ -381,7 +381,10 @@ window with `tests\Test-SetupWindow.ps1 -Culture en-US`.
 If Rewindle is already installed, Setup opens a maintenance page instead (open
 it, reinstall or repair, or uninstall). This alpha does not upgrade in place, so
 reinstalling removes the app first, asking Windows for permission, and then goes
-through the steps again; your backups and recovery key (if they have a password) are kept. Setup suggests
+through the steps again; your backups and recovery key (if they have a password) are kept. Before it removes
+anything, Setup checks that it could set Rewindle up again, and afterwards it says that backups are off
+until you finish. It fills in the folders, backup time and open-file setting you had, and names on Review
+any folder you backed up before and haven't chosen now. Setup suggests
 the backup location your earlier backups are in, also when Rewindle was removed
 from Installed apps before, and says before you choose another place that a
 new backup would start there from scratch. The wizard is built from
@@ -625,7 +628,11 @@ Open **Settings > Apps > Installed apps**, find **Rewindle** and choose
 **Uninstall**, then confirm in the console window. (Running Rewindle Setup again
 and choosing **Uninstall** removes the same things without a console.)
 Uninstalling stops a running
-backup, so let it finish first. It removes:
+backup, so let it finish first. It removes nothing while a restore, a move of
+your backups, a clean-up or a key change is running. If a folder change, a move
+or a key change was left unfinished, it says how to finish it first; the console
+window can also remove Rewindle anyway, and the next install then sets the
+unfinished change aside. It removes:
 
 - `C:\Program Files\ResticBackuper`,
 - the backup, dashboard and (if present) Google Drive verification tasks,

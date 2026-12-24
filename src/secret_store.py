@@ -19,7 +19,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
-from typing import Final
+from typing import Callable, Final
 
 
 SCHEMA_VERSION: Final = 1
@@ -425,9 +425,64 @@ def admin_only_writable_problem(sddl: str, *, owner_limited_by_owner_rights: boo
     return None
 
 
+def _has_administrator_token() -> bool:
+    return os.name == "nt" and bool(ctypes.windll.shell32.IsUserAnAdmin())
+
+
+def _icacls(path: Path, *arguments: str) -> None:
+    result = subprocess.run(
+        ["icacls.exe", str(path), *arguments],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"could not restrict ACL on {path}: {result.stderr.strip()}")
+
+
 def secure_directory(path: Path) -> None:
+    """Make one of Rewindle's folders private.
+
+    Setup runs elevated, and there the user only gets to read it: Setup goes on to reset the permissions of everything
+    inside, following any link it finds, so a program running as the user must never be able to put one there. Without
+    administrator rights (tests and other disposable runs) the folder is the current user's own.
+    """
     path.mkdir(parents=True, exist_ok=True)
-    restrict_acl(path, directory=True)
+    if not _has_administrator_token():
+        restrict_acl(path, directory=True)
+        return
+    _icacls(
+        path,
+        "/inheritance:r",
+        "/grant:r",
+        "*S-1-5-18:(OI)(CI)F",
+        "*S-1-5-32-544:(OI)(CI)F",
+        f"*{_current_user_sid()}:(OI)(CI)RX",
+        "*S-1-3-4:(OI)(CI)RX",
+    )
+    _icacls(path, "/setowner", "*S-1-5-32-544")
+    problem = admin_only_writable_problem(_security_sddl(path, include_owner=True))
+    if problem:
+        raise RuntimeError(f"could not protect {path}: {problem}")
+
+
+def verify_state_record_acl(path: Path, verify: Callable[[Path], None] = verify_restricted_acl) -> None:
+    """Accept a record in the protected state folder as the engine wrote it, or as installing Rewindle again left it.
+
+    The engine gives these records permissions of their own, which is what verify checks. Setup resets everything in the
+    state folder it keeps to the folder's inherited permissions, under which only Administrators and SYSTEM can change a
+    record. That is stricter still, so it passes too.
+    """
+    try:
+        verify(path)
+        return
+    except RuntimeError as error:
+        for target in (path, path.parent):
+            if admin_only_writable_problem(_security_sddl(target, include_owner=True)):
+                raise error
 
 
 def create_secret(path: Path) -> str:

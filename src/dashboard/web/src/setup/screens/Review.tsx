@@ -1,9 +1,9 @@
 import { CalendarClock, Cloud, CircleCheck, FolderCheck, HardDrive, LockKeyhole, LockKeyholeOpen, Pencil, PlayCircle } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Button } from '@/components/atoms/Button';
-import { driveLetter, folderName, formatBytes, formatTime, nextRunDay, plural, samePath } from '../format';
+import { driveLetter, folderName, formatBytes, formatTime, isWithin, nextRunDay, plural, samePath } from '../format';
 import { Callout, IssueList, Spinner, Switch } from '../ui';
-import { onlineOnlyPaths, selectedPaths, selectedTotal, type Screen, type Wizard } from '../useWizard';
+import { onlineOnlyPaths, selectedPaths, selectedTotal, setupCanTake, type Screen, type Wizard } from '../useWizard';
 import { chosenVolume, driveName, FitCheck } from './Location';
 
 function Row({ icon, title, edit, onEdit, children }: { icon: ReactNode; title: string; edit: string; onEdit: () => void; children: ReactNode }) {
@@ -58,6 +58,8 @@ export function Review({ wizard }: { wizard: Wizard }) {
   const earlier = all.warnings.some(warning => warning.code === 'repository_exists');
   // A folder measured after Protected folders was left can turn out to hold online-only files; Install waits for them too.
   const onlineOnly = onlineOnlyPaths(choices, wizard.sizes);
+  // Folders an earlier installation backed up that no chosen folder covers now.
+  const dropped = (environment.existingInstall.previousChoices?.folders ?? []).filter(folder => !paths.some(path => isWithin(folder.path, path)));
 
   return (
     <div className="screen-stack">
@@ -106,6 +108,15 @@ export function Review({ wizard }: { wizard: Wizard }) {
           {onlineOnly.map(path => choices.folders.find(folder => samePath(folder.path, path))?.key ?? folderName(path)).join(', ')}{' '}
           {onlineOnly.length === 1 ? 'has' : 'have'} files that are only in the cloud, so backups of {onlineOnly.length === 1 ? 'it' : 'them'} would fail.{' '}
           <button type="button" className="text-link" onClick={go('folders')}>Go to Protected folders</button> to fix this.
+        </Callout>
+      )}
+      {dropped.length > 0 && (
+        <Callout tone="warning" title={dropped.length === 1 ? 'A folder you backed up before isn’t chosen' : 'Folders you backed up before aren’t chosen'}>
+          New backups won’t include {dropped.map(folder => folder.exists ? folder.path : `${folder.path} (not on this PC)`).join(', ')}.{' '}
+          {dropped.some(folder => !setupCanTake(folder.path)) && 'Setup can’t take a folder with a semicolon (;) in its name; add it in Rewindle after installing. '}
+          {dropped.some(folder => setupCanTake(folder.path)) && (
+            <><button type="button" className="text-link" onClick={go('folders')}>Go to Protected folders</button> to change that.</>
+          )}
         </Callout>
       )}
       {/* Location says it too, but a person who clicked past it can still install onto a drive the folders won't fit on. */}
