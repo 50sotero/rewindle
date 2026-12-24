@@ -411,7 +411,10 @@ local fixed/removable NTFS drive-letter path. The explicit
 cache. Both modes record the volume serial. DriveFS additionally requires the
 provider process, fixed FAT32 mount and remote-storage capability, at least
 10 GiB of cache headroom, an atomic provider transaction, and repository
-objects strictly smaller than 4 GiB.
+objects strictly smaller than 4 GiB. Only a location inside `G:\My Drive`
+needs that mode: an ordinary drive that happens to be lettered G: is a
+`local_ntfs` location like any other, in the managers, Setup, the engine and
+the recovery tools alike.
 
 The repository must not overlap a source. Relocation copies only Restic's own
 files (`config` and the 64-hex files in `keys`, `index`, `snapshots` and
