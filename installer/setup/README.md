@@ -108,8 +108,9 @@ dropped unless it comes from the page's own address, is a JSON object under 256 
   copies the script, the payload manifest and the payload into it (refusing links), checks the copies of the script and
   manifest against the SHA-256 values Setup took while unpacking its own resources, checks the argument file the same
   way, and only then runs the script from there; the installer verifies every payload file against that manifest.
-  Anything that doesn't match ends the run with exit code 70 before the script starts. The uninstaller installed in
-  Program Files is run where it is. The console path (`Install.cmd` from the ZIP) still runs from wherever the ZIP was
+  Anything that doesn't match ends the run with exit code 70 before the script starts. Setup runs its own bundled
+  uninstaller, which carries this release's fixes, unless the installed release is newer than Setup (or its version
+  can't be read): then the uninstaller installed in Program Files is run where it is. The console path (`Install.cmd` from the ZIP) still runs from wherever the ZIP was
   extracted.
 
 ## Build and test
