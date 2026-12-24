@@ -5829,6 +5829,16 @@ namespace ResticBackuper.Dashboard
                     "Backup location repaired",
                     "Rewindle checked your backup location. Backups can run again.",
                     Forms.ToolTipIcon.Info);
+                if (!string.IsNullOrWhiteSpace(result.LeftoverPath))
+                {
+                    MessageBox.Show(
+                        this,
+                        "Backups can run again, and your backups are complete in the old location. Part of the unfinished " +
+                            "copy may be left in " + result.LeftoverPath + ".",
+                        "Backup location repaired",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
+                }
             }
         }
 
@@ -5857,6 +5867,7 @@ namespace ResticBackuper.Dashboard
             repositoryOperationInProgress = true;
             UpdateSourceButtons();
             bool changed = false;
+            bool reconnected = false;
             try
             {
                 RepositoryLocationWindow window = new RepositoryLocationWindow(
@@ -5865,6 +5876,7 @@ namespace ResticBackuper.Dashboard
                 window.Owner = this;
                 window.ShowDialog();
                 changed = window.RepositoryChanged;
+                reconnected = window.Reconnected;
             }
             finally
             {
@@ -5876,8 +5888,10 @@ namespace ResticBackuper.Dashboard
             if (changed)
             {
                 ShowTrayMessage(
-                    "Backup location changed",
-                    "New backups go to the new location. The old one was kept, with its backups.",
+                    reconnected ? "Backup folder found" : "Backup location changed",
+                    reconnected
+                        ? "Rewindle uses your backup folder under its drive's new letter."
+                        : "New backups go to the new location. The old one was kept, with its backups.",
                     Forms.ToolTipIcon.Info);
             }
         }
