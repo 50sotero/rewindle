@@ -1507,6 +1507,11 @@ namespace ResticBackuper.Dashboard
             TrySave();
         }
 
+        internal bool TrySetNotify(bool on)
+        {
+            return TrySetNotify(on, notifyRuns);
+        }
+
         internal bool TrySetNotify(bool on, bool runs)
         {
             notify = on;
