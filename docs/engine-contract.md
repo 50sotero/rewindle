@@ -154,9 +154,9 @@ the backup: <relative path>`) and ignored in a DriveFS folder. The result docume
 
 ## 4. Task Scheduler contract
 
-Read with `schtasks.exe /Query /TN "<backup task>" /XML` (as the user, 15 s, 256 K characters) and the
-`Schedule.Service` COM object for state, next run, last run and the last run's result (`LastRunTime` and `LastTaskResult`,
-each read on its own and best effort: a value that cannot be read is left unknown and never fails the schedule read; a
+Read as the user through the `Schedule.Service` COM object, without starting a process: the task's `Xml` (the same text
+`schtasks.exe /Query /XML` prints, 256 K characters at most), state, next run, last run and the last run's result
+(`LastRunTime` and `LastTaskResult`, each read on its own and best effort: a value that cannot be read is left unknown and never fails the schedule read; a
 `LastRunTime` before 2000 means the task never ran). The backup alerts read the launcher's exit codes (64-66: the program is
 not as installed; 75: busy; 67-74 and 76-78: it could not start or watch the run) and Task Scheduler's own results from
 `LastTaskResult`, so both engines' launchers must keep these meanings. The XML

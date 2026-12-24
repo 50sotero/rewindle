@@ -159,13 +159,14 @@ manifest) is the same for both.
 ## What the dashboard starts
 
 The dashboard runs with standard rights and refuses an administrator launch.
-It never reads the repository password and never runs Restic. Everything that
-touches the backup is done by helpers under the active engine's protected
-install root or in `System32`, started by fixed path.
+It never reads the repository password and never runs Restic. It reads the
+installed backup task and its schedule from Task Scheduler itself, as the user
+and read-only, without starting a process. Everything that touches the backup is
+done by helpers under the active engine's protected install root or in
+`System32`, started by fixed path.
 
 | The dashboard starts | To | How |
 | --- | --- | --- |
-| `schtasks.exe /Query` | Read the installed backup task and its schedule. | As the user. Read-only, with a time limit and an output cap. |
 | `schtasks.exe /Run` | Ask Windows to start the engine's backup task. | After a UAC prompt, only for a task whose definition validates, is enabled and allows a manual start. Task Scheduler starts the task and its launcher; the dashboard never does. |
 | Windows PowerShell running `Manage-Sources.ps1`, `Manage-Schedule.ps1`, `Manage-Repository.ps1`, `Manage-Restore.ps1`, `Manage-Retention.ps1` or `Manage-Backup.ps1` from the install root | Change protected folders, the schedule or the repository location, browse and restore backups, turn clean-up of old backups on or off, list old backups and remove a list the user confirmed, cancel a run. | After a UAC prompt for each request. A request names the user's SID and carries a one-time nonce inside a request digest, and the result is accepted only from the protected results folder when it is bound to that exact request. |
 | `Python\python.exe` running `recovery_health.py` from the install root | Inspect recovery readiness. | As the user, with no prompt. Read-only, 60 seconds at most, with an output cap. |

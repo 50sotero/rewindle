@@ -47,7 +47,7 @@ class DashboardBackupTriggerTests(unittest.TestCase):
         self.assertIn("profile.BackupTaskName = product;", self.profiles)
         self.assertIn('profile.LauncherFileName = "ResticBackuperTaskLauncher.exe";', self.profiles)
         self.assertIn("Environment.SpecialFolder.System", self.controller)
-        self.assertIn('startInfo.Arguments = "/Query /TN', self.schedule)
+        self.assertIn('InvokeCom(task, "Xml", BindingFlags.GetProperty, null)', self.schedule)
         self.assertIn('startInfo.Arguments = "/Run /TN "', self.controller)
         self.assertIn('startInfo.Verb = "runas"', self.controller)
 
