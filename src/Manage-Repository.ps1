@@ -3745,72 +3745,78 @@ catch {
         }
         catch { $rollbackErrors.Add("recovery tools: $($_.Exception.Message)") }
     }
-    # Removes what a move made. Nothing on a destination that has gone is read, changed or recreated.
+    # Removes what a move made, and only if it was still unfinished when it failed. Once the journal is gone the move has
+    # committed and the settings name the new folders, so a later failure, such as writing the result, leaves them alone.
+    # Nothing on a destination that has gone is read, changed or recreated.
     $destinationPresent = $true
-    if ($null -ne $destinationSerial) {
-        $destinationPresent = Test-DestinationPresent -Destination $canonicalNew `
-            -StorageMode $destinationStorageMode -VolumeSerial $destinationSerial
-    }
-    $reachable = {
-        param([string]$Path)
-        return $destinationPresent -or
-            -not (Test-PathEqual -Left ([IO.Path]::GetPathRoot($Path)) -Right ([IO.Path]::GetPathRoot($canonicalNew)))
-    }
-    $made = [Collections.Generic.List[object]]::new()
-    if ($repositoryPromoted) { $made.Add(@($canonicalNew, $repositoryPromotedIdentity)) }
-    if ($recoveryPromoted) { $made.Add(@($newRecovery, $recoveryPromotedIdentity)) }
-    foreach ($stage in @(@($repositoryStage, $repositoryStagePin), @($recoveryStage, $recoveryStagePin))) {
-        if ($null -ne $stage[0] -and $null -ne $stage[1]) { $made.Add($stage) }
-    }
-    $discard = @($made | Where-Object { & $reachable $_[0] } | ForEach-Object { New-FolderRecord -Path $_[0] -Identity $_[1] })
-    $removalRecorded = $true
-    if ($journalReady -and $discard.Count -gt 0) {
-        # Written first, so that Repair can finish a removal that stops part-way.
-        try {
-            $script:journalDocument['discard'] = $discard
-            Write-Journal -State discarding
+    if ($journalWasWritten) {
+        if ($null -ne $destinationSerial) {
+            $destinationPresent = Test-DestinationPresent -Destination $canonicalNew `
+                -StorageMode $destinationStorageMode -VolumeSerial $destinationSerial
         }
-        catch { $removalRecorded = $false; $rollbackErrors.Add("journal: $($_.Exception.Message)") }
-    }
-    if ($removalRecorded) {
-        foreach ($record in $discard) {
-            try { [void](Remove-DiscardedFolder -Record $record) }
-            catch { $rollbackErrors.Add("removing $($record.path): $($_.Exception.Message)") }
+        $reachable = {
+            param([string]$Path)
+            return $destinationPresent -or
+                -not (Test-PathEqual -Left ([IO.Path]::GetPathRoot($Path)) -Right ([IO.Path]::GetPathRoot($canonicalNew)))
         }
-    }
-    # A staging folder that was made but could not be held has no identity to record.
-    foreach ($stage in @(@($repositoryStage, $repositoryStagePin), @($recoveryStage, $recoveryStagePin))) {
-        if ([string]::IsNullOrWhiteSpace($stage[0]) -or $null -ne $stage[1]) { continue }
-        try {
-            if ((& $reachable $stage[0]) -and (Test-Path -LiteralPath $stage[0])) {
-                Remove-OwnedTree -Path $stage[0] -ExpectedParent (Split-Path -Parent $stage[0]) -ExpectedIdentity $null
+        $made = [Collections.Generic.List[object]]::new()
+        if ($repositoryPromoted) { $made.Add(@($canonicalNew, $repositoryPromotedIdentity)) }
+        if ($recoveryPromoted) { $made.Add(@($newRecovery, $recoveryPromotedIdentity)) }
+        foreach ($stage in @(@($repositoryStage, $repositoryStagePin), @($recoveryStage, $recoveryStagePin))) {
+            if ($null -ne $stage[0] -and $null -ne $stage[1]) { $made.Add($stage) }
+        }
+        $discard = @($made | Where-Object { & $reachable $_[0] } |
+            ForEach-Object { New-FolderRecord -Path $_[0] -Identity $_[1] })
+        $removalRecorded = $true
+        if ($journalReady -and $discard.Count -gt 0) {
+            # Written first, so that Repair can finish a removal that stops part-way.
+            try {
+                $script:journalDocument['discard'] = $discard
+                Write-Journal -State discarding
+            }
+            catch { $removalRecorded = $false; $rollbackErrors.Add("journal: $($_.Exception.Message)") }
+        }
+        if ($removalRecorded) {
+            foreach ($record in $discard) {
+                try { [void](Remove-DiscardedFolder -Record $record) }
+                catch { $rollbackErrors.Add("removing $($record.path): $($_.Exception.Message)") }
             }
         }
-        catch { $rollbackErrors.Add("staging cleanup: $($_.Exception.Message)") }
-    }
-    if ($journalWasWritten -and $removalRecorded) {
-        try {
-            if ($destinationInitiallyExisted -and (& $reachable $canonicalNew) -and
-                -not (Test-Path -LiteralPath $canonicalNew)) {
-                Restore-EmptyDirectorySecurity -Path $canonicalNew -Sddl $destinationOriginalSddl `
-                    -Attributes $destinationOriginalAttributes
+        # A staging folder that was made but could not be held has no identity to record.
+        foreach ($stage in @(@($repositoryStage, $repositoryStagePin), @($recoveryStage, $recoveryStagePin))) {
+            if ([string]::IsNullOrWhiteSpace($stage[0]) -or $null -ne $stage[1]) { continue }
+            try {
+                if ((& $reachable $stage[0]) -and (Test-Path -LiteralPath $stage[0])) {
+                    Remove-OwnedTree -Path $stage[0] -ExpectedParent (Split-Path -Parent $stage[0]) -ExpectedIdentity $null
+                }
             }
+            catch { $rollbackErrors.Add("staging cleanup: $($_.Exception.Message)") }
         }
-        catch { $rollbackErrors.Add("new repository: $($_.Exception.Message)") }
-        try {
-            if ($recoveryInitiallyExisted -and (& $reachable $newRecovery) -and
-                -not (Test-Path -LiteralPath $newRecovery)) {
-                Restore-EmptyDirectorySecurity -Path $newRecovery -Sddl $recoveryOriginalSddl `
-                    -Attributes $recoveryOriginalAttributes
+        if ($removalRecorded) {
+            try {
+                if ($destinationInitiallyExisted -and (& $reachable $canonicalNew) -and
+                    -not (Test-Path -LiteralPath $canonicalNew)) {
+                    Restore-EmptyDirectorySecurity -Path $canonicalNew -Sddl $destinationOriginalSddl `
+                        -Attributes $destinationOriginalAttributes
+                }
             }
-        }
-        catch { $rollbackErrors.Add("new recovery tools: $($_.Exception.Message)") }
-        try {
-            if ($recoveryRetired) {
-                Restore-RetiredRecoveryTools -Retired $retiredRecovery -Record $retiredRecoveryRecord -Recovery $newRecovery
+            catch { $rollbackErrors.Add("new repository: $($_.Exception.Message)") }
+            try {
+                if ($recoveryInitiallyExisted -and (& $reachable $newRecovery) -and
+                    -not (Test-Path -LiteralPath $newRecovery)) {
+                    Restore-EmptyDirectorySecurity -Path $newRecovery -Sddl $recoveryOriginalSddl `
+                        -Attributes $recoveryOriginalAttributes
+                }
             }
+            catch { $rollbackErrors.Add("new recovery tools: $($_.Exception.Message)") }
+            try {
+                if ($recoveryRetired) {
+                    Restore-RetiredRecoveryTools -Retired $retiredRecovery -Record $retiredRecoveryRecord `
+                        -Recovery $newRecovery
+                }
+            }
+            catch { $rollbackErrors.Add("earlier recovery tools: $($_.Exception.Message)") }
         }
-        catch { $rollbackErrors.Add("earlier recovery tools: $($_.Exception.Message)") }
     }
     if ($journalReady -and $rollbackErrors.Count -eq 0) {
         try { [IO.File]::Delete($journalPath); $journalReady = $false }
