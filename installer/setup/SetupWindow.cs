@@ -583,6 +583,18 @@ namespace Rewindle.Setup
                 args.Cancel = true;
                 return;
             }
+            if (bridge.RemovedForReinstall &&
+                MessageBox.Show(
+                    this,
+                    "Rewindle was removed and isn't set up again yet, so this PC isn't being backed up. Close Setup anyway?",
+                    "Rewindle Setup",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning,
+                    MessageBoxResult.No) != MessageBoxResult.Yes)
+            {
+                args.Cancel = true;
+                return;
+            }
             // Microsoft's WebView2 installer can't be stopped once it has started, and it runs from the folder Setup deletes
             // on exit. Cancel what hasn't started yet, then look again: if it started meanwhile, the window waits for it.
             CancellationTokenSource install = runtimeInstall;
