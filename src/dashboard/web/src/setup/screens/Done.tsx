@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
-import { BookOpen, Check, CalendarClock, KeyRound, LayoutDashboard, PlayCircle } from 'lucide-react';
+import { BookOpen, Check, CalendarClock, CloudOff, KeyRound, LayoutDashboard, PlayCircle } from 'lucide-react';
 import { messageOf } from '../bridge';
 import { formatBytes, formatTime, nextRunDay, plural } from '../format';
 import { selectedPaths, selectedTotal, type Wizard } from '../useWizard';
@@ -15,6 +15,8 @@ export function Done({ wizard, recovery }: { wizard: Wizard; recovery: RecoveryS
   const firstBackup = wizard.operation?.phases.find(phase => phase.phase === 'first_backup');
   const started = choices.startBackup && firstBackup?.state === 'completed' && !result?.warnings.some(warning => warning.code === 'first_backup_not_started');
   const noAutostart = !!result?.warnings.some(warning => warning.code === 'dashboard_autostart_failed');
+  // An update removes the nightly Google Drive check, and Setup schedules it again; when it couldn't, its own words say so.
+  const driveCheck = result?.warnings.find(warning => warning.code === 'google_drive_check_not_scheduled');
   // "Skip for now" (or a tick without a saved copy) leaves the key only on this PC; this page is the last place to say so.
   // Only backups that have a key can have one left unsaved: without a password there is no key, the Recovery page was never shown, and
   // an alarm about a key that doesn't exist would have no next step.
@@ -51,6 +53,12 @@ export function Done({ wizard, recovery }: { wizard: Wizard; recovery: RecoveryS
         )}
         {noPassword && (
           <li className="is-quiet"><span>Your backups have no password, so there is no recovery key to keep.</span></li>
+        )}
+        {driveCheck && (
+          <li>
+            <span className="point-icon is-warning"><CloudOff size={18} aria-hidden="true" /></span>
+            <span>{driveCheck.message}</span>
+          </li>
         )}
         <li>
           <span className="point-icon">{started ? <PlayCircle size={18} aria-hidden="true" /> : <CalendarClock size={18} aria-hidden="true" />}</span>
