@@ -386,7 +386,13 @@ namespace Rewindle.Setup
         {
             bool install = ended.Kind == SetupOperation.Install;
             StatusContent content = new StatusContent();
-            if (ended.Outcome != "succeeded")
+            if (ended.Outcome == "cancelled")
+            {
+                content.Title = install ? "Rewindle wasn’t installed" : "Rewindle wasn’t removed";
+                content.Body = ended.Message;
+                content.Detail = "Close Setup and open it again.";
+            }
+            else if (ended.Outcome != "succeeded")
             {
                 content.Title = install ? "Setup couldn’t finish installing Rewindle" : "Setup couldn’t finish removing Rewindle";
                 content.Body = ended.Message;
@@ -395,7 +401,7 @@ namespace Rewindle.Setup
             else if (!install)
             {
                 content.Title = "Rewindle was removed";
-                content.Body = "Your backups were kept. You can close this window.";
+                content.Body = "Your backups were kept. To install Rewindle again, close this window and open Setup again.";
                 content.Detail = string.Empty;
             }
             else
