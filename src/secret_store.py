@@ -159,6 +159,62 @@ def _current_user_sid() -> str:
     return row[1]
 
 
+def _write_restricted_acl(path: Path, user_sid: str, *, directory: bool) -> None:
+    """Writes the restricted access list whole: icacls cannot remove an account this PC does not know."""
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    parse = advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    parse.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+    parse.restype = wintypes.BOOL
+    get_dacl = advapi32.GetSecurityDescriptorDacl
+    get_dacl.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.BOOL),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.BOOL),
+    ]
+    get_dacl.restype = wintypes.BOOL
+    set_named = advapi32.SetNamedSecurityInfoW
+    set_named.argtypes = [
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    set_named.restype = wintypes.DWORD
+    flags = "OICI" if directory else ""
+    sddl = "D:P" + "".join(f"(A;{flags};FA;;;{sid})" for sid in (user_sid, "SY", "BA"))
+    descriptor = ctypes.c_void_p()
+    if not parse(sddl, 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        present, defaulted = wintypes.BOOL(), wintypes.BOOL()
+        dacl = ctypes.c_void_p()
+        if not get_dacl(descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        # SE_FILE_OBJECT; the access list, protected from inheritance.
+        error = set_named(str(path), 1, 0x4 | 0x80000000, None, None, dacl, None)
+        if error:
+            raise ctypes.WinError(error)
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def _full_control_trustees(user_sid: str) -> set[str]:
+    """Who a restricted access list may name, as SDDL writes them."""
+    trustees = {user_sid, "SY", "BA", "S-1-5-18", "S-1-5-32-544"}
+    # Windows renders the built-in Administrator account (RID 500) as ``LA``.
+    # Accept it only when that account is the current DPAPI owner.
+    if user_sid.rsplit("-", 1)[-1] == "500":
+        trustees.add("LA")
+    return trustees
+
+
 def restrict_acl(path: Path, *, directory: bool = False) -> None:
     user_sid = _current_user_sid()
     suffix = "(OI)(CI)F" if directory else "F"
@@ -196,6 +252,11 @@ def restrict_acl(path: Path, *, directory: bool = False) -> None:
             f"could not remove generic owner rights on {path}: "
             f"{owner_rights.stderr.strip()}"
         )
+    # A backup folder brought from another PC or Windows account still names that account, which the steps above leave
+    # in place and the check below refuses. Then the list is written whole: this only ever takes access away.
+    allowed = _full_control_trustees(user_sid)
+    if any(entry.split(";")[-1] not in allowed for entry in re.findall(r"\(([^)]*)\)", _dacl_sddl(path))):
+        _write_restricted_acl(path, user_sid, directory=directory)
     verify_restricted_acl(path, user_sid)
 
 
@@ -270,11 +331,7 @@ def verify_restricted_acl(path: Path, user_sid: str | None = None) -> None:
     prefix = sddl.split("(", 1)[0]
     if not prefix.startswith("D:") or "P" not in prefix[2:]:
         raise RuntimeError(f"ACL inheritance is not protected on {path}: {sddl}")
-    allowed_sids = {current_sid, "SY", "BA", "S-1-5-18", "S-1-5-32-544"}
-    # Windows renders the built-in Administrator account (RID 500) as ``LA``.
-    # Accept it only when that account is the current DPAPI owner.
-    if current_sid.rsplit("-", 1)[-1] == "500":
-        allowed_sids.add("LA")
+    allowed_sids = _full_control_trustees(current_sid)
     entries = re.findall(r"\(([^)]*)\)", sddl)
     if not entries:
         raise RuntimeError(f"ACL has no access entries on {path}: {sddl}")
@@ -551,10 +608,12 @@ def write_recovery_key(
 ) -> None:
     """Writes the recovery key. `replace` is only for a key whose password the caller has checked to be this one."""
     content = (
-        "RESTIC PERSONAL BACKUP RECOVERY KEY\r\n"
-        "===================================\r\n\r\n"
+        "REWINDLE BACKUP RECOVERY KEY\r\n"
+        "============================\r\n\r\n"
         f"Repository: {repository}\r\n"
         f"Password: {password}\r\n\r\n"
+        "PC lost or replaced? Install Rewindle on the new one, choose the folder that holds your backups,\r\n"
+        "and give Setup this file. The guide: https://github.com/50sotero/rewindle#if-this-pc-is-lost-or-replaced\r\n\r\n"
         "Store a printed or password-manager copy away from this computer.\r\n"
         "Anyone with this password and the repository can read the backup.\r\n"
     ).encode("utf-8")
