@@ -1468,6 +1468,13 @@ catch {
     if ($PauseBeforeClosing) {
         # Written here rather than thrown: the finally block, which waits, runs before a thrown error is shown.
         Write-Host $_.Exception.Message -ForegroundColor Red
+        # The window opened from Installed apps has no progress feed, so what to do next, and whether backups still run, are
+        # said here.
+        $finding = Get-UninstallFinding -ErrorRecord $_
+        if ($null -ne $finding) { Write-Host $finding.message -ForegroundColor Yellow }
+        if ($removedTasks -contains $backupTaskName) {
+            Write-Host 'Scheduled backups are off until Rewindle is installed again.' -ForegroundColor Yellow
+        }
         exit 1
     }
     throw

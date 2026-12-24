@@ -3915,6 +3915,8 @@ function Invoke-PlanMode {
             vss = [bool]$useVss
             minimum_free_bytes = $minimumFreeBytes
             estimated_source_bytes = $null
+            # What a continued backup plan goes on leaving out, so that measuring a folder skips it as the backup will.
+            left_out = @(if ($null -ne $keptExclusions) { $keptExclusions.paths })
         }
         defaults = [ordered]@{
             repository = $script:planDefaultRepository
@@ -4186,8 +4188,12 @@ function Get-ExistingBackupPlan {
     if (-not $repositoryPreviouslyInitialized) { return $null }
     $withPassword = $script:repositoryAccessMode -ceq 'password'
     $withKey = $withPassword -and $invocationParameters.ContainsKey('RecoveryKeyFile')
-    # A PC with a plan record keeps that plan; only with a recovery key, which another PC may have used, is its generation looked up.
-    if ($null -ne $preservedPlan -and -not $withKey) { return $null }
+    # A PC with a plan record keeps that plan. The backups in the folder it recorded need no look; those of any other folder may
+    # be another plan's, and with a recovery key, which another PC may have used, the generation is looked up.
+    if ($null -ne $preservedPlan -and -not $withKey) {
+        $kept = Get-KeptRepository
+        if ($null -ne $kept -and (Test-SameFolderPath -First ([string]$kept.repository) -Second $repositoryPath)) { return $null }
+    }
     $withSaved = $withPassword -and -not $withKey
     if ($withSaved -and -not (Test-Path -LiteralPath $secretFile -PathType Leaf)) { return $null }
     $report = Join-Path $script:protectedTemporaryFolder 'existing-backups.json'
