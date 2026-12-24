@@ -51,7 +51,9 @@ export function Folders({ wizard }: { wizard: Wizard }) {
   const total = selectedTotal(choices, wizard.sizes);
   const { errors, warnings } = issuesFor(wizard.validation.plan, 'sources');
   const sizeOf = (folder: FolderChoice) => wizard.sizes[folder.path.toLowerCase()];
-  const placeholders = choices.folders.filter(folder => folder.selected && hasOnlineOnlyFiles(sizeOf(folder)));
+  // A OneDrive folder is refused whatever is on this PC, so keeping its files here would not help: no steps for it.
+  const inOneDrive = errors.filter(issue => issue.code === 'source_in_onedrive' && issue.path).map(issue => issue.path as string);
+  const placeholders = choices.folders.filter(folder => folder.selected && hasOnlineOnlyFiles(sizeOf(folder)) && !inOneDrive.some(path => samePath(path, folder.path)));
   const checking = placeholders.some(folder => sizeOf(folder)?.placeholderPending);
   // A re-check that could not open every folder inside keeps the files it found before (see useWizard).
   const partlyChecked = !checking && placeholders.some(folder => { const size = sizeOf(folder); return !!size && size.done && (!!size.error || size.skippedFolders > 0); });
@@ -154,7 +156,11 @@ export function Folders({ wizard }: { wizard: Wizard }) {
         action={issue => {
           // A finding about one folder comes with the way out: take that folder off the list (or, for a Windows folder, untick it).
           const folder = issue.path ? choices.folders.find(item => samePath(item.path, issue.path as string)) : undefined;
-          if (!folder || !folder.selected && folder.exists) return null;
+          // An overlap with the backup location can also be settled by moving the location.
+          const move = issue.code === 'source_overlaps_repository'
+            ? <Button size="sm" className="issue-action" onClick={() => wizard.goTo('location')}>Choose another backup location</Button>
+            : null;
+          if (!folder || !folder.selected && folder.exists) return move;
           const name = folder.key ?? folderName(folder.path);
           const drop = folder.custom
             ? <Button size="sm" className="issue-action" onClick={() => wizard.actions.removeFolder(folder.path)}>Remove {name}</Button>
@@ -164,7 +170,7 @@ export function Folders({ wizard }: { wizard: Wizard }) {
           if (issue.code === 'source_vss_unsupported' && choices.vss) {
             return <div className="issue-action issue-action-group">{drop}<Button size="sm" className="issue-action" onClick={() => wizard.actions.setVss(false)}>Turn off open-file backup</Button></div>;
           }
-          return drop;
+          return move ? <div className="issue-action issue-action-group">{drop}{move}</div> : drop;
         }} />
 
       <p className="sr-only" role="status" aria-live="polite">

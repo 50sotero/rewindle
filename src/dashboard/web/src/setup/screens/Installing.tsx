@@ -24,6 +24,8 @@ const STATE_WORDS: Record<ListedPhase['state'], string> = { completed: 'done', s
  * it is. Only an installer that ended without a result line (it was stopped) gets guidance of the wizard's own.
  */
 export function describeOutcome(operation: OperationState): string[] {
+  // The host says when the installer never ran; its message already says that nothing was changed.
+  if (operation.finished?.nothingChanged) return [];
   const reached = new Set(operation.phases.map(phase => phase.phase));
   const changed = ['payload', 'canary', 'credential', 'repository', 'recovery_key', 'permissions', 'tasks', 'dashboard', 'verification'].some(phase => reached.has(phase));
   const lines: string[] = [];
@@ -89,7 +91,7 @@ export function OperationView({ wizard, operation }: { wizard: Wizard; operation
       {!failed && operation.stage === 'elevating' && (
         <div className="stage-card is-waiting">
           <span className="stage-shield"><ShieldIcon size={22} /></span>
-          <div><strong>Waiting for your permission</strong><p>Choose <strong>Yes</strong> in the Windows prompt. If it asks for a password, use the one for the account you’re signed in with. If you don’t see the prompt, look for a flashing shield on the taskbar.</p></div>
+          <div><strong>Waiting for your permission</strong><p>Choose <strong>Yes</strong> in the Windows prompt. If it asks for a name and password, use the account you’re signed in with: Rewindle can’t be set up with another one. If you don’t see the prompt, look for a flashing shield on the taskbar.</p></div>
         </div>
       )}
 
@@ -142,11 +144,12 @@ function FailureNotice({ wizard, operation, onCopy, copied }: { wizard: Wizard; 
   const finished = operation.finished!;
   const uninstall = operation.operation === 'uninstall';
   if (finished.outcome === 'cancelled') {
-    const declined = /permission|declin|uac/i.test(finished.message) || operation.phases.length === 0;
+    // The host's words for a declined Windows prompt; cancelling while Setup still checks the choices says it was cancelled.
+    const declined = /permission|declin|uac/i.test(finished.message);
     return (
       <Callout tone="info" icon={<ShieldAlert size={18} aria-hidden="true" />} title={declined ? 'Windows permission wasn’t given' : 'Setup was cancelled'}>
         <p>Nothing on this PC was changed.</p>
-        <p>{uninstall ? 'To remove Rewindle,' : 'To install Rewindle,'} choose <strong>Try again</strong> and select <strong>Yes</strong> when Windows asks.</p>
+        <p>{uninstall ? 'To remove Rewindle,' : 'To install Rewindle,'} choose <strong>Try again</strong>{declined ? <> and select <strong>Yes</strong> when Windows asks</> : ' when you’re ready'}.</p>
       </Callout>
     );
   }

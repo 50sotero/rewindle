@@ -37,12 +37,18 @@ namespace Rewindle.Setup
         private bool webStarting;
         private int renderRecoveries;
         private CancellationTokenSource runtimeInstall;
+        // The page stopped working and a native screen stands in for it.
+        private bool pageLost;
+        // Asks whether to close while the new recovery key is still only on this PC (a test answers for the person).
+        internal Func<bool> AskToCloseWithUnsavedKey;
 
         public SetupWindow(SetupWorkspace workspace, BridgeEnvironment environment, ImageSource icon)
         {
             this.workspace = workspace;
             this.icon = icon;
             bridge = new SetupBridge(this, environment);
+            bridge.OperationEnded += OnOperationEnded;
+            AskToCloseWithUnsavedKey = ConfirmCloseWithUnsavedKey;
             theme = SystemTheme.Read();
 
             Title = "Rewindle Setup";
@@ -327,13 +333,23 @@ namespace Rewindle.Setup
         {
             CoreWebView2ProcessFailedKind kind = args.ProcessFailedKind;
             SetupLog.Write("The web view reported a failure: " + kind);
-            if (kind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+            // Only the end of the browser process or of the page's own process takes the page with it. The others (the GPU, a
+            // utility process, a frame's) are restarted by WebView2 itself, and an unresponsive page usually comes back.
+            if (kind != CoreWebView2ProcessFailedKind.BrowserProcessExited && kind != CoreWebView2ProcessFailedKind.RenderProcessExited)
             {
                 return;
             }
             // An install or uninstall that hasn't asked Windows yet is cancelled first: the reloaded page has no record of it and
             // would ignore its later prompt and progress.
             bool busy = bridge.StopForLostPage();
+            EndedOperation ended = bridge.Ended;
+            // Once something was installed or removed, a reloaded page would start over and lose it (and the recovery key step).
+            if (!busy && ended != null && ended.Outcome == "succeeded")
+            {
+                pageLost = true;
+                ShowEnded(ended);
+                return;
+            }
             // A page that crashed is reloaded once, on its own, unless an install is running (the reload would lose the page
             // that shows it, and the person could start a second one).
             if (kind == CoreWebView2ProcessFailedKind.RenderProcessExited && renderRecoveries == 0 && !busy)
@@ -348,12 +364,76 @@ namespace Rewindle.Setup
                 {
                 }
             }
+            pageLost = true;
             ShowFailure(
                 "Setup’s window stopped working",
                 busy
-                    ? "The installation that was already running is not affected, and keeps going. Close this window when it has finished."
-                    : "Nothing was changed. Close Setup and open it again.",
+                    ? "The installation that was already running is not affected, and keeps going. This window will say when it has finished."
+                    : ended != null ? "Close Setup and open it again." : "Nothing was changed. Close Setup and open it again.",
                 "Reason: " + kind);
+        }
+
+        private void OnOperationEnded()
+        {
+            if (pageLost && bridge.Ended != null)
+            {
+                ShowEnded(bridge.Ended);
+            }
+        }
+
+        // The result of an install or uninstall, told by this window when the page can't.
+        private void ShowEnded(EndedOperation ended)
+        {
+            bool install = ended.Kind == SetupOperation.Install;
+            StatusContent content = new StatusContent();
+            if (ended.Outcome != "succeeded")
+            {
+                content.Title = install ? "Setup couldn’t finish installing Rewindle" : "Setup couldn’t finish removing Rewindle";
+                content.Body = ended.Message;
+                content.Detail = SetupLog.FilePath == null ? string.Empty : "A log of what happened is at " + SetupLog.FilePath + ".";
+            }
+            else if (!install)
+            {
+                content.Title = "Rewindle was removed";
+                content.Body = "Your backups were kept. You can close this window.";
+                content.Detail = string.Empty;
+            }
+            else
+            {
+                ProgressLine key = bridge.InstalledKey;
+                content.Title = "Rewindle is installed";
+                content.Body = key == null
+                    ? "You can close this window and open Rewindle from the Start menu."
+                    : "Copy your recovery key to a USB drive or another safe place: without it, you can’t open your backups if this PC is lost.";
+                content.Detail = key == null ? string.Empty : "Your recovery key: " + key.RecoveryKeyPath;
+                if (key != null)
+                {
+                    content.Buttons.Add(new StatusButton("Show recovery key", false, delegate
+                    {
+                        try
+                        {
+                            RevealFile(key.RecoveryKeyPath);
+                        }
+                        catch (SetupFailure failure)
+                        {
+                            MessageBox.Show(this, failure.Message, "Rewindle Setup", MessageBoxButton.OK, MessageBoxImage.Information);
+                        }
+                    }));
+                }
+            }
+            content.Buttons.Add(new StatusButton("Close", true, delegate { Close(); }));
+            ShowPanel(content);
+        }
+
+        private bool ConfirmCloseWithUnsavedKey()
+        {
+            return MessageBox.Show(
+                this,
+                "Your recovery key is still only on this PC. Without a copy, you can’t open your backups if this PC is lost or its drive fails.\n\nClose anyway?",
+                "Rewindle Setup",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.No) == MessageBoxResult.Yes;
         }
 
         // ---- the native screens --------------------------------------------------------------------------------------------
@@ -603,6 +683,11 @@ namespace Rewindle.Setup
                     args.Cancel = true;
                     return;
                 }
+            }
+            if (bridge.IsRecoveryKeyUnsaved && !AskToCloseWithUnsavedKey())
+            {
+                args.Cancel = true;
+                return;
             }
             bridge.Shutdown();
         }

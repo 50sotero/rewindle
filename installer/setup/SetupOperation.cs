@@ -132,6 +132,8 @@ namespace Rewindle.Setup
         private readonly object gate = new object();
         private Stage stage = Stage.Preparing;
         private ProgressLine result;
+        // Whether the installer's script reported anything at all.
+        private bool reported;
 
         public SetupOperation(
             string kind,
@@ -335,12 +337,20 @@ namespace Rewindle.Setup
                 }
                 else if (finalResult != null)
                 {
+                    SetupLog.Write("The " + kind + " failed with exit code " + exitCode + ": " + finalResult.ResultErrorCode + ": " +
+                        finalResult.ResultErrorMessage + " (" + finalResult.ResultErrorDetail + ")");
                     Finish(
                         "failed",
                         finalResult.ResultErrorMessage ?? "Setup couldn’t finish.",
                         finalResult.Fields,
                         exitCode,
                         null);
+                }
+                else if (bundle != null && !reported && ElevatedBootstrap.RefusalMessage(exitCode) != null)
+                {
+                    // The bootstrap stopped before the installer ran.
+                    SetupLog.Write("The elevated bootstrap stopped before the installer ran, with code " + exitCode + ".");
+                    Finish("failed", ElevatedBootstrap.RefusalMessage(exitCode), null, exitCode, null, true);
                 }
                 else
                 {
@@ -360,6 +370,7 @@ namespace Rewindle.Setup
         {
             foreach (string raw in lines)
             {
+                reported = true;
                 ProgressLine line = InstallerContract.ReadProgressLine(raw);
                 if (line.IsResult)
                 {
@@ -392,7 +403,8 @@ namespace Rewindle.Setup
             emit(name, data);
         }
 
-        private void Finish(string outcome, string message, object resultFields, int? exitCode, object plan)
+        // nothingChanged: the installer's script never ran, so the page adds no advice about what may have been left behind.
+        private void Finish(string outcome, string message, object resultFields, int? exitCode, object plan, bool nothingChanged = false)
         {
             SetStage(Stage.Finished);
             Dictionary<string, object> data = new Dictionary<string, object>();
@@ -401,6 +413,10 @@ namespace Rewindle.Setup
             data["result"] = resultFields;
             data["message"] = message ?? string.Empty;
             data["exitCode"] = exitCode.HasValue ? (object)exitCode.Value : null;
+            if (nothingChanged)
+            {
+                data["nothingChanged"] = true;
+            }
             if (plan != null)
             {
                 data["plan"] = plan;

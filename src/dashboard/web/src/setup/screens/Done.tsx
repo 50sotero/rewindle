@@ -2,9 +2,9 @@ import { useState } from 'react';
 import { motion } from 'motion/react';
 import { BookOpen, Check, CalendarClock, KeyRound, LayoutDashboard, PlayCircle } from 'lucide-react';
 import { messageOf } from '../bridge';
-import { formatBytes, formatTime, nextRunDay, plural } from '../format';
+import { driveRoot, formatBytes, formatTime, nextRunDay, plural } from '../format';
 import { selectedPaths, selectedTotal, type Wizard } from '../useWizard';
-import type { RecoveryState } from './Recovery';
+import { copyPlace, type RecoveryState } from './Recovery';
 
 /** The end: what is set up, when the first backup runs, what is still to do (an unsaved recovery key), and where to find Rewindle. */
 export function Done({ wizard, recovery }: { wizard: Wizard; recovery: RecoveryState }) {
@@ -15,11 +15,13 @@ export function Done({ wizard, recovery }: { wizard: Wizard; recovery: RecoveryS
   const firstBackup = wizard.operation?.phases.find(phase => phase.phase === 'first_backup');
   const started = choices.startBackup && firstBackup?.state === 'completed' && !result?.warnings.some(warning => warning.code === 'first_backup_not_started');
   const noAutostart = !!result?.warnings.some(warning => warning.code === 'dashboard_autostart_failed');
-  // "Skip for now" (or a tick without a saved copy) leaves the key only on this PC; this page is the last place to say so.
-  // Only backups that have a key can have one left unsaved: without a password there is no key, the Recovery page was never shown, and
-  // an alarm about a key that doesn't exist would have no next step.
+  // "Skip for now", or a copy that went to this PC's own drive or the backup drive, leaves the key where a lost PC or drive takes
+  // it; this page is the last place to say so. Only backups that have a key can have one left unsaved: without a password there
+  // is no key, the Recovery page was never shown, and an alarm about a key that doesn't exist would have no next step.
   const keyPath = result?.recoveryKeyPath ?? null;
-  const keyUnsaved = wizard.recoveryNeeded && !!keyPath && !recovery.savedTo && !recovery.acknowledged;
+  const cloud = choices.storageMode === 'google_drivefs_stream';
+  const place = copyPlace(recovery.savedTo, wizard.base?.environment.volumes ?? [], driveRoot(choices.repository) || choices.driveRoot);
+  const keyUnsaved = wizard.recoveryNeeded && !!keyPath && !recovery.acknowledged && (!recovery.savedTo || place === 'this-pc' || place === 'with-backups');
   const noPassword = wizard.access === 'no_password';
   const total = selectedTotal(choices, wizard.sizes);
   const when = `${nextRunDay(choices.schedule)} at ${formatTime(choices.schedule, locale)}`;
@@ -42,8 +44,11 @@ export function Done({ wizard, recovery }: { wizard: Wizard; recovery: RecoveryS
           <li>
             <span className="point-icon is-warning"><KeyRound size={18} aria-hidden="true" /></span>
             <span>
-              <strong>Your recovery key is still only on this PC.</strong> Copy <span className="inline-path">{keyPath}</span> to a USB drive or a password manager soon.
-              {' '}Without it, your backups can’t be opened if this PC is lost.
+              {place === 'with-backups'
+                ? <><strong>Your copy of the recovery key is with your backups.</strong> {cloud ? 'Anyone who gets into that Google Drive account could open them.' : 'Losing that drive loses both.'}</>
+                : <><strong>Your recovery key is still only on this PC.</strong>{place === 'this-pc' && ' The copy you saved is on this PC’s own drive.'}</>}
+              {' '}Copy <span className="inline-path">{keyPath}</span> to {place === 'with-backups' ? 'another' : 'a'} USB drive or a password manager soon.
+              {place !== 'with-backups' && ' Without it, your backups can’t be opened if this PC is lost.'}
               {' '}<button type="button" className="text-link" onClick={() => { setKeyError(null); wizard.request('showRecoveryKey').catch(error => setKeyError(messageOf(error))); }}>Show in folder</button>
               {keyError && <span role="alert"> {keyError}</span>}
             </span>

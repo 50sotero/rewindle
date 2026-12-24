@@ -421,6 +421,8 @@ namespace Rewindle.Setup.Smoke
             Application application = new Application();
             application.ShutdownMode = ShutdownMode.OnMainWindowClose;
             SetupWindow window = new SetupWindow(workspace, environment, icon);
+            // A scenario may end before the recovery key page, and there is no one here to answer the question on closing.
+            window.AskToCloseWithUnsavedKey = delegate { return true; };
             window.Width = width;
             window.Height = height;
             int exitCode = 1;

@@ -158,7 +158,8 @@ export function keptPlace(plan: InstallPlan, kept: string): LocationChoice | nul
   if (myDrive && isWithin(kept, myDrive) && !samePath(kept, myDrive)) {
     return { storageMode: 'google_drivefs_stream', driveRoot: '', repository: kept, customRepository: true };
   }
-  const drive = plan.environment.volumes.find(volume => volume.eligible && samePath(volume.root, driveRoot(kept)));
+  // A drive short of space still holds its backups: the installer connects them and warns (new ones it refuses there).
+  const drive = plan.environment.volumes.find(volume => (volume.eligible || volume.ineligibleReason === 'low_free_space') && samePath(volume.root, driveRoot(kept)));
   return drive ? { storageMode: 'local_ntfs', driveRoot: drive.root, repository: kept, customRepository: true } : null;
 }
 

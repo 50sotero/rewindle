@@ -6,7 +6,7 @@
 export type SetupCommand =
   | 'hello' | 'getPlan' | 'browseFolder' | 'browseRepositoryFolder' | 'measureFolders' | 'cancelMeasure'
   | 'install' | 'cancelInstall' | 'uninstall' | 'openDashboard' | 'saveRecoveryKeyCopy' | 'showRecoveryKey'
-  | 'copyText' | 'openUrl' | 'setZoom' | 'close';
+  | 'setRecoveryKeySettled' | 'copyText' | 'openUrl' | 'setZoom' | 'close';
 
 /** The only links the page can ask for. The host maps each name to a fixed address of the project's own; the page never sends a URL. */
 export type ProjectLink = 'readme' | 'issues' | 'license' | 'requirements';
@@ -53,6 +53,8 @@ export interface OperationFinished {
   exitCode: number | null;
   /** For "blocked": the final plan, whose errors stopped the install before Windows was asked. */
   plan?: unknown;
+  /** The installer never ran (and `message` says so), so there is nothing that could have been left behind. */
+  nothingChanged?: boolean;
 }
 
 export type HostEvent =

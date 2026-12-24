@@ -4,7 +4,7 @@ import { Button } from '@/components/atoms/Button';
 import { driveLetter, folderName, formatBytes, formatTime, nextRunDay, plural, samePath } from '../format';
 import { Callout, IssueList, Spinner, Switch } from '../ui';
 import { onlineOnlyPaths, selectedPaths, selectedTotal, type Screen, type Wizard } from '../useWizard';
-import { chosenVolume, driveName, FitCheck } from './Location';
+import { chosenVolume, driveName, FitCheck, holdsBackups } from './Location';
 
 function Row({ icon, title, edit, onEdit, children }: { icon: ReactNode; title: string; edit: string; onEdit: () => void; children: ReactNode }) {
   return (
@@ -110,7 +110,7 @@ export function Review({ wizard }: { wizard: Wizard }) {
       )}
       {/* Location says it too, but a person who clicked past it can still install onto a drive the folders won't fit on. */}
       <FitCheck bytes={total.bytes} measuring={total.measuring} volume={chosenVolume(environment, choices)} minimumFree={plan?.resolved.minimumFreeBytes ?? 0}
-        cloud={cloud} locale={locale} onFolders={go('folders')} onlyShort />
+        cloud={cloud} locale={locale} onFolders={go('folders')} onlyShort existing={holdsBackups(wizard)} />
       <IssueList errors={all.errors} warnings={all.warnings.filter(warning => warning.code !== 'repository_exists')} />
       {earlier && (
         <Callout tone="success" icon={<CircleCheck size={16} aria-hidden="true" />} title="Your earlier backups are here">

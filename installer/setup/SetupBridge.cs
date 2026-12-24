@@ -52,6 +52,14 @@ namespace Rewindle.Setup
         public Func<string> CreateProgressFolder;
     }
 
+    // How an install or uninstall ended, for the plain screen shown when the page is gone.
+    internal sealed class EndedOperation
+    {
+        public string Kind;
+        public string Outcome;
+        public string Message;
+    }
+
     // Everything the wizard page can ask the program to do, and nothing else. Each command checks its own payload before it
     // acts, takes no path, address or command line from the page that it has not validated (the page never names a file to
     // copy, a program to start or a script to run), and answers exactly once. Long work runs on other threads and reports back
@@ -72,6 +80,8 @@ namespace Rewindle.Setup
         private CancellationTokenSource planCancellation;
         private SetupOperation operation;
         private ProgressLine installResult;
+        private bool recoveryKeySettled;
+        private EndedOperation ended;
         private string repositoryRoot;
         private volatile bool closing;
 
@@ -110,6 +120,55 @@ namespace Rewindle.Setup
                 return false;
             }
             return !current.Cancel();
+        }
+
+        // How the last install or uninstall ended, or null while none has.
+        public EndedOperation Ended
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return ended;
+                }
+            }
+        }
+
+        // Raised on the UI thread after an install or uninstall ends.
+        public event Action OperationEnded;
+
+        // The recovery key the last install made and what it said about it; null when there is none to speak of.
+        public ProgressLine InstalledKey
+        {
+            get
+            {
+                ProgressLine reported;
+                lock (gate)
+                {
+                    reported = installResult;
+                }
+                return reported == null || string.IsNullOrEmpty(reported.RecoveryKeyPath) ||
+                    string.Equals(reported.RepositoryAccess, InstallerContract.AccessNone, StringComparison.Ordinal)
+                    ? null
+                    : reported;
+            }
+        }
+
+        // True after an install that made a recovery key until the page says it has been seen to: the box that says it is saved
+        // is ticked, or the person has gone on to the last page.
+        public bool IsRecoveryKeyUnsaved
+        {
+            get
+            {
+                lock (gate)
+                {
+                    if (recoveryKeySettled)
+                    {
+                        return false;
+                    }
+                }
+                return InstalledKey != null;
+            }
         }
 
         // The window is closing: nothing more is answered, and whatever can still be stopped is stopped.
@@ -214,6 +273,9 @@ namespace Rewindle.Setup
                     break;
                 case "showRecoveryKey":
                     ShowRecoveryKey(request);
+                    break;
+                case "setRecoveryKeySettled":
+                    SetRecoveryKeySettled(request);
                     break;
                 case "copyText":
                     CopyText(request);
@@ -570,6 +632,7 @@ namespace Rewindle.Setup
                 operation = next;
                 if (inputs != null)
                 {
+                    recoveryKeySettled = false;
                     repositoryRoot = Path.GetPathRoot(inputs.Repository);
                 }
             }
@@ -662,9 +725,24 @@ namespace Rewindle.Setup
                     {
                         installResult = operation.Result;
                     }
+                    ended = new EndedOperation();
+                    ended.Kind = Json.String(data, "operation", 32);
+                    ended.Outcome = Json.String(data, "outcome", 32);
+                    ended.Message = Json.String(data, "message", 4096);
                 }
             }
             Emit(name, data);
+            if (name == "operationFinished")
+            {
+                ui.Post(delegate
+                {
+                    Action notify = OperationEnded;
+                    if (notify != null && !closing)
+                    {
+                        notify();
+                    }
+                });
+            }
         }
 
         private void CancelInstall(BridgeRequest request)
@@ -887,6 +965,16 @@ namespace Rewindle.Setup
         {
             ProgressLine reported = RecoveryKeyReport();
             ui.RevealFile(reported.RecoveryKeyPath);
+            Respond(request.Id, Done());
+        }
+
+        private void SetRecoveryKeySettled(BridgeRequest request)
+        {
+            bool? settled = Json.Bool(request.Payload, "settled");
+            lock (gate)
+            {
+                recoveryKeySettled = settled.HasValue && settled.Value;
+            }
             Respond(request.Id, Done());
         }
 

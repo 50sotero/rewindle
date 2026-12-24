@@ -317,8 +317,9 @@ button.rail-link:hover .rail-label { color: var(--ink); text-decoration: underli
 .installed-text span { font-size: var(--type-sm); color: var(--ink-2); overflow-wrap: anywhere; }
 .choice-list { display: flex; flex-direction: column; gap: 10px; }
 .choice { display: flex; align-items: flex-start; gap: 14px; padding: 16px; border: 0; border-radius: var(--r-card); background: var(--surface); color: var(--ink); font: inherit; text-align: left; box-shadow: var(--shadow-card); transition: box-shadow .16s, transform .12s; }
-.choice:hover { box-shadow: 0 0 0 1px var(--line-strong), var(--shadow-sm); }
-.choice:active { transform: scale(.99); }
+.choice:hover:not(:disabled) { box-shadow: 0 0 0 1px var(--line-strong), var(--shadow-sm); }
+.choice:active:not(:disabled) { transform: scale(.99); }
+.choice:disabled { opacity: .55; }
 .choice-icon { flex-shrink: 0; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 11px; color: var(--accent-ink); background: var(--accent-tint); }
 .choice-icon.is-danger { color: var(--red-ink); background: var(--red-tint); }
 .choice-text { display: flex; flex-direction: column; gap: 3px; padding-top: 1px; }

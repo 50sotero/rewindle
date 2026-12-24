@@ -33,12 +33,35 @@ namespace Rewindle.Setup
     //   2. copies the staged items into it, refusing links;
     //   3. checks the copies of CheckedFiles, and of the argument file, against SHA-256 values embedded in the bootstrap;
     //   4. runs the script from the protected folder with the exact command line this program built (CommandLine.Join), and
-    //      exits with its exit code; on any refusal it exits with BootstrapRefused and runs nothing;
+    //      exits with its exit code; on any refusal it runs nothing and exits with the code of the step that stopped it
+    //      (BootstrapRefused when what was copied is not what this program unpacked; see RefusalMessage);
     //   5. removes the protected folder, and, before making its own, removes ones an interrupted run left (over a day old, owned
     //      by Administrators or SYSTEM, and not links).
     internal static class ElevatedBootstrap
     {
         public const int BootstrapRefused = 70;
+        public const int BootstrapNoFolder = 71;
+        public const int BootstrapCopyFailed = 72;
+        public const int BootstrapNotStarted = 73;
+
+        // What to tell the person for one of the codes above, or null for any other exit code. Each begins by saying that
+        // nothing was changed, because the installer never ran.
+        public static string RefusalMessage(int exitCode)
+        {
+            switch (exitCode)
+            {
+                case BootstrapRefused:
+                    return "Nothing was changed. Setup’s files changed after it unpacked them, so it wouldn’t run them. Download Rewindle Setup again. If this happens again, security software may be changing its files.";
+                case BootstrapNoFolder:
+                    return "Nothing was changed. Setup couldn’t make the protected folder it installs from. Check that the Windows drive has free space, then try again.";
+                case BootstrapCopyFailed:
+                    return "Nothing was changed. Setup couldn’t copy its files into the protected folder it installs from. Check that the Windows drive has free space and that security software isn’t blocking Setup, then try again.";
+                case BootstrapNotStarted:
+                    return "Nothing was changed. Windows wouldn’t start the installer. Security software may be blocking it.";
+                default:
+                    return null;
+            }
+        }
         public const string ArgumentFileName = "arguments.txt";
         public const string StagingPrefix = "RewindleSetup-";
 
@@ -125,6 +148,7 @@ function Copy-Staged([string]$From, [string]$To) {
     else { [IO.File]::Copy($From, $To, $false) }
 }
 try {
+    $code = 71
     $administrators = New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-544'
     $system = New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-18'
     $security = New-Object System.Security.AccessControl.DirectorySecurity
@@ -151,7 +175,9 @@ try {
     if (Test-Path -LiteralPath $candidate) { throw 'The protected folder name is already in use.' }
     $null = [IO.Directory]::CreateDirectory($candidate, $security)
     $stage = $candidate
+    $code = 72
     foreach ($relative in $items) { Copy-Staged (Join-Path $source $relative) (Join-Path $stage $relative) }
+    $code = $refused
     foreach ($relative in $checks.Keys) {
         if ((Get-Sha256 (Join-Path $stage $relative)) -cne $checks[$relative]) { throw ""Setup's copy of $relative changed after it was unpacked."" }
     }
@@ -163,13 +189,13 @@ try {
     $start.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""' + (Join-Path $stage $scriptPath) + '"" ' + [IO.File]::ReadAllText($argumentCopy, (New-Object System.Text.UTF8Encoding($false)))
     $start.UseShellExecute = $false
     $start.WorkingDirectory = [Environment]::SystemDirectory
+    $code = 73
     $process = [System.Diagnostics.Process]::Start($start)
     $process.WaitForExit()
     $code = $process.ExitCode
 }
 catch {
     [Console]::Error.WriteLine($_.Exception.Message)
-    $code = $refused
 }
 finally {
     if ($stage) {

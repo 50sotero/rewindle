@@ -36,6 +36,8 @@ namespace Rewindle.Setup
         public bool IsResult;
         public bool ResultOk;
         public string ResultErrorMessage;
+        public string ResultErrorCode;
+        public string ResultErrorDetail;
         public string RecoveryKeyPath;
         // True or false as the installer worked it out, null when it could not say (or there is no key). Only false stops a copy.
         public bool? RecoveryKeyReadableByUser;
@@ -428,6 +430,8 @@ namespace Rewindle.Setup
                 if (failure != null)
                 {
                     line.ResultErrorMessage = Json.String(failure, "message", 2048);
+                    line.ResultErrorCode = Json.String(failure, "code", 128);
+                    line.ResultErrorDetail = Json.String(failure, "detail", 8192);
                 }
                 line.RecoveryKeyPath = Json.String(line.Fields, "recovery_key_path", MaximumPathLength);
                 line.RecoveryKeyReadableByUser = Json.Bool(line.Fields, "recovery_key_readable_by_user");
