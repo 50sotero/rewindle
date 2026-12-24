@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -25,12 +26,20 @@ from restic_common import (
     repository_access,
     repository_storage_mode,
     restic_base,
+    restic_child_environment,
     run_capture,
     utc_now,
     validate_repository_storage_readiness,
     validate_repository_volume,
 )
-from secret_store import create_secret, load_secret, secure_directory, write_recovery_key
+from secret_store import (
+    create_secret,
+    load_secret,
+    replace_secret,
+    secure_directory,
+    verify_restricted_acl,
+    write_recovery_key,
+)
 
 
 # Exit codes. 0 is success and 1 any other failure (the __main__ wrapper maps every exception to it). The others tell the
@@ -43,6 +52,9 @@ EXIT_ACCESS_UNREADABLE = 6
 # A password was chosen and the backups need one, but this PC has no saved password that opens them (made on another PC, or
 # the saved password is gone). The password is never made again: it would not open these backups.
 EXIT_PASSWORD_UNAVAILABLE = 7
+# The state folder an earlier installation kept holds an unfinished key change that could be neither finished nor put back,
+# and that the new installation could not finish either.
+EXIT_KEY_CHANGE_PENDING = 8
 # --detect-access answers with these (and EXIT_ACCESS_UNREADABLE for "can't tell"); it writes nothing.
 EXIT_DETECT_NO_PASSWORD = 20
 EXIT_DETECT_PASSWORD = 21
@@ -58,7 +70,12 @@ RESTIC_EXIT_WRONG_PASSWORD = 12
 MISMATCH_MESSAGE = "The backups in this location don't match the choice made in Setup."
 UNREADABLE_MESSAGE = "Setup couldn't open the backups in this location."
 UNAVAILABLE_MESSAGE = "This PC has nothing saved that opens the backups in this location."
-REFUSAL_MESSAGES = {EXIT_ACCESS_UNREADABLE: UNREADABLE_MESSAGE, EXIT_PASSWORD_UNAVAILABLE: UNAVAILABLE_MESSAGE}
+KEY_CHANGE_PENDING_MESSAGE = "An unfinished change to the keys of earlier backups is waiting."
+REFUSAL_MESSAGES = {
+    EXIT_ACCESS_UNREADABLE: UNREADABLE_MESSAGE,
+    EXIT_PASSWORD_UNAVAILABLE: UNAVAILABLE_MESSAGE,
+    EXIT_KEY_CHANGE_PENDING: KEY_CHANGE_PENDING_MESSAGE,
+}
 NO_PASSWORD_NOTE = (
     "These backups have no password: anyone who can read the backup folder can restore them."
 )
@@ -265,6 +282,80 @@ def refuse_unopened_password_backups(repository: Path) -> int:
     return refuse(EXIT_PASSWORD_UNAVAILABLE if keys_folder_has_files(repository) else EXIT_ACCESS_UNREADABLE)
 
 
+def saved_password_unreadable(secret_file: Path) -> bool:
+    """The file is there but no password comes out of it: made for another Windows account (or before its sign-in
+    password was reset), or damaged."""
+    secret_file.read_bytes()  # a file that can't be opened at all is another failure, and is reported as it is
+    try:
+        load_secret(secret_file)
+    except Exception:
+        return True
+    return False
+
+
+def set_saved_password_aside(secret_file: Path) -> None:
+    stamp = utc_now().replace("-", "").replace(":", "").split(".")[0].replace("+0000", "")
+    secret_file.rename(secret_file.with_name(f"{secret_file.name}.unreadable-{stamp}-{secrets.token_hex(2)}"))
+
+
+def kept_password(recovery_file: Path) -> str | None:
+    try:
+        return recovery_password(recovery_file)
+    except (OSError, ValueError):
+        return None
+
+
+def opens_with(config: dict, password: str) -> bool:
+    command = [str(config["restic_executable"]), "--repo", str(config["repository"]), "--no-lock", "--no-cache", "cat", "config"]
+    try:
+        result = subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=180,
+            env=restic_child_environment(command, password=password),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return result.returncode == 0
+
+
+def settle_pending_key_change(config: dict, config_path: Path) -> int | None:
+    """Finish, or put back, an unfinished key change an earlier installation left in the kept state, against the backups
+    it was for. Left alone it pauses every backup, and after another location or plan was chosen nothing could finish it.
+    """
+    journal_path = Path(config["state_directory"]) / "credential-rotation.journal.json"
+    if not journal_path.is_file():
+        return None
+    import key_rotation
+
+    resumable = False
+    try:
+        journal = key_rotation._read_json(journal_path)
+        # The same plan and location: if this fails, the dashboard can still resume it.
+        resumable = journal.get("plan_id") == config["plan_id"] and journal.get("repository") == config["repository"]
+        key_rotation._finish_rotation(
+            dict(
+                config,
+                repository=str(journal["repository"]),
+                plan_id=journal["plan_id"],
+                config_generation=journal["config_generation"],
+            ),
+            config_path,
+            journal_path,
+            journal,
+            runner=subprocess.run,
+            acl_verifier=verify_restricted_acl,
+        )
+    except Exception:
+        if not resumable:
+            return refuse(EXIT_KEY_CHANGE_PENDING)
+        print("The unfinished key change could not be finished; resume it from Recovery readiness.", file=sys.stderr)
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.detect_access:
@@ -298,7 +389,17 @@ def main(argv: list[str] | None = None) -> int:
             raise RuntimeError(
                 f"refusing to initialize nonempty non-Restic directory: {repository}"
             )
-        if with_password and config_file.is_file() and not secret_file.is_file():
+        unreadable = with_password and secret_file.is_file() and saved_password_unreadable(secret_file)
+        if unreadable:
+            # The recovery key can give the same password again. Without one that opens them, backups already here are
+            # treated as having no saved password (below); a new location gets a new one.
+            kept = kept_password(recovery_file)
+            if not config_file.is_file() or (kept is not None and opens_with(config, kept)):
+                set_saved_password_aside(secret_file)
+                if kept is not None:
+                    replace_secret(secret_file, kept)
+                unreadable = False
+        if with_password and config_file.is_file() and (unreadable or not secret_file.is_file()):
             # No saved password, and a new one would not open these backups, so none is made. Only Restic can say which kind
             # of backups these are: without a password (5), with one this PC doesn't have (7), or not to be opened at all (6).
             answer = probe_repository_access(config["restic_executable"], repository)
@@ -307,6 +408,11 @@ def main(argv: list[str] | None = None) -> int:
             if answer == "password":
                 return refuse_unopened_password_backups(repository)
             return refuse(EXIT_ACCESS_UNREADABLE)
+
+        if with_password:
+            refusal = settle_pending_key_change(config, args.config)
+            if refusal is not None:
+                return refusal
 
         password: str | None = None
         secret_created = False

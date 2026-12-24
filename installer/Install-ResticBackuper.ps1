@@ -2661,6 +2661,23 @@ function Test-TrustedStateOwner {
 # on, all of which the permissions phase would then make Administrators' own. Nothing in such a folder is read or used. A
 # link is left to protected_path_reparse_point. In plan mode an account that can't read the owner leaves the check to the
 # elevated install, which treats an unreadable owner as an untrusted one.
+# A folder change that stopped part-way in an earlier installation left its undo journal in the kept state. It describes that
+# installation's files, which this one replaces, so it can never be applied and would pause every backup. The part-written
+# copies it made in the recovery folder go too: the initializer refuses a folder holding anything it doesn't know.
+function Remove-StaleSourceUpdate {
+    foreach ($leftover in @(
+        @($stateRoot, 'source-update.journal.json'),
+        @($stateRoot, 'source-update.journal.*.tmp'),
+        @($recoveryTools, '.backup-config.json.source-update.*.tmp'),
+        @($recoveryTools, '.recovery-manifest.json.source-update.*.tmp')
+    )) {
+        if (-not (Test-Path -LiteralPath $leftover[0] -PathType Container)) { continue }
+        Get-ChildItem -LiteralPath $leftover[0] -Filter $leftover[1] -File -Force | ForEach-Object {
+            Remove-Item -LiteralPath $_.FullName -Force
+        }
+    }
+}
+
 function Assert-StateFolderOwner {
     if (-not (Test-Path -LiteralPath $stateRoot -PathType Container)) {
         return
@@ -4043,6 +4060,7 @@ try {
     }
     Assert-NormalDirectory -Path $stateRoot
     Assert-StateFolderOwner
+    Remove-StaleSourceUpdate
     if (-not (Test-Path -LiteralPath $canarySource)) {
         New-Item -ItemType Directory -Path $canarySource | Out-Null
     }
@@ -4089,6 +4107,12 @@ try {
         Stop-InstallValidation -Code 'repository_password_unavailable' -Field 'repository' -Path $repositoryPath `
             -Message (Get-RepositoryAccessRefusalMessage -ExitCode $initializerExit -Source $script:repositoryAccessSource) `
             -Console "The backups in $repositoryPath have a password that is not stored on this PC (exit code $initializerExit)."
+    }
+    if ($initializerExit -eq 8) {
+        # An unfinished key change in the kept state that could neither be finished nor put back.
+        Stop-InstallValidation -Code 'repository_access_rotation_pending' -Field 'repository' -Path $stateRoot `
+            -Message "An unfinished change to the keys of earlier backups is waiting, and Setup couldn't finish it. Connect the drive those backups are on and run Setup again, or move the folder $stateRoot aside first." `
+            -Console "credential-rotation.journal.json in $stateRoot could not be finished or put back (exit code $initializerExit)."
     }
     if ($initializerExit -ne 0) {
         throw "Repository initialization failed with exit code $initializerExit."
