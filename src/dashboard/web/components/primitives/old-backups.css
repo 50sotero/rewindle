@@ -60,6 +60,17 @@ html[data-reduced-motion=true] .old-backups-spinner { animation: none; }
 /* Removing backups is the one action here that cannot be undone, so its button is the red one. */
 .old-backups-danger:not(:disabled) { background: var(--red-ink); color: #fff; }
 .dark .old-backups-danger:not(:disabled) { color: var(--page); }
+/* Contrast themes give both tabs the same 1px outline and draw the primary one like any other button (app.css), so the list being
+   shown is filled with Highlight. The selector has to outrank app.css's button rules, which load after this file. */
+@media (forced-colors: active) {
+  .old-backups-dialog .old-backups-tabs button[aria-pressed="true"]:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+}
+/* A very short window (a small screen at 175-200% zoom): the heading and footer are taller than the panel, which clipped the
+   list, the confirm box and the buttons. The whole panel scrolls instead. */
+@media (max-height: 480px) {
+  .old-backups-panel { overflow-y: auto; overscroll-behavior: contain; }
+  .old-backups-body { flex: none; overflow: visible; }
+}
 @media (max-width: 640px) {
   .old-backups-counts { grid-template-columns: 1fr; }
   .old-backups-footer { flex-direction: column; align-items: stretch; }

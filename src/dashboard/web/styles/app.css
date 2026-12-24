@@ -814,3 +814,16 @@ html[data-reduced-motion=true] dialog.app-dialog::backdrop { animation: none; ba
   .run-detail-scroll { padding-top: 13px; padding-bottom: 16px; }
   .run-detail-footer { padding-top: 10px; padding-bottom: 10px; }
 }
+/* A very short window (a small screen at 175-200% zoom) can be shorter than a dialog's header and footer together, and a panel
+ * that hid its overflow clipped whatever did not fit, the buttons among it. The whole panel scrolls there instead, so everything
+ * is within reach. The restore and clean-up dialogs do the same in their own stylesheets. */
+@media (max-height: 480px) {
+  .folder-picker-panel, .run-details-panel { overflow-y: auto; overscroll-behavior: contain; }
+  .folder-picker-body, .run-detail-scroll { flex: none; overflow: visible; }
+  .run-detail-events { min-height: 0; }
+  /* The timeline keeps its own scroll: with no height of its own it would be as long as the log. */
+  .run-detail-event-list { max-height: max(180px, 60vh); }
+  /* The run details notice is placed against the panel, which now scrolls: it stays at the bottom of what is on screen. */
+  .run-details-panel > [role="status"], .run-details-panel > [role="alert"] { position: sticky; bottom: 0; z-index: 3; }
+  .run-detail-notice { position: static; margin: 0 12px 8px auto; }
+}
