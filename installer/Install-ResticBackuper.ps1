@@ -1245,7 +1245,9 @@ function Assert-Payload {
 function Assert-RecoveryToolsCompatible {
     param(
         [string]$Path,
-        [string]$RepositoryPath
+        [string]$RepositoryPath,
+        # A plan may not look into the backup folder (another account's): it is taken to hold backups.
+        [switch]$RepositoryClosed
     )
     $friendly = 'The folder Rewindle keeps its recovery tools in (next to the backup folder) already holds files from something else. Choose a different backup folder.'
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
@@ -1273,7 +1275,7 @@ function Assert-RecoveryToolsCompatible {
     $manifest = Get-Content -LiteralPath (Join-Path $Path 'recovery-manifest.json') -Raw | ConvertFrom-Json
     $recoveryConfig = Get-Content -LiteralPath (Join-Path $Path 'backup-config.json') -Raw | ConvertFrom-Json
     # Backups already there may be on a drive that has another letter than when these tools were written (a new PC).
-    $holdsBackups = Test-Path -LiteralPath (Join-Path $RepositoryPath 'config') -PathType Leaf
+    $holdsBackups = $RepositoryClosed -or (Test-Path -LiteralPath (Join-Path $RepositoryPath 'config') -PathType Leaf)
     if (
         $manifest.schema_version -ne 1 -or
         -not (Test-SameFolderPath -First ([string]$manifest.repository) -Second $RepositoryPath -AnyDriveLetter:$holdsBackups) -or
@@ -2571,11 +2573,11 @@ function Resolve-RepositorySelection {
         }
     }
     # A plan runs without administrator rights, and backups that another PC or Windows account set up are closed to it: their
-    # folder and the recovery tools beside it name only that account and Administrators. What is in them is left for the
-    # install, which runs as an administrator and checks it all then.
-    $repositoryClosed = $PlanOnly -and (Test-FolderClosed -Path $repositoryPath) -and
-        ($invocationParameters.ContainsKey('RecoveryKeyFile') -or (Test-Path -LiteralPath $recoveryTools -PathType Container))
-    $toolsClosed = $repositoryClosed -and (Test-FolderClosed -Path $recoveryTools)
+    # folder and the recovery tools beside it name only that account and Administrators. Either may have been opened since
+    # (Explorer's "Continue"), renamed or left behind. What is in a closed one is left for the install, which runs as an
+    # administrator and checks it all then; a closed backup folder is taken to hold backups.
+    $repositoryClosed = $PlanOnly -and (Test-FolderClosed -Path $repositoryPath)
+    $toolsClosed = $PlanOnly -and (Test-FolderClosed -Path $recoveryTools)
     $linkMessage = "The backup folder, or a folder above it, is a shortcut-like link that Rewindle won't follow. Choose a normal folder."
     Assert-NoReparsePath -Path $repositoryPath -Recurse:(-not $repositoryClosed) -Code 'repository_has_reparse_point' -Field 'repository' -Message $linkMessage
     Assert-NoReparsePath -Path $repositoryParent -Code 'repository_has_reparse_point' -Field 'repository' -Message $linkMessage
@@ -2601,7 +2603,7 @@ function Resolve-RepositorySelection {
         }
     }
     if (-not $toolsClosed) {
-        Assert-RecoveryToolsCompatible -Path $recoveryTools -RepositoryPath $repositoryPath
+        Assert-RecoveryToolsCompatible -Path $recoveryTools -RepositoryPath $repositoryPath -RepositoryClosed:$repositoryClosed
     }
     $script:repositoryPreviouslyInitialized = $repositoryClosed -or (Test-Path -LiteralPath (Join-Path $repositoryPath 'config') -PathType Leaf)
     if ((Test-Path -LiteralPath $repositoryPath -PathType Container) -and -not $repositoryPreviouslyInitialized) {
@@ -3494,26 +3496,33 @@ function Invoke-RepositoryAccessQuestion {
 }
 
 # Backups already in the folder carry on as the backup plan they were made as, so that Rewindle goes on listing every earlier day
-# (it lists only its own plan's) instead of starting a second history beside them. The installed program reads their plans: with
-# the recovery key, or without a password when they have none. Returns the plan and generation to write, or $null to leave them
-# as they are (no backups there, no plan among them, or this PC's own plan is already the one to go on with).
+# (it lists only its own plan's) instead of starting a second history beside them. A PC with no plan record of its own takes theirs:
+# a new PC, and also a reinstall before the first backup or a new try after a failed install, which may have saved the password
+# already (only a backup writes the record). The installed program reads the plans: with the recovery key, with the password saved
+# here, or without a password when the backups have none. Returns the plan and generation to write, or $null to leave them as they
+# are (no backups there, no plan among them, nothing here opens them, or this PC's own plan is already the one to go on with).
 function Get-ExistingBackupPlan {
     if (-not $repositoryPreviouslyInitialized) { return $null }
-    $withKey = $script:repositoryAccessMode -ceq 'password'
-    if ($withKey) {
-        if (-not $invocationParameters.ContainsKey('RecoveryKeyFile')) { return $null }
-    }
-    elseif ($null -ne $preservedPlan) { return $null }
+    $withPassword = $script:repositoryAccessMode -ceq 'password'
+    $withKey = $withPassword -and $invocationParameters.ContainsKey('RecoveryKeyFile')
+    # A PC with a plan record keeps that plan; only with a recovery key, which another PC may have used, is its generation looked up.
+    if ($null -ne $preservedPlan -and -not $withKey) { return $null }
+    $withSaved = $withPassword -and -not $withKey
+    if ($withSaved -and -not (Test-Path -LiteralPath $secretFile -PathType Leaf)) { return $null }
     $report = Join-Path $script:protectedTemporaryFolder 'existing-backups.json'
     $arguments = @('-I', '-S', '-B', $initializer, '--inspect-backups', '--repository', $repositoryPath,
         '--restic', (Join-Path $installRoot 'restic.exe'), '--report', $report)
     if ($withKey) {
         $arguments += @('--recovery-key-file', $RecoveryKeyFile, '--secret-file', $secretFile, '--profile-key', $recoveryKey)
     }
+    elseif ($withSaved) {
+        $arguments += @('--secret-file', $secretFile)
+    }
     $inspectExit = Invoke-ProtectedPython -Python $python -WorkingDirectory $installRoot `
         -TemporaryDirectory $script:protectedTemporaryFolder -Arguments $arguments
     if ($inspectExit -ne 0) {
-        # Backups without a password whose plans can't be read start a plan of their own; the initializer checks them next.
+        # Without a key, backups whose plans can't be read start a plan of their own; the initializer checks them next, and
+        # refuses them when the password saved here is not theirs.
         if (-not $withKey) { return $null }
         Stop-ExistingBackupsRefusal -ExitCode $inspectExit
     }
@@ -3685,7 +3694,7 @@ function Write-InstallFailure {
     # and left the backups alone, so they take no generic tail; with program files left behind that ending is swapped for the
     # leftover sentence. Everything else keeps the wording it always had for backups with a password; for backups without one,
     # or when it is not known, there is no recovery key to mention.
-    $refusal = ($code -ceq 'repository_access_mismatch' -or $code -ceq 'repository_access_unreadable' -or $code -ceq 'repository_password_unavailable')
+    $refusal = ($code -ceq 'repository_access_mismatch' -or $code -ceq 'repository_access_unreadable' -or $code -ceq 'repository_password_unavailable' -or $code -ceq 'recovery_key_rejected' -or $code -ceq 'recovery_key_conflict')
     $refusalEnding = ' Setup undid its changes, and your backups were not touched.'
     if ($RolledBack -and $Leftover) {
         # The program folder is still there, so a new install refuses until it is removed; say how, in Setup's own words.

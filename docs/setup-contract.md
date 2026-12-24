@@ -290,10 +290,12 @@ example `NTFS`, `exFAT`, `FAT32`, `ReFS`), `drive_type` (`fixed`, `removable`, `
 
 ### 2.6 What a plan does not do
 
-A folder of backups that another PC or Windows account set up lets only that account and Administrators in. When the
-plan's account may not look into the backup folder and the `RecoveryTools` folder is beside it (or `-RecoveryKeyFile` is
-given), the plan takes it to hold backups (`repository_exists`, `existing_repository_access` `unknown`) and leaves what is in
-it to the install, which runs as an administrator and checks it all.
+A folder of backups that another PC or Windows account set up lets only that account and Administrators in, and so does the
+`RecoveryTools` folder beside it; either may have been opened for this account since. When the plan's account may not look
+into the backup folder, the plan takes it to hold backups (`repository_exists`; `existing_repository_access` is what recovery
+tools it can read record, else `unknown`). A closed `RecoveryTools` folder is not read. What is in a closed folder is left to
+the install, which runs as an administrator and checks it all, and can still refuse it (`repository_not_empty`,
+`recovery_tools_conflict`).
 
 A plan does not read your files to size them (`estimated_source_bytes` stays null), does not run Restic, and does not
 look inside a repository except to see whether it is empty, already a Restic repository, or (in Google Drive mode) holds an
@@ -349,11 +351,14 @@ this:
   section 11), checks that the password opens the backups, and stores it for the account (DPAPI). The install then writes this
   account's recovery key with the same password, naming the folder as it is now.
 * **The backup plan.** After the program files are in place, the initializer lists the plans of the backups
-  (`--inspect-backups`, with the key, or without a password for backups that have none). A PC with no plan of its own takes the
-  plan of the newest backup, in the generation after its highest, so Rewindle lists every earlier day and the first backup
-  starts a new generation. A PC that kept its own plan goes on with it, in the generation after the highest one among the
-  backups when that is higher; with a key, backups that hold other plans and not this PC's are refused
-  (`recovery_key_conflict`). Backups without a password whose plans can't be read start a plan of their own, as before.
+  (`--inspect-backups`, with the key, with the password stored on this PC, or without a password for backups that have
+  none). A PC with no plan record of its own takes the plan of the newest backup, in the generation after its highest, so
+  Rewindle lists every earlier day and the first backup starts a new generation. That is a new or reset PC, and also a
+  reinstall before the first backup, or another try after an install that failed once it had stored the password (only a
+  backup writes the record). A PC that kept its own plan goes on with it; with a key, in the generation after the highest one
+  among the backups when that is higher, and backups that hold other plans and not this PC's are refused
+  (`recovery_key_conflict`). Backups whose plans can't be read without a key start a plan of their own, as before; the
+  initializer then checks that they open.
 
 ## 3. Install with a progress feed
 
@@ -694,7 +699,9 @@ saves and a printout are the supported ways to keep it.
   is to go back and change the backup location, not to try again (for `repository_password_unavailable`, or give Setup the
   recovery key there).
 * **The recovery key of earlier backups.** For a folder whose backups have, or may have, a password this PC lacks
-  (`repository_password_unavailable`, or `existing_repository_access` `unknown`), the wizard lets the person choose the key
+  (`repository_password_unavailable`; `existing_repository_access` `unknown`; or `password` for a folder that is not
+  `existing_install.kept_repository`, since the stored password may be that of other backups), and for a folder where an
+  install ended with `repository_password_unavailable` or `recovery_key_rejected`, the wizard lets the person choose the key
   file or type its password. The page holds no file path and no key: the setup host keeps the password in memory, writes a
   recovery key file only the person and administrators can open into its own temporary folder for each plan and install that
   uses it, passes its path as `-RecoveryKeyFile`, and deletes it afterwards. The wizard's plans carry it too once it is given,

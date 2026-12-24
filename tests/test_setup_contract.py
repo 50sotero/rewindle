@@ -1117,7 +1117,8 @@ class OptionalPasswordInstallerTests(unittest.TestCase):
         # The refusals bring their own ending, and the repository phase's default is not about an encrypted place.
         self.assertIn(
             "$refusal = ($code -ceq 'repository_access_mismatch' -or $code -ceq 'repository_access_unreadable' "
-            "-or $code -ceq 'repository_password_unavailable')",
+            "-or $code -ceq 'repository_password_unavailable' -or $code -ceq 'recovery_key_rejected' "
+            "-or $code -ceq 'recovery_key_conflict')",
             failure,
         )
         self.assertIn("if ($phase -ceq 'repository' -and $script:repositoryAccessMode -cne 'password') {", failure)

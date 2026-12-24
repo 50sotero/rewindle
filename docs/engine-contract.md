@@ -527,7 +527,7 @@ child of the engine, the managers and the Google Drive check has its standard in
 | 7 | The configuration says `password` and the backups need one, but this PC has no saved password that opens them: no saved password and the read-only look says they need a password, or the saved password did not open them (Restic exit 12) and they do not open without one either; in both the `keys` folder holds at least one file. No new password is ever made for them |
 | 8 | The file given with `--recovery-key-file` is not a recovery key, or its password does not open the backups |
 | 9 | With `--recovery-key-file`: the account's recovery key (`recovery_key_file`) holds another password, and is left as it is |
-| 10 | With `--inspect-backups` and `--recovery-key-file`: the stored password (`--secret-file`) does not open the backups, and is left as it is |
+| 10 | With `--inspect-backups` and `--recovery-key-file`: the stored password (`--secret-file`) does not open the backups, and is left as it is (without a recovery key, a stored password that does not open them is 6) |
 | 20, 21, 22 | `--detect-access` only: the backups open without a password (20), need one (21), or are not there (22) |
 
 **A recovery key from another PC** (`--recovery-key-file <path>`). With `password`, existing backups and no saved password,
@@ -539,9 +539,10 @@ written with it, and `repository.json` says `secret_created`. Nothing is stored 
 
 `--inspect-backups --repository <path> --restic <restic.exe> --report <new file>` is exclusive with `--config`,
 `--commit-recovery-key` and `--detect-access`, loads no configuration and only reads the backups (`snapshots --json
---no-lock`, its cache beside the report, 15-minute limit). It opens them with `--insecure-no-password`, or with
-`--recovery-key-file`, which needs `--secret-file` and `--profile-key` and applies the checks above (a saved password that
-differs from the key's must still open the backups, else 10). The report is `{"schema_version": 1, "plans": [{"plan_id",
+--no-lock`, its cache beside the report, 15-minute limit). It opens them with `--recovery-key-file`, which needs
+`--secret-file` and `--profile-key` and applies the checks above (a saved password that differs from the key's must still
+open the backups, else 10); with the stored password of `--secret-file` alone (6 when it can't be read or does not open
+them); or, with neither, with `--insecure-no-password`. The report is `{"schema_version": 1, "plans": [{"plan_id",
 "highest_generation"}]}`, the plan of the newest backup first; backups without plan tags name no plan. Exit 0 when written,
 otherwise 6, 8, 9 or 10 (`docs/setup-contract.md`, section 2.9, says what the installer does with them).
 

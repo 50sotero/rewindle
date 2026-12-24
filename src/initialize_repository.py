@@ -101,7 +101,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--inspect-backups",
         action="store_true",
-        help="write the backup plans found in --repository to --report, opening it with --recovery-key-file or without a password",
+        help="write the backup plans found in --repository to --report, opening it with --recovery-key-file, the password in "
+        "--secret-file, or without a password",
     )
     parser.add_argument(
         "--recovery-key-file",
@@ -353,12 +354,18 @@ def inspect_backups(args: argparse.Namespace) -> int:
             return refuse(EXIT_KEY_REJECTED)
         if holds_another_password(args.profile_key, password):
             return refuse(EXIT_OTHER_KEY_HERE)
+    elif args.secret_file is not None:
+        # No recovery key: the password this PC saved for them.
+        try:
+            password = load_secret(args.secret_file)
+        except (OSError, ValueError, KeyError):
+            return refuse(EXIT_ACCESS_UNREADABLE)
     # The report's folder is the installer's own protected one, so Restic may cache what it reads there.
     cache = args.report.parent / "inspect-cache"
     exit_code, output = run_with_password(args.restic, args.repository, password, ["--json", "snapshots"], cache)
     if exit_code != 0:
-        return refuse(EXIT_ACCESS_UNREADABLE if password is None else refused_key(exit_code, args.repository))
-    if password is not None and args.secret_file.is_file():
+        return refuse(EXIT_ACCESS_UNREADABLE if args.recovery_key_file is None else refused_key(exit_code, args.repository))
+    if args.recovery_key_file is not None and args.secret_file.is_file():
         # The install keeps a saved password, so it has to be one that opens these backups.
         try:
             saved = load_secret(args.secret_file)

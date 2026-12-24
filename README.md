@@ -622,17 +622,22 @@ rename the `RecoveryTools` folder beside them and Setup writes a new one.
 
 ### Only get files back, without installing Rewindle
 
-1. **Get Restic**, the program that reads the backups. A backup drive has it, as
+1. **Connect to the backups.** Plug in the backup drive. For backups kept in
+   Google Drive, install Google Drive for desktop, sign in, let it stream files
+   to `G:`, and wait until the backup folder shows up in `G:\My Drive`.
+2. **Get Restic**, the program that reads the backups. A backup drive has it, as
    `restic.exe` in the `RecoveryTools` folder beside the backup folder. For
    Google Drive backups, the recovery tools were on the lost PC: download
    `restic_<version>_windows_amd64.zip` from
    [Restic's releases](https://github.com/restic/restic/releases) and extract it
    (Rewindle uses version 0.19.1).
-2. Open PowerShell in the folder that holds it. For a backup drive from another
+3. Open PowerShell in the folder that holds it. For a backup drive from another
    PC, open it **as administrator**: Windows lets only the old account and
    administrators into these folders.
-3. List the backups, then restore into a new folder (here the backups are on
-   `E:`, and `you` is your user name on the *old* PC, as the list shows it):
+4. List the backups, then restore into a new folder. Here the backups are on
+   `E:`, and `you` is your user name on the *old* PC, as the list shows it. For
+   Google Drive, give the folder there instead, such as
+   `--repo 'G:\My Drive\Rewindle\Backups'`.
 
 ```powershell
 .\restic.exe --repo 'E:\Rewindle\Backups' snapshots

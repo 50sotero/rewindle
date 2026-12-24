@@ -2,16 +2,18 @@ import { useState, type FormEvent } from 'react';
 import { Check, KeyRound } from 'lucide-react';
 import { Button } from '@/components/atoms/Button';
 import { recoveryKeyNeed } from '../contract';
-import { recoveryKeyOf, type Wizard } from '../useWizard';
+import { recoveryKeyAsked, recoveryKeyOf, type Wizard } from '../useWizard';
 
 /**
  * The recovery key of backups already in the chosen folder, for a PC that doesn't have their password: the file the person saved,
  * or its password typed or pasted. The host keeps it and the page gets back only the file's name. Draws nothing when the folder's
- * backups need no key, as far as the installer can tell. `explained`: the page already shows the installer asking for the key.
+ * backups need no key, as far as the installer can tell and no install has asked for one. `explained`: the page lists the
+ * installer's findings, so it need not say again what one of them says.
  */
 export function RecoveryKeyEntry({ wizard, explained = false }: { wizard: Wizard; explained?: boolean }) {
   const choices = wizard.choices!;
-  const need = recoveryKeyNeed(wizard.validation.plan, choices.repository);
+  const planned = recoveryKeyNeed(wizard.validation.plan, choices.repository);
+  const need = recoveryKeyAsked(choices) ? 'required' : planned;
   const given = recoveryKeyOf(choices);
   const [typing, setTyping] = useState(false);
   const [password, setPassword] = useState('');
@@ -45,7 +47,7 @@ export function RecoveryKeyEntry({ wizard, explained = false }: { wizard: Wizard
 
   return (
     <div className="key-entry">
-      {!(explained && need === 'required') && (
+      {!(explained && planned === 'required') && (
         <p>
           <KeyRound size={16} aria-hidden="true" />
           <span>{need === 'required'
