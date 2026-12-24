@@ -2784,7 +2784,9 @@ function Get-KeptExclusions {
             $overlapping = @($kept | Where-Object {
                 (Test-IsWithin -Candidate $value -Parent $_) -or (Test-IsWithin -Candidate $_ -Parent $value)
             })
-            if ($inside.Count -ne 1 -or $overlapping.Count -gt 0 -or (Test-IsWithin -Candidate $canaryFile -Parent $value)) { continue }
+            # Never the restore test file, a folder holding it, or anything in the folder made for it.
+            if ($inside.Count -ne 1 -or $overlapping.Count -gt 0 -or (Test-IsWithin -Candidate $canaryFile -Parent $value) -or
+                (Test-IsWithin -Candidate $value -Parent $canarySource)) { continue }
             if ($kept.Count -ge 200 -or ($total + $value.Length) -gt 32768) { break }
             $total += $value.Length
             $kept.Add($value)
