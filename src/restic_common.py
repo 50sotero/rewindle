@@ -1558,11 +1558,12 @@ class HeldSources(AbstractContextManager["HeldSources"]):
         import ctypes
 
         buffer = ctypes.create_unicode_buffer(32768)
-        length = api.final_path(handle, buffer, len(buffer), 0)
+        # VOLUME_NAME_NT (\Device\...): the two paths are only compared with each other, and a volume whose driver does
+        # not use Windows' mount manager (some RAM and virtual disks) has no drive-letter form to ask for.
+        length = api.final_path(handle, buffer, len(buffer), 0x2)
         if not 0 < length < len(buffer):
             raise ctypes.WinError(ctypes.get_last_error())
-        value = buffer.value
-        return ntpath.normcase(ntpath.normpath(value[4:] if value.startswith("\\\\?\\") else value))
+        return ntpath.normcase(ntpath.normpath(buffer.value))
 
     def hold(self, path: str) -> None:
         """Hold the folder at the canonical drive-letter path ``path``; anything else (never a protected folder

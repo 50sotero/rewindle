@@ -717,14 +717,15 @@ follow a link above a source and save whatever it points to, or save a link at
 the source itself as an empty entry, and the run would still succeed. Each
 source is then held open with list access and without delete sharing until
 Restic's backup has exited (`HeldSources` in `restic_common.py`), and the
-folder that opened is compared with the configured path. Windows refuses to
-rename or delete a held folder or any folder above it, and a folder that holds
-something cannot be turned into a junction, so the path cannot be swapped
-between the check and the read; everything inside a source stays free to
-change. A program that holds a source open with delete access makes the run
-wait a few seconds and then fail. To put a replaced folder right, the source
-manager lets the real folder be added, or the linked entry removed, while the
-linked entry is still configured.
+folder that opened is compared with the configured path (both as Windows' own
+`\Device\...` paths, which also exist for a volume that has no drive-letter
+form, such as some RAM disks). Windows refuses to rename or delete a held
+folder or any folder above it, and a folder that holds something cannot be
+turned into a junction, so the path cannot be swapped between the check and the
+read; everything inside a source stays free to change. A program that holds a
+source open with delete access makes the run wait a few seconds and then fail.
+To put a replaced folder right, the source manager lets the real folder be
+added, or the linked entry removed, while the linked entry is still configured.
 
 A folder change, a change to what is left out of one, and a move of the backup
 location start the next generation. A reinstall over the state an uninstall keeps continues the plan, and keeps its
