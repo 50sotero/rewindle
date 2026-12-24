@@ -287,6 +287,8 @@ namespace ResticBackuper.Dashboard
         public bool? AwakeAtSlot { get; set; }
         public bool BackupDriveMissing { get; set; }
         public string BackupDrive { get; set; }
+        // The backups are in Google Drive for desktop, whose drive is missing when the app isn't running or signed in.
+        public bool BackupDriveIsGoogle { get; set; }
         public bool RepairNeeded { get; set; }
         // The record of an unfinished move exists but can't be repaired (the repair banner then asks for a problem report).
         public bool RepairBlocked { get; set; }
@@ -325,6 +327,7 @@ namespace ResticBackuper.Dashboard
         public int? ResultCode { get; private set; }
         public string Code { get; private set; }
         public string BackupDrive { get; private set; }
+        public bool BackupDriveIsGoogle { get; set; }
         public bool RepairBlocked { get; private set; }
         public bool FailedRunHasDetails { get; private set; }
 
@@ -340,7 +343,9 @@ namespace ResticBackuper.Dashboard
             switch (Kind)
             {
                 case MissedRunKind.DriveMissing:
-                    return "The backup drive" + drive + " isn’t connected, so the " +
+                    return (BackupDriveIsGoogle
+                            ? "Google Drive for desktop isn’t running"
+                            : "The backup drive" + drive + " isn’t connected") + ", so the " +
                         (at.Length > 0 ? "backup due" + at : "scheduled backup") + " couldn’t run.";
                 case MissedRunKind.RepairPending:
                     return "Backups can’t run until the unfinished move of your backup location is repaired.";
@@ -381,7 +386,9 @@ namespace ResticBackuper.Dashboard
             switch (Kind)
             {
                 case MissedRunKind.DriveMissing:
-                    return "Plug it back in, then choose Back up now.";
+                    return BackupDriveIsGoogle
+                        ? "Start it and sign in, then choose Back up now."
+                        : "Plug it back in, then choose Back up now.";
                 case MissedRunKind.RepairPending:
                     return RepairBlocked
                         ? "Choose Save problem report in Settings."
@@ -416,7 +423,9 @@ namespace ResticBackuper.Dashboard
                     // page's fallback comes with it.
                     return "Open Rewindle and choose Back up now. If it happens again, save a problem report in Settings.";
                 case MissedRunKind.DriveMissing:
-                    return "Plug it back in, then open Rewindle and choose Back up now.";
+                    return BackupDriveIsGoogle
+                        ? "Start it and sign in, then open Rewindle and choose Back up now."
+                        : "Plug it back in, then open Rewindle and choose Back up now.";
                 case MissedRunKind.RepairPending:
                     return RepairBlocked
                         ? "Open Rewindle and choose Save problem report in Settings."
@@ -598,7 +607,7 @@ namespace ResticBackuper.Dashboard
             string drive,
             MissedRunFacts facts)
         {
-            return new MissedRunExplanation(
+            MissedRunExplanation explanation = new MissedRunExplanation(
                 kind,
                 tone,
                 atUtc,
@@ -606,6 +615,8 @@ namespace ResticBackuper.Dashboard
                 kind == MissedRunKind.DriveMissing ? drive : string.Empty,
                 facts.RepairBlocked && !facts.RepairNeeded,
                 facts.FailedRunHasDetails);
+            explanation.BackupDriveIsGoogle = facts.BackupDriveIsGoogle;
+            return explanation;
         }
 
         private static RunMetricView NewestBackupSince(IList<RunMetricView> history, DateTime fromUtc)
@@ -645,7 +656,8 @@ namespace ResticBackuper.Dashboard
             DateTime nowUtc,
             TimeZoneInfo zone,
             bool driveMissing,
-            string drive)
+            string drive,
+            bool googleDrive)
         {
             if (schedule == null)
             {
@@ -679,6 +691,11 @@ namespace ResticBackuper.Dashboard
             {
                 return "Windows couldn’t start the backup program (" + AlertWording.FormatCode(code) + "). " +
                     EngineProfile.Current.ReinstallAdvice();
+            }
+            if (driveMissing && googleDrive)
+            {
+                return "Google Drive for desktop isn’t running, so the backup couldn’t run. Start it, sign in, then choose " +
+                    "Back up now.";
             }
             if (driveMissing)
             {
@@ -772,6 +789,8 @@ namespace ResticBackuper.Dashboard
         public DateTime? RunStartedUtc { get; set; }
         // Cancel backup is offered for this run.
         public bool RunCanBeCancelled { get; set; }
+        // The run has been asked to stop and hasn't yet.
+        public bool RunIsStopping { get; set; }
         // Set by the monitor, which keeps the time these need.
         public bool FirstBackupOverdue { get; set; }
         public BackupRunProblem RunProblem { get; set; }
@@ -832,6 +851,7 @@ namespace ResticBackuper.Dashboard
         public BackupRunProblem RunProblem { get; private set; }
         public DateTime? RunStartedUtc { get; private set; }
         public bool RunCanBeCancelled { get; private set; }
+        public bool RunIsStopping { get; private set; }
 
         internal static BackupAlert ForRun(BackupAlertLevel level, string episodeKey, BackupAlertInputs inputs)
         {
@@ -846,6 +866,7 @@ namespace ResticBackuper.Dashboard
             alert.RunProblem = inputs.RunProblem;
             alert.RunStartedUtc = inputs.RunStartedUtc;
             alert.RunCanBeCancelled = inputs.RunCanBeCancelled;
+            alert.RunIsStopping = inputs.RunIsStopping;
             return alert;
         }
 
@@ -878,6 +899,10 @@ namespace ResticBackuper.Dashboard
             if (RunProblem != BackupRunProblem.Stalled)
             {
                 return forPage ? "Its progress is shown here." : "Open Rewindle to see how far it has got.";
+            }
+            if (RunIsStopping)
+            {
+                return "It has been asked to stop. If it doesn’t, restart your PC.";
             }
             if (!RunCanBeCancelled)
             {
@@ -1095,8 +1120,11 @@ namespace ResticBackuper.Dashboard
         private long episodeStartedAt;
         private bool scheduleUnreadable;
         private long scheduleUnreadableSince;
-        // The run being watched: what it last showed, since when it has shown that, and when it was last looked at.
+        // The run being watched: what it last showed (with whether it was checking, and when it started), since when it has
+        // shown that, and when it was last looked at.
         private string runProgressKey;
+        private bool runWasChecking;
+        private DateTime? runStartedUtc;
         private DateTime? runAvailableSince;
         private long runProgressAt;
         private long runSeenAt;
@@ -1160,6 +1188,13 @@ namespace ResticBackuper.Dashboard
         internal bool RunNoticesOn
         {
             get { return store.Notify && store.NotifyRuns; }
+        }
+
+        // Whether "Backup didn't finish" is wanted. Off chosen by an earlier version left it on, and still does until a choice
+        // is made here.
+        internal bool FailureNoticesOn
+        {
+            get { return store.Notify || store.EarlierOff; }
         }
 
         internal bool NotificationsAllowed
@@ -1315,7 +1350,10 @@ namespace ResticBackuper.Dashboard
                 store.ClearUnverified();
                 return false;
             }
-            if (inputs.Freshness.State != BackupFreshnessState.NoVerifiedBackup || inputs.Schedule == null)
+            // The first refresh comes before the configuration is read. A wait recorded then would belong to no plan, and a
+            // later, different plan could not be told from it.
+            if (inputs.Freshness.State != BackupFreshnessState.NoVerifiedBackup || inputs.Schedule == null ||
+                string.IsNullOrEmpty(inputs.PlanId))
             {
                 return false;
             }
@@ -1350,13 +1388,25 @@ namespace ResticBackuper.Dashboard
                 runProgressKey = null;
                 return BackupRunProblem.None;
             }
-            string progress = inputs.ProgressKey ?? string.Empty;
-            if (runProgressKey == null ||
-                !string.Equals(runProgressKey, progress, StringComparison.Ordinal) ||
+            // No progress key means this look shows nothing new of the run (see DescribeRunForAlerts). What was last seen
+            // of it stands, its start included, so it is still the same problem.
+            bool nothingNew = inputs.ProgressKey == null && runProgressKey != null;
+            bool moved = !nothingNew && !string.Equals(runProgressKey, inputs.ProgressKey ?? string.Empty, StringComparison.Ordinal);
+            if (nothingNew)
+            {
+                inputs.RunIsChecking = runWasChecking;
+                inputs.RunStartedUtc = runStartedUtc;
+            }
+            else
+            {
+                runProgressKey = inputs.ProgressKey ?? string.Empty;
+                runWasChecking = inputs.RunIsChecking;
+                runStartedUtc = inputs.RunStartedUtc;
+            }
+            if (moved ||
                 runAvailableSince != inputs.AvailableSinceUtc ||
                 Elapsed(runSeenAt, now) >= BackupAlertPolicy.WatchGap)
             {
-                runProgressKey = progress;
                 runAvailableSince = inputs.AvailableSinceUtc;
                 runProgressAt = now;
             }
@@ -1405,11 +1455,13 @@ namespace ResticBackuper.Dashboard
 
     // alerts.json beside the dashboard's other preferences: whether notifications are on, the problems already told, and whether
     // the schedule is paused by the person's own choice in Rewindle (user_paused, optional, false when absent). Also optional:
-    // notify_runs (true when absent), the moment "no backup verified yet" was first seen with the schedule on and the plan it was
-    // seen for, and the moment backups were current up to when the run times last moved, with those run times. Small, strict and
-    // written atomically. A file that is missing or damaged gives the defaults (on, nothing told), so a damaged
-    // preference fails toward telling the person about a backup problem. A file that can't be read just now (in use, refused) or
-    // that a newer Rewindle wrote is left alone: this run keeps its choices in memory only, so the person's saved choice survives.
+    // notify_runs (true when absent; absent beside notify false means Off was chosen by a version whose Off left "Backup didn't
+    // finish" on, so that one stays on, and notify_runs unwritten, until a choice is made), the moment "no backup verified yet"
+    // was first seen with the schedule on and the plan it was seen for, and the moment backups were current up to when the run
+    // times last moved, with those run times. Small, strict and written atomically. A file that is missing or damaged gives the
+    // defaults (on, nothing told), so a damaged preference fails toward telling the person about a backup problem. A file that
+    // can't be read just now (in use, refused) or that a newer Rewindle wrote is left alone: this run keeps its choices in
+    // memory only, so the person's saved choice survives.
     internal sealed class BackupAlertStore
     {
         internal const string FileName = "alerts.json";
@@ -1439,6 +1491,7 @@ namespace ResticBackuper.Dashboard
         private bool notify = true;
         private bool userPaused;
         private bool notifyRuns = true;
+        private bool earlierOff;
         private DateTime? unverifiedSinceUtc;
         private string unverifiedPlan = string.Empty;
         private DateTime? coveredThroughUtc;
@@ -1472,6 +1525,11 @@ namespace ResticBackuper.Dashboard
         internal bool NotifyRuns
         {
             get { return notifyRuns; }
+        }
+
+        internal bool EarlierOff
+        {
+            get { return earlierOff; }
         }
 
         // Whether choices reach the file (false: memory only for this run).
@@ -1516,6 +1574,7 @@ namespace ResticBackuper.Dashboard
         {
             notify = on;
             notifyRuns = runs;
+            earlierOff = false;
             return TrySave();
         }
 
@@ -1527,7 +1586,7 @@ namespace ResticBackuper.Dashboard
             DateTime now = AlertWording.ToUtc(nowUtc);
             if (unverifiedSinceUtc.HasValue &&
                 unverifiedSinceUtc.Value <= now.AddMinutes(5) &&
-                (plan.Length == 0 || unverifiedPlan.Length == 0 || string.Equals(plan, unverifiedPlan, StringComparison.Ordinal)))
+                string.Equals(plan, unverifiedPlan, StringComparison.Ordinal))
             {
                 return unverifiedSinceUtc.Value;
             }
@@ -1648,6 +1707,7 @@ namespace ResticBackuper.Dashboard
                 }
                 notify = true;
                 notifyRuns = true;
+                earlierOff = false;
                 told = new List<ToldEpisode>();
                 userPaused = false;
                 unverifiedSinceUtc = null;
@@ -1704,7 +1764,8 @@ namespace ResticBackuper.Dashboard
             }
             bool loadedNotifyRuns = true;
             object rawNotifyRuns;
-            if (document.TryGetValue("notify_runs", out rawNotifyRuns))
+            bool hasNotifyRuns = document.TryGetValue("notify_runs", out rawNotifyRuns);
+            if (hasNotifyRuns)
             {
                 if (!(rawNotifyRuns is bool))
                 {
@@ -1760,6 +1821,7 @@ namespace ResticBackuper.Dashboard
             }
             notify = (bool)rawNotify;
             notifyRuns = loadedNotifyRuns;
+            earlierOff = !notify && !hasNotifyRuns;
             userPaused = loadedUserPaused;
             told = loaded;
             // A moment that can't be read is left out: the wait, or the allowance, simply starts over.
@@ -1807,7 +1869,10 @@ namespace ResticBackuper.Dashboard
             document["schema_version"] = SchemaVersion;
             document["notify"] = notify;
             document["user_paused"] = userPaused;
-            document["notify_runs"] = notifyRuns;
+            if (!earlierOff)
+            {
+                document["notify_runs"] = notifyRuns;
+            }
             if (unverifiedSinceUtc.HasValue)
             {
                 document["unverified_since_utc"] = unverifiedSinceUtc.Value.ToString(TimeFormat, CultureInfo.InvariantCulture);

@@ -30,6 +30,8 @@ namespace ResticBackuper.Dashboard
         private int trayAlertBalloon;
         private bool alertFailureLogged;
         private DateTime? alertProcessStartUtc;
+        // The plan of the configuration last read, kept over a read that fails; empty until the first.
+        private string alertPlanId = string.Empty;
 
         // Called once the tray icon exists. A second dashboard (an isolated presentation store, or a --state-dir other than the
         // engine's own) reads the same backup task, so it shows the mark but never notifies and never writes alerts.json: the
@@ -146,6 +148,8 @@ namespace ResticBackuper.Dashboard
             facts.BackupDriveMissing = !repositoryVolumeReady;
             facts.BackupDrive = AlertWording.DriveOf(
                 currentSourceConfiguration == null ? string.Empty : currentSourceConfiguration.RepositoryPath);
+            facts.BackupDriveIsGoogle = currentSourceConfiguration != null &&
+                IsGoogleDriveStorage(currentSourceConfiguration.RepositoryStorageMode);
             facts.RepairNeeded = unfinishedMove && recovery.IsRecoverable;
             facts.RepairBlocked = unfinishedMove && !recovery.IsRecoverable;
             facts.FailedRunHasDetails = failedRunHasDetails;
@@ -161,7 +165,11 @@ namespace ResticBackuper.Dashboard
             inputs.Explanation = MissedRunExplainer.Explain(facts);
             inputs.Schedule = schedule;
             inputs.AvailableSinceUtc = AvailableSinceUtc();
-            inputs.PlanId = currentSourceConfiguration == null ? string.Empty : currentSourceConfiguration.PlanId;
+            if (currentSourceConfiguration != null)
+            {
+                alertPlanId = currentSourceConfiguration.PlanId;
+            }
+            inputs.PlanId = alertPlanId;
             DescribeRunForAlerts(inputs, snapshot, schedule);
             return inputs;
         }
@@ -179,7 +187,13 @@ namespace ResticBackuper.Dashboard
                 return;
             }
             inputs.RunIsChecking = statusActive && snapshot.IsCheckingBackups;
-            inputs.ProgressKey = statusActive
+            inputs.RunIsStopping = statusActive &&
+                string.Equals(snapshot.StateKey, "cancelling", StringComparison.OrdinalIgnoreCase);
+            // Asking a run to stop is not the run getting anywhere, and nor is its status growing too old to be believed
+            // while the task still runs: neither is given a progress key, so the monitor keeps what it saw last.
+            bool nothingNew = inputs.RunIsStopping ||
+                (snapshot != null && string.Equals(snapshot.StateKey, "interrupted", StringComparison.OrdinalIgnoreCase));
+            inputs.ProgressKey = nothingNew ? null : statusActive
                 ? string.Join("|", new object[]
                 {
                     snapshot.RunId,
@@ -193,8 +207,7 @@ namespace ResticBackuper.Dashboard
             inputs.RunStartedUtc = statusActive
                 ? snapshot.StartedUtc
                 : MissedRunExplainer.LastStartUtc(schedule, DateTime.UtcNow, TimeZoneInfo.Local);
-            inputs.RunCanBeCancelled = statusActive && taskRunning &&
-                !string.Equals(snapshot.StateKey, "cancelling", StringComparison.OrdinalIgnoreCase);
+            inputs.RunCanBeCancelled = statusActive && taskRunning && !inputs.RunIsStopping;
         }
 
         // The PC was seen awake at the slot: this app was already running, and the PC has not come back (a sign-in or a wake)
@@ -387,15 +400,15 @@ namespace ResticBackuper.Dashboard
             return alert != null && alert.Reason == BackupAlertReason.Unfinished ? ", not finishing" : string.Empty;
         }
 
-        // Whether "Backup started" and "Backup verified" are wanted, and whether any notification about a run is.
+        // Whether "Backup started" and "Backup verified" are wanted, and whether "Backup didn't finish" is.
         private bool RunNoticesWanted()
         {
             return backupAlerts == null || backupAlerts.RunNoticesOn;
         }
 
-        private bool BackupNotificationsWanted()
+        private bool FailureNoticeWanted()
         {
-            return backupAlerts == null || backupAlerts.NotificationsOn;
+            return backupAlerts == null || backupAlerts.FailureNoticesOn;
         }
 
         // The hover text while the amber mark is up because the schedule couldn't be read for an hour, or empty. The freshness

@@ -4999,7 +4999,9 @@ namespace ResticBackuper.Dashboard
                     TimeZoneInfo.Local,
                     !repositoryVolumeReady,
                     AlertWording.DriveOf(
-                        currentSourceConfiguration == null ? string.Empty : currentSourceConfiguration.RepositoryPath))
+                        currentSourceConfiguration == null ? string.Empty : currentSourceConfiguration.RepositoryPath),
+                    currentSourceConfiguration != null &&
+                        IsGoogleDriveStorage(currentSourceConfiguration.RepositoryStorageMode))
                 : null;
             ShowBackupNotStarted(text ?? BackupNotStartedNotice, baselineRunId);
             UpdateBackupButton(snapshot);
@@ -7465,7 +7467,7 @@ namespace ResticBackuper.Dashboard
             else if (snapshot.IsFailure && !alertToastShownThisRefresh)
             {
                 // Not when this refresh already said "Backups keep failing" (see UpdateBackupAlerts), which includes this run.
-                if (BackupNotificationsWanted())
+                if (FailureNoticeWanted())
                 {
                     ShowTrayMessage("Backup didn\u2019t finish", snapshot.StatusDetail, Forms.ToolTipIcon.Error);
                 }

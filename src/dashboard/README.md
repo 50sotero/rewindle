@@ -101,10 +101,14 @@ be read and a run that is getting somewhere raise nothing.
   the schedule on is kept in `alerts.json`; once two scheduled times have
   passed since (their two-hour grace over, and Windows not about to catch one
   up), it is an alert. Pausing, or a new backup plan, starts the wait again.
+  Nothing is recorded or judged until the configuration, with its `plan_id`, has
+  been read.
 - **A run that isn't finishing.** A run whose phase and counters have not
   changed for 3 hours (12 hours while the backup location is being checked,
   which reports no progress) is stuck; a sleep or a restart of the dashboard
-  starts that clock again. With a verified backup to fall back on, a run still
+  starts that clock again. Asking the run to stop, or its status growing too old
+  to be believed while the task still runs, does not: the verdict stands and it
+  is not told again. With a verified backup to fall back on, a run still
   going after two later scheduled times counts too. The alert offers
   **Cancel backup** when the run can be cancelled, and a restart of the PC
   otherwise. It is the one thing said while a run is going.
@@ -117,9 +121,11 @@ backup, the stuck run, the store and the tray mark);
 Settings > Backup plan > Backup alerts chooses **All** (problems, and a
 notification when each backup starts and is verified), **Problems only** or
 **Off** (no notification about backups; the list of unusual changes to review,
-and the answer to something you just did, are still shown). The mark stays
-either way. The choice, the problems already told, a pause made in Edit
-schedule, the first-backup wait and the moment backups were current up to when
+and the answer to something you just did, are still shown). An **Off** saved by
+an earlier version, which still showed **Backup didn't finish**, keeps showing
+it until a choice is made again. The mark stays either way. The choice, the
+problems already told, a pause made in Edit schedule, the first-backup wait
+and the moment backups were current up to when
 the run times were last moved (so a restart does not report a time that never
 existed as missed) are kept in `alerts.json` beside `settings.json`. The
 classic `--native` presentation has no switch and follows `alerts.json` (All by
@@ -362,7 +368,8 @@ these user-facing rules when you change the dashboard:
   status can report a run as verified. If Windows accepts **Back up now** but no
   run appears, the app says so instead of claiming success, and says why from
   what Task Scheduler recorded: busy with another job, the program could not
-  start, the backup drive is not connected, or the code it stopped with.
+  start, the backup drive is not connected (or Google Drive for desktop is not
+  running), or the code it stopped with.
 - **Paused means paused.** Task Scheduler will not start a disabled task on
   demand either, so while automatic backups are paused **Back up now** is off
   and says why, and the review of a schedule change that pauses them says so.
