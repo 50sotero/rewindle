@@ -397,7 +397,9 @@ also requires:
    full, is not recorded, so the next run tries again. A failed one writes its
    part to `data-check-pending.json`; each scheduled run (which the dashboard's
    Back up now is) reads that part again until it passes, and recovery readiness
-   reports the check as failed until then.
+   reports the check as failed until then. Nothing repairs damaged saved data:
+   the run details and readiness say to start new backups in a new, empty folder
+   through Setup, keeping the old one (Change location would copy the damage).
    The older `read_data_subset_weekday` setting is still accepted but unused.
 
 Only after these checks does the wrapper atomically update the last-successful

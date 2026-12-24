@@ -103,6 +103,16 @@ location in the dashboard. Never delete, move or edit anything inside the
 repository folder to make room: every file in it can be part of every
 backup. The next scheduled backup runs once there is room.
 
+## If Rewindle reports damaged data
+
+When backups keep failing because a check of the backup location or of the saved
+data finds a problem, the drive or the folder that holds the backups has
+probably lost or changed some of them. Rewindle cannot repair that, and its
+Change location would copy the damage. Start new backups: run Rewindle Setup,
+choose Reinstall or repair, and under Backup location choose a new, empty
+folder, on another drive if you can. Keep the old folder: what is not damaged in
+it can still be restored with the commands in this file.
+
 ## Recovery-key restore
 
 For backups with a password. When only this bundle, the repository, and the

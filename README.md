@@ -589,6 +589,24 @@ separate system you have tested.
 5. Restore a few real files to a new folder and open them (see below). Repeat
    this from time to time and after changing your setup.
 
+### If a check finds damaged saved data
+
+A backup run fails when the check of the backup location, or of a sample of the
+saved data, finds a problem; a failed sample is read again by each later run
+until it passes, and recovery readiness reports it. If it keeps failing, the
+saved data is probably damaged (a failing drive, for one). Rewindle cannot
+repair it, and **Change location** would copy the damage with it. Start new
+backups instead:
+
+1. Run Rewindle Setup again and choose **Reinstall or repair**.
+2. Under **Backup location**, choose **Choose a different folder…** and pick a
+   new, empty folder, on another drive if you can.
+3. Finish Setup and run the first backup, which copies all your folders again.
+
+Keep the old backup folder. The dashboard no longer lists its backups, but what
+is not damaged can still be restored from it with
+[`RECOVERY.md`](src/RECOVERY.md) and the same recovery key.
+
 ## Restore files
 
 **In the dashboard.** Go to **Restore > Open Restore Center**:

@@ -678,6 +678,9 @@ def inspect(
                     "data_check",
                     "fail",
                     "The last check of a sample of your saved backup data found a problem. Each scheduled backup, and Back up now, reads that part again until it passes.",
+                    "If it keeps failing, that data is probably damaged, and Rewindle can't repair it. Start new backups: in "
+                    "Rewindle Setup, choose Reinstall or repair, and under Backup location choose a new, empty folder, on "
+                    "another drive if you can. Keep this backup folder for your earlier backups.",
                 )
             elif record is None:
                 add_check(

@@ -86,6 +86,15 @@ namespace ResticBackuper.Dashboard
                 : "Reinstall the backup program (Rewindle Setup doesn't change the earlier personal edition).";
         }
 
+        // Saved backup data that is damaged cannot be repaired here, and Change location would copy the damage: how to start new
+        // backups instead. Rewindle Setup leaves the earlier personal edition alone, as above.
+        public string NewBackupsAdvice()
+        {
+            return Id == RewindleId
+                ? "Open Rewindle Setup, choose Reinstall or repair, and under Backup location choose a new, empty folder, on another drive if you can."
+                : "Set the backup program up again with a new, empty backup folder, on another drive if you can.";
+        }
+
         // Added where the backup drive is missing: Windows may only have given it another letter, which the Rewindle
         // manager's Change location can follow. The earlier personal edition can't, so it says nothing more.
         public string NewDriveLetterAdvice()
