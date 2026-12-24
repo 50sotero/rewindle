@@ -959,8 +959,11 @@ namespace ResticBackuper.Dashboard
             }
             if (action == "list_tree" && ok && exitCode == 0 && backendExitCode == 0)
             {
-                return RestoreManagerResult.SuccessTree(
-                    ParseTree(payload, snapshotId, planId, allowLegacyUnbound));
+                IList<RestoreTreeEntry> entries = ParseTree(payload, snapshotId, planId, allowLegacyUnbound, treePath);
+                // The page puts "That folder could not be opened." before this.
+                return entries == null
+                    ? RestoreManagerResult.Failure("It is not in this backup. Try another backup.", -1)
+                    : RestoreManagerResult.SuccessTree(entries);
             }
             if (action == "find_files" && ok && exitCode == 0 && backendExitCode == 0)
             {
@@ -1127,11 +1130,13 @@ namespace ResticBackuper.Dashboard
             return result;
         }
 
+        // Null when the backup does not hold the folder, which Restic lists as it does a folder with nothing in it.
         private static IList<RestoreTreeEntry> ParseTree(
             IDictionary<string, object> payload,
             string snapshotId,
             string planId,
-            bool allowLegacyUnbound)
+            bool allowLegacyUnbound,
+            string treePath)
         {
             if (payload == null || ReadString(payload, "schema") !=
                     EngineProfile.Current.SnapshotTreeSchema ||
@@ -1151,12 +1156,27 @@ namespace ResticBackuper.Dashboard
                 throw new InvalidDataException("The snapshot tree belongs to another backup plan.");
             }
             List<RestoreTreeEntry> entries = new List<RestoreTreeEntry>();
+            string folder = (treePath ?? string.Empty).TrimEnd('/');
+            bool sawSnapshotRecord = false;
+            bool sawFolderRecord = false;
             foreach (object item in ReadItems(payload, "entries"))
             {
                 IDictionary<string, object> entry = item as IDictionary<string, object>;
                 if (entry == null)
                 {
                     throw new InvalidDataException("The snapshot tree contains a non-object entry.");
+                }
+                // `restic ls` also prints a record that describes the backup, and the listed folder itself. restore.py leaves
+                // both out, but the restore.py of an engine installed earlier passes on everything Restic printed.
+                if (ReadOptionalString(entry, "struct_type") == "snapshot")
+                {
+                    sawSnapshotRecord = true;
+                    continue;
+                }
+                if (folder.Length > 0 && string.Equals(ReadOptionalString(entry, "path"), folder, StringComparison.Ordinal))
+                {
+                    sawFolderRecord = true;
+                    continue;
                 }
                 string type = ReadOptionalString(entry, "type") ?? string.Empty;
                 if (type != "file" && type != "dir" && type != "symlink" && type != "socket" &&
@@ -1170,7 +1190,11 @@ namespace ResticBackuper.Dashboard
                     type,
                     ReadOptionalLong(entry, "size") ?? 0));
             }
-            return entries;
+            // restore.py says whether it found the folder. In what an earlier one passes on, a missing folder shows as the
+            // snapshot's record with none for the folder.
+            bool missing = ReadOptionalBoolean(payload, "folder_found") == false ||
+                (folder.Length > 0 && sawSnapshotRecord && !sawFolderRecord);
+            return missing ? null : entries;
         }
 
         private static ProtectedRestoreReport ParseReport(

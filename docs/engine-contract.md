@@ -113,6 +113,18 @@ contains an invalid folder name`, `Windows and program folders could not be iden
 could not be identified` (only when `restore.py` runs unelevated). The dashboard words all of them plainly and refuses
 the same system folders at the destination step for both profiles; the legacy engine's own `restore.py` does neither.
 
+**Listings (Rewindle `restore.py`).** `restore.py` writes its JSON and its messages as UTF-8 whatever the Windows code
+page, and the manager decodes them strictly, so any file name can be listed. The `entries` of a `SnapshotTree.v1`
+payload are the items directly in the requested folder, each with only `name`, `type`, `path` and, for a file, `size`.
+The record that describes the snapshot and the folder's own record, which `restic ls --json` also prints, are left out
+(the dashboard skips them too, for the `restore.py` of an engine installed earlier, which passes on everything Restic
+printed). For a folder the snapshot does not hold, Restic succeeds and lists nothing in it, so the payload's
+`folder_found` is `false` and the dashboard says the folder is not in that backup instead of showing it as empty (in
+what an earlier engine passes on, which has no `folder_found`, it tells by the folder's own record being absent). The
+manager accepts at most 7 MiB from `restore.py`, some tens of thousands of items in one folder, and at most 100,000
+items; a single request's result is written without indentation and, like a session's message, is at most 8 MiB. A
+folder past those limits fails with a message that says to tick the folder itself or to use Find a file.
+
 **Chosen items (Rewindle `restore.py`).** Each `--include` is one item's path as Restic lists it (inside the source with
 `--source`, or inside the folder that a `--snapshot <id>:<folder>` selector names), taken literally: `restore.py` writes
 every `[` as `[[]` for Restic. It refuses more than 64 includes (`at most 64 include patterns are allowed`), an empty
@@ -350,7 +362,10 @@ starts a new one, with a new prompt. A session that had already ended before it 
 that was gone) is replaced once, transparently; a session that ends while serving a request is never asked again for it.
 Choosing a backup (`restoreFlowNavigate` with `step` `files` and a `snapshotId`) reads none of its folders; the root is read
 only on **Browse files**, and "Everything in this snapshot" needs no read. Every folder read is cached by snapshot ID and path
-(at most 256 folders) and the cache is cleared when the snapshot, the plan or the flow changes. While Windows shows a prompt the
+(at most 256 folders) and the cache is cleared when the snapshot, the plan or the flow changes. A folder of more than
+1,000 items is published cut short (folders first); what is typed in its filter goes to the host
+(`restoreFlowFilterFolder`, with the folder's `path` and a `text` of at most 260 characters), which searches the whole
+listing it holds before cutting it, without reading the backup again. While Windows shows a prompt the
 page is told (`restoreFlow.approval.waiting`) and says "Windows will ask once to allow Rewindle to read and restore from your
 backup." for a session; a declined prompt is a cancelled step with the existing retry routing.
 

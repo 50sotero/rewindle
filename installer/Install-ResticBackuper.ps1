@@ -1295,8 +1295,11 @@ function Assert-RecoveryToolsCompatible {
         Stop-InstallValidation -Code 'recovery_tools_conflict' -Field 'repository' -Message $friendly `
             -Console "RecoveryTools is incomplete; missing: $missing" -Path $Path
     }
-    $manifest = Get-Content -LiteralPath (Join-Path $Path 'recovery-manifest.json') -Raw | ConvertFrom-Json
-    $recoveryConfig = Get-Content -LiteralPath (Join-Path $Path 'backup-config.json') -Raw | ConvertFrom-Json
+    # Both are UTF-8 without a byte-order mark, which Windows PowerShell's Get-Content would read in the system code page,
+    # so a backup folder with a letter outside English in its path would no longer match itself.
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    $manifest = [IO.File]::ReadAllText((Join-Path $Path 'recovery-manifest.json'), $utf8) | ConvertFrom-Json
+    $recoveryConfig = [IO.File]::ReadAllText((Join-Path $Path 'backup-config.json'), $utf8) | ConvertFrom-Json
     if (
         $manifest.schema_version -ne 1 -or
         (Get-NormalizedPath ([string]$manifest.repository)) -ne (Get-NormalizedPath $RepositoryPath) -or

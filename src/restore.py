@@ -916,7 +916,9 @@ def parse_json_stream(text: str) -> list[dict[str, Any]]:
             raise ValueError("Restic returned an invalid tree JSON collection")
         return value
     entries: list[dict[str, Any]] = []
-    for line in stripped.splitlines():
+    # One record to a line. Restic escapes a line break inside a name, but writes other characters that splitlines() also
+    # ends a line at (U+0085, for one) as they are, so only the line break itself separates the records.
+    for line in stripped.split("\n"):
         try:
             item = json.loads(line)
         except json.JSONDecodeError as error:
@@ -925,6 +927,33 @@ def parse_json_stream(text: str) -> list[dict[str, Any]]:
             raise ValueError("Restic returned a non-object tree entry")
         entries.append(item)
     return entries
+
+
+# What the dashboard reads of a listed item. `restic ls` gives far more (permissions, owners, three times), which would only
+# use up the output the protected manager accepts, and with it the number of items a folder can hold and still be opened.
+TREE_ENTRY_FIELDS = ("name", "type", "path", "size")
+
+
+def folder_found(records: list[dict[str, Any]], folder: str | None) -> bool:
+    """Whether the snapshot holds the listed folder. For one it does not hold, `restic ls --json` succeeds and prints the
+    record that describes the snapshot alone; for one it holds, empty or not, it prints the folder's own record too."""
+
+    own_path = (folder or "").rstrip("/")
+    # The top has no record of its own.
+    return not own_path or any(record.get("path") == own_path for record in records)
+
+
+def folder_entries(records: list[dict[str, Any]], folder: str | None) -> list[dict[str, Any]]:
+    """The items in a folder, out of what `restic ls --json` printed: a record that describes the snapshot, then one for
+    each item, and, for a folder below the top, one for the folder itself, which is not one of its own items."""
+
+    own_path = None if folder is None else folder.rstrip("/")
+    return [
+        {field: record[field] for field in TREE_ENTRY_FIELDS if field in record}
+        for record in records
+        # Restic names the kind of each record in message_type, and older versions only in struct_type.
+        if (record.get("message_type") or record.get("struct_type")) == "node" and record.get("path") != own_path
+    ]
 
 
 def normalize_snapshot_file_path(value: Any) -> str:
@@ -3266,6 +3295,18 @@ def emit_json(value: Any) -> None:
     print(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
 
 
+def use_utf8_output() -> None:
+    """Writes this program's output as UTF-8. Redirected, Python would use the Windows code page, which cannot write every
+    file name, and the protected manager, which reads UTF-8, cannot read it."""
+
+    for stream in (sys.stdout, sys.stderr):
+        # A caller's in-memory stream takes any text and has nothing to set.
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            # backslashreplace: half of a surrogate pair becomes a \uXXXX escape, which JSON reads back.
+            reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def check_find_arguments(args: argparse.Namespace) -> None:
     find_options = (args.find_text, args.find_from_snapshot, args.find_seconds)
     if not args.find_json:
@@ -3294,6 +3335,7 @@ def check_find_arguments(args: argparse.Namespace) -> None:
 def main(argv: list[str] | None = None) -> int:
     # A file search's time budget counts from here, so that starting Python and reading settings are in it.
     started = time.monotonic()
+    use_utf8_output()
     args = parse_args(argv)
     if args.json and not args.list:
         raise ValueError("--json is only valid with --list")
@@ -3513,7 +3555,7 @@ def main(argv: list[str] | None = None) -> int:
                 if "\x00" in args.tree_path or len(args.tree_path) > MAX_REPORT_STRING:
                     raise ValueError("tree path is invalid or too long")
                 tree_arguments.append(args.tree_path)
-            entries = parse_json_stream(
+            records = parse_json_stream(
                 run_restic_capture(
                     command,
                     tree_arguments,
@@ -3533,7 +3575,9 @@ def main(argv: list[str] | None = None) -> int:
                     "snapshot_generation": metadata[1] if metadata is not None else None,
                     "snapshot_binding": binding_state,
                     "tree_path": args.tree_path,
-                    "entries": entries,
+                    # A folder the snapshot does not hold has no entries either, so it is told apart from an empty one here.
+                    "folder_found": folder_found(records, args.tree_path),
+                    "entries": folder_entries(records, args.tree_path),
                 }
             )
             return 0
