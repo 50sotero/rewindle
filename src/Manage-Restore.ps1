@@ -185,6 +185,9 @@ $findFromSnapshotId = ''
 # Get-SanitizedError lets it through.
 $backupsNowAskForAPasswordMessage = 'These backups now ask for a password that Rewindle doesn''t have, usually because they were changed outside Rewindle, so Rewindle can''t open them. If you know that password, Restic can still restore your files with it, as RECOVERY.md in the recovery tools folder next to your backups explains.'
 
+# One folder with more in it than a listing can carry. The dashboard shows it after "That folder could not be opened."
+$folderTooLargeMessage = 'It holds too many items to list. Tick the folder itself to restore all of it, or use Find a file to get one file back.'
+
 function Test-Administrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = [Security.Principal.WindowsPrincipal]::new($identity)
@@ -542,10 +545,18 @@ function Protect-RecoveryDrillTarget {
     foreach ($item in $items) { Assert-ResultAcl -Path $item.FullName -UserSid $currentSid }
 }
 
+function Get-ResultLimitMessage {
+    # What a result too large to hand over says. Only a folder listing grows with what the person has backed up.
+    if ($requestAction -ceq 'list_tree') { return $folderTooLargeMessage }
+    return 'Protected restore result exceeds its size limit.'
+}
+
 function Write-ProtectedJson {
-    param([string]$Path, [object]$Value, [switch]$Replace)
-    $bytes = $utf8.GetBytes(($Value | ConvertTo-Json -Depth 40) + "`n")
-    if ($bytes.Length -gt 8MB) { throw 'Protected restore result exceeds its size limit.' }
+    # -Compress: a request's result, which the dashboard reads. Indented, a large folder listing would be some three times
+    # the size and pass the limit long before a session's compact message does.
+    param([string]$Path, [object]$Value, [switch]$Replace, [switch]$Compress)
+    $bytes = $utf8.GetBytes(($Value | ConvertTo-Json -Depth 40 -Compress:$Compress) + "`n")
+    if ($bytes.Length -gt 8MB) { throw (Get-ResultLimitMessage) }
     $parent = Split-Path -Parent $Path
     $temporary = Join-Path $parent ('.restore-result-' + [Guid]::NewGuid().ToString('N') + '.tmp')
     $stream = $null
@@ -681,7 +692,7 @@ function Write-FinalResult {
     param([bool]$Ok, [object]$Payload, [string]$ErrorMessage, [int]$BackendExitCode)
     if (-not $resultChannelReady) { return }
     $document = New-FinalResultDocument -Ok $Ok -Payload $Payload -ErrorMessage $ErrorMessage -BackendExitCode $BackendExitCode
-    Write-ProtectedJson -Path ([IO.Path]::GetFullPath($ResultPath)) -Value $document
+    Write-ProtectedJson -Path ([IO.Path]::GetFullPath($ResultPath)) -Value $document -Compress
     if ($isTestMode) { $document | ConvertTo-Json -Compress -Depth 20 }
 }
 
@@ -1017,7 +1028,9 @@ function New-RestoreBackendEnvironment {
 function Invoke-RestoreBackend {
     # -KillAfterSeconds (a file search): restore.py stops itself well before this; past it the manager ends it, and the
     # Windows job restore.py put itself in ends every Restic it started. The result then has TimedOut and no output.
-    param([string[]]$Arguments, [int]$KillAfterSeconds = 0)
+    # -OutputLimitMessage: what to say when restore.py answers with more than the manager accepts.
+    param([string[]]$Arguments, [int]$KillAfterSeconds = 0,
+        [string]$OutputLimitMessage = 'The protected restore backend returned more output than the manager accepts.')
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $pythonPath
     $start.Arguments = (($Arguments | ForEach-Object { ConvertTo-WindowsArgument -Value ([string]$_) }) -join ' ')
@@ -1045,7 +1058,8 @@ function Invoke-RestoreBackend {
         $process.WaitForExit()
         $stdout = $stdoutTask.Result
         $stderr = $stderrTask.Result
-        if ($utf8.GetByteCount($stdout) -gt 7MB -or $utf8.GetByteCount($stderr) -gt 1MB) {
+        if ($utf8.GetByteCount($stdout) -gt 7MB) { throw $OutputLimitMessage }
+        if ($utf8.GetByteCount($stderr) -gt 1MB) {
             throw 'The protected restore backend returned more output than the manager accepts.'
         }
         return [pscustomobject]@{ ExitCode = $process.ExitCode; Stdout = $stdout; Stderr = $stderr; TimedOut = $false }
@@ -1168,7 +1182,7 @@ function Assert-TreePayload {
         [string]$Payload.snapshot.plan_id -cne $ExpectedPlanId) {
         throw 'Snapshot-tree response is not bound to the requested backup plan.'
     }
-    if (@($Payload.entries).Count -gt 100000) { throw 'Snapshot-tree response exceeds the protected item limit.' }
+    if (@($Payload.entries).Count -gt 100000) { throw $folderTooLargeMessage }
 }
 
 function Get-FindTextProblem {
@@ -1546,7 +1560,10 @@ function Invoke-RestoreOperation {
                 Write-ProgressResult -Stage restoring -Message 'Restoring to the new location and verifying every restored file.' -Percent 25
             }
         }
-        $backend = Invoke-RestoreBackend -Arguments $arguments -KillAfterSeconds $(if ($requestAction -eq 'find_files') { $findKillSeconds } else { 0 })
+        $backendLimits = @{}
+        if ($requestAction -eq 'find_files') { $backendLimits['KillAfterSeconds'] = $findKillSeconds }
+        elseif ($requestAction -eq 'list_tree') { $backendLimits['OutputLimitMessage'] = $folderTooLargeMessage }
+        $backend = Invoke-RestoreBackend -Arguments $arguments @backendLimits
         if (Test-BackendAskedForAPassword -Backend $backend -RepositoryAccess $configuration.RepositoryAccess) {
             # Nothing was restored. A report restore.py wrote is not read: it ended before it was bound to a backup.
             throw $backupsNowAskForAPasswordMessage
@@ -2059,7 +2076,7 @@ function Invoke-SessionRequest {
         catch {
             # As a single request whose result file would exceed its limit: the result is a failure that says so.
             $document = New-FinalResultDocument -Ok $false -Payload $null -BackendExitCode -1 `
-                -ErrorMessage 'Protected restore result exceeds its size limit.'
+                -ErrorMessage (Get-ResultLimitMessage)
             $frame = ConvertTo-SessionFrame -MaximumBytes $sessionMaximumResponseBytes -Message ([ordered]@{
                 type = 'result'; request_id = $Request.RequestId; exit_code = 1; result = $document
             })
