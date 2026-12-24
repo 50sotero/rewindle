@@ -236,7 +236,7 @@ function busyNote(state: DashboardState, offline = false): string {
   if (state.status.active) return 'A backup is running. Schedule, location and folder changes unlock when it finishes.';
   if (state.recovery.repairNeeded) return 'Backups are paused until the backup location is repaired.';
   if (state.recovery.moveRunning) return 'Your backup location is being moved. Backups and changes wait until the move finishes.';
-  if (state.recovery.pendingChange) return 'Backups are paused until the unfinished change above is dealt with.';
+  if (state.recovery.pendingChange) return 'Backups are paused until the unfinished change is dealt with.';
   return '';
 }
 
