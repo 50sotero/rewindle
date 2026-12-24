@@ -104,6 +104,11 @@ or backup repository.
   maintenance hold continues to gate future deletion/retention policy. It is not
   represented as an upload pause: a live DriveFS repository may already be
   synchronizing before the operator reviews it.
+- The elevated helpers write their records in the state folder (the reviewed
+  changes, key rotation, and a repaired or rotated password envelope) so that
+  only Administrators and SYSTEM can change them; you can read them. The
+  dashboard counts a review of unusual changes only from such a record in such
+  a folder, so a program running as you cannot silence that warning.
 - Recovery Readiness never gives the dashboard a repository credential. A
   representative restore drill crosses one same-user UAC boundary through a
   nonce-, SID-, plan-, generation-, and config-hash-bound request. The elevated

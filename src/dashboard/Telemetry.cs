@@ -571,7 +571,7 @@ namespace ResticBackuper.Dashboard
                     snapshot,
                     statusRead.Document,
                     lastSuccessRead,
-                    anomalyAcknowledgementRead.Document);
+                    TrustedAcknowledgement(anomalyAcknowledgementRead.Document));
                 DateTime lastVerifiedFinishedUtc;
                 snapshot.LastVerifiedFinishedUtc = TryReadLastVerifiedFinishedUtc(
                     lastSuccessRead.Document,
@@ -1971,6 +1971,20 @@ namespace ResticBackuper.Dashboard
                 snapshot.ConfidenceLabel = "Final test scan result";
             }
             return snapshot;
+        }
+
+        // An acknowledgement silences the warning about unusual changes, so it counts only when nothing running as the
+        // person could have written it. The legacy personal edition's helper leaves its record for the person to change.
+        private IDictionary<string, object> TrustedAcknowledgement(IDictionary<string, object> acknowledgement)
+        {
+            if (acknowledgement == null)
+            {
+                return null;
+            }
+            return !EngineProfile.Current.ProtectsAcknowledgements ||
+                ElevatedRequestSecurity.IsAdminOnlyWritableRecord(anomalyAcknowledgementPath)
+                ? acknowledgement
+                : null;
         }
 
         private static void ApplyAnomalyAcknowledgement(

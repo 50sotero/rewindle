@@ -38,7 +38,12 @@ from restic_common import (
     validate_repository_volume,
     windows_volume_metadata,
 )
-from secret_store import verify_protected_readonly_acl, verify_restricted_acl
+from secret_store import (
+    verify_admin_only_record,
+    verify_protected_readonly_acl,
+    verify_record_acl,
+    verify_restricted_acl,
+)
 
 
 SCHEMA = "ResticBackuper.RecoveryHealth.v1"
@@ -331,12 +336,21 @@ def add_check(
     )
 
 
+def _verify_history_acl(path: Path) -> None:
+    """The drill history as its manager wrote it, or as an update or reinstall left it: the state folder's permissions."""
+    try:
+        verify_protected_readonly_acl(path)
+    except RuntimeError:
+        verify_admin_only_record(path)
+
+
 def inspect(
     config_path: Path,
     *,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     acl_verifier: Callable[[Path], None] = verify_restricted_acl,
-    history_acl_verifier: Callable[[Path], None] = verify_protected_readonly_acl,
+    history_acl_verifier: Callable[[Path], None] | None = None,
+    record_acl_verifier: Callable[[Path], None] = verify_record_acl,
 ) -> dict[str, Any]:
     config_path = config_path.resolve(strict=True)
     config = load_object(config_path)
@@ -657,7 +671,7 @@ def inspect(
         rotation_path = state_directory / "key-rotation-latest.json"
         if rotation_path.exists() or rotation_path.is_symlink():
             try:
-                acl_verifier(rotation_path)
+                record_acl_verifier(rotation_path)
                 rotation = load_object(rotation_path)
                 if (
                     rotation.get("schema") != "ResticBackuper.KeyRotation.v1"
@@ -724,7 +738,7 @@ def inspect(
             )
             history = None
         else:
-            history_acl_verifier(history_path)
+            (history_acl_verifier or _verify_history_acl)(history_path)
             history = load_object(history_path)
         if history is not None:
             entries = history.get("entries")
