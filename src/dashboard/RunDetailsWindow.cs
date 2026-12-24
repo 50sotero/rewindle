@@ -269,7 +269,9 @@ namespace ResticBackuper.Dashboard
                             }
                             // What was said before a step that went on is not why the run failed; before the failure it is.
                             string wrapperEvent = ReadString(document, "wrapper_event");
-                            if (wrapperEvent == "failure")
+                            bool stopped = wrapperEvent == "failure" ||
+                                ReadString(document, "message_type") == "exit_error";
+                            if (stopped)
                             {
                                 foreach (string said in plain)
                                 {
@@ -284,7 +286,7 @@ namespace ResticBackuper.Dashboard
                                 }
                                 lastWasProgress = false;
                             }
-                            if (wrapperEvent.Length > 0) plain.Clear();
+                            if (stopped || wrapperEvent.Length > 0) plain.Clear();
                             ApplyLogIdentity(details, document);
                             bool progress;
                             string display = FormatEvent(details, document, out progress);
