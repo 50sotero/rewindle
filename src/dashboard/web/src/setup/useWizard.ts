@@ -79,6 +79,10 @@ export interface FolderSize {
 const MAX_SOURCE_LIST_LENGTH = 16384;
 const SOURCE_LIST_TOO_LONG = 'Together, the protected folders’ paths would be too long for Windows to hand to the installer. Untick a folder, or choose one with a shorter path.';
 const tooLongTogether = (paths: string[]) => paths.join(';').length > MAX_SOURCE_LIST_LENGTH;
+// A folder with a semicolon in its name can't be in that list at all. The dashboard takes one, so an earlier installation may
+// have backed it up.
+export const setupCanTake = (path: string) => !path.includes(';');
+const SEMICOLON_FOLDER = 'Setup can’t take a folder with a semicolon (;) in its name. Add it in Rewindle after installing.';
 
 // The host measures at most this many folders per request (SetupBridge.MaximumMeasuredPaths); the wizard allows 64.
 const MEASURE_BATCH = 32;
@@ -179,10 +183,10 @@ function initialChoices(plan: InstallPlan, preferredRepository?: string): Choice
   const backedUp = (path: string) => !!previous && previous.folders.some(folder => samePath(folder.path, path));
   const folders: FolderChoice[] = plan.environment.knownFolders.map(folder => ({
     path: folder.path, key: folder.key, exists: folder.exists, custom: false,
-    selected: folder.exists && (previous ? backedUp(folder.path) : folder.defaultSelected || defaults.some(path => samePath(path, folder.path))),
+    selected: folder.exists && setupCanTake(folder.path) && (previous ? backedUp(folder.path) : folder.defaultSelected || defaults.some(path => samePath(path, folder.path))),
   }));
   for (const { path, exists } of previous?.folders ?? defaults.map(path => ({ path, exists: true }))) {
-    if (!folders.some(folder => samePath(folder.path, path))) folders.push({ path, key: null, exists, custom: true, selected: exists });
+    if (!folders.some(folder => samePath(folder.path, path))) folders.push({ path, key: null, exists, custom: true, selected: exists && setupCanTake(path) });
   }
   // A reinstall carries on with the backups an earlier copy kept, when the drive that holds them is there.
   const keptLocation = preferredRepository ? keptPlace(plan, preferredRepository) : null;
@@ -518,6 +522,10 @@ export function useWizard() {
     toggleFolder: (path: string) => {
       // The limit is on the folders that are protected (ticked), the same count the installer checks.
       const folder = choices?.folders.find(item => samePath(item.path, path) && item.exists);
+      if (folder && !folder.selected && !setupCanTake(folder.path)) {
+        setNotice({ screen: 'folders', text: SEMICOLON_FOLDER });
+        return;
+      }
       if (choices && folder && !folder.selected && selectedPaths(choices).length >= MAX_SOURCES) {
         setNotice({ screen: 'folders', text: `Rewindle can protect up to ${MAX_SOURCES} folders. Untick or remove one before adding another.` });
         return;

@@ -1462,7 +1462,8 @@ function Repair-KeptStateProtection {
 # name is touched. This runs after the initializer, which has checked that the saved password and recovery key agree.
 function Move-UnfinishedChangeRecords {
     foreach ($change in @(Get-UnfinishedChanges)) {
-        $aside = 'set-aside-{0}-{1}' -f [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ'), $change.file
+        # The new name must not end in .journal.json: clean-up treats every such file as a change still under way.
+        $aside = '{0}.set-aside-{1}' -f $change.file, [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ')
         [IO.File]::Move((Join-Path $stateRoot $change.file), (Join-Path $stateRoot $aside))
         Add-InstallWarning -Code 'unfinished_change_set_aside' -Message $change.notice
     }
@@ -2083,11 +2084,26 @@ function Test-KeptRepositoryPath {
     return ([string]::Equals($full, $Value, [StringComparison]::Ordinal) -and -not $full.EndsWith('\'))
 }
 
-# The time of day the backup task runs, or $null when it can't be read.
+# The local time of day (HH:mm) a task trigger's start means, or $null when it can't be read. 0.2.0-alpha.1 and alpha.2 kept
+# New-ScheduledTaskTrigger's own start, which is in UTC ("...T05:00:00Z" for 02:00 at UTC-3); one without an offset is already
+# a local clock time.
+function ConvertTo-LocalTimeOfDay {
+    param([string]$StartBoundary)
+    if ($StartBoundary -match '(Z|[+-]\d{2}:\d{2})$') {
+        $invariant = [Globalization.CultureInfo]::InvariantCulture
+        $moment = [DateTimeOffset]::MinValue
+        if (-not [DateTimeOffset]::TryParse($StartBoundary, $invariant, [Globalization.DateTimeStyles]::None, [ref]$moment)) { return $null }
+        return $moment.ToLocalTime().ToString('HH:mm', $invariant)
+    }
+    if ($StartBoundary -match 'T([01]\d|2[0-3]):([0-5]\d)') { return $Matches[1] + ':' + $Matches[2] }
+    return $null
+}
+
+# The local time of day the backup task runs, or $null when it can't be read.
 function Get-BackupTaskTime {
     try {
         $task = Get-ScheduledTask -TaskName $backupTaskName -ErrorAction Stop
-        if ([string]@($task.Triggers)[0].StartBoundary -match 'T([01]\d|2[0-3]):([0-5]\d)') { return $Matches[1] + ':' + $Matches[2] }
+        return ConvertTo-LocalTimeOfDay -StartBoundary ([string]@($task.Triggers)[0].StartBoundary)
     }
     catch {
     }
@@ -2767,7 +2783,11 @@ function Get-SourceCandidates {
                 foreach ($missing in @($previous.folders | Where-Object { -not $_.exists })) {
                     Write-Warning "Backed up before, but not found on this PC now: $($missing.path)"
                 }
-                $before = @($previous.folders | Where-Object { $_.exists } | ForEach-Object { $_.path })
+                # The folder list is separated by semicolons, so a folder with one in its name (the dashboard takes it) can't be given.
+                foreach ($unfit in @($previous.folders | Where-Object { $_.exists -and $_.path.Contains(';') })) {
+                    Write-Warning "Backed up before, but setup can't take a folder with a semicolon in its name (add it in Rewindle afterwards): $($unfit.path)"
+                }
+                $before = @($previous.folders | Where-Object { $_.exists -and -not $_.path.Contains(';') } | ForEach-Object { $_.path })
                 if ($before.Count -gt 0) {
                     $defaults = $before
                     Write-Host 'Suggesting the folders the earlier installation backed up.'
@@ -3436,7 +3456,9 @@ function Invoke-PlanMode {
     # Only the installed Rewindle can finish a change; without its program files the warning above says what happens instead.
     $unfinishedChange = $null
     if (Test-ProgramFilesPresent) {
-        $unfinishedChange = @(Get-UnfinishedChanges) | Select-Object -First 1 | ForEach-Object { $_.kind }
+        # Through a variable: an empty pipeline assigned directly is written to the JSON as {}, not null.
+        $first = @(Get-UnfinishedChanges) | Select-Object -First 1
+        if ($null -ne $first) { $unfinishedChange = [string]$first.kind }
     }
     $plan = [ordered]@{
         schema = 'Rewindle.InstallPlan.v1'

@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { Button } from '@/components/atoms/Button';
 import { driveLetter, folderName, formatBytes, formatTime, isWithin, nextRunDay, plural, samePath } from '../format';
 import { Callout, IssueList, Spinner, Switch } from '../ui';
-import { onlineOnlyPaths, selectedPaths, selectedTotal, type Screen, type Wizard } from '../useWizard';
+import { onlineOnlyPaths, selectedPaths, selectedTotal, setupCanTake, type Screen, type Wizard } from '../useWizard';
 import { chosenVolume, driveName, FitCheck } from './Location';
 
 function Row({ icon, title, edit, onEdit, children }: { icon: ReactNode; title: string; edit: string; onEdit: () => void; children: ReactNode }) {
@@ -113,7 +113,10 @@ export function Review({ wizard }: { wizard: Wizard }) {
       {dropped.length > 0 && (
         <Callout tone="warning" title={dropped.length === 1 ? 'A folder you backed up before isn’t chosen' : 'Folders you backed up before aren’t chosen'}>
           New backups won’t include {dropped.map(folder => folder.exists ? folder.path : `${folder.path} (not on this PC)`).join(', ')}.{' '}
-          <button type="button" className="text-link" onClick={go('folders')}>Go to Protected folders</button> to change that.
+          {dropped.some(folder => !setupCanTake(folder.path)) && 'Setup can’t take a folder with a semicolon (;) in its name; add it in Rewindle after installing. '}
+          {dropped.some(folder => setupCanTake(folder.path)) && (
+            <><button type="button" className="text-link" onClick={go('folders')}>Go to Protected folders</button> to change that.</>
+          )}
         </Callout>
       )}
       {/* Location says it too, but a person who clicked past it can still install onto a drive the folders won't fit on. */}

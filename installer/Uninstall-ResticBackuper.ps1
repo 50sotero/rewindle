@@ -576,13 +576,13 @@ function Test-EmptyFolder {
     return @(Get-ChildItem -LiteralPath $Path -Force | Select-Object -First 1).Count -eq 0
 }
 
-# Removes everything in a folder of the program folder that can be removed, except the file -Keep, and returns what is left: the
+# Removes everything in a folder of the program folder that can be removed, except the files -Keep, and returns what is left: the
 # files and folders that could not be removed, and every reparse point, which is never followed or removed. The installer's
 # rollback removes a failed install the same way.
 function Remove-RuntimeContent {
     param(
         [Parameter(Mandatory)][string]$Directory,
-        [Parameter(Mandatory)][string]$Keep
+        [Parameter(Mandatory)][string[]]$Keep
     )
     $left = [Collections.Generic.List[IO.FileSystemInfo]]::new()
     $folder = [IO.DirectoryInfo]::new($Directory)
@@ -606,7 +606,7 @@ function Remove-RuntimeContent {
                 try { $entry.Delete() } catch { $left.Add($entry) }
             }
         }
-        elseif (-not [string]::Equals($entry.FullName, $Keep, [StringComparison]::OrdinalIgnoreCase)) {
+        elseif ($entry.FullName -notin $Keep) {
             try {
                 $entry.Attributes = [IO.FileAttributes]::Normal
                 $entry.Delete()
@@ -619,12 +619,13 @@ function Remove-RuntimeContent {
     return ,$left
 }
 
-# Removes the program folder, runtime-manifest.json last: while anything is left, the list of files stays with it, so this
-# uninstaller can be run again. A folder that only some program still has as its working folder is left empty, which counts as
-# removed. Returns how many files or folders could not be removed.
+# Removes the program folder, this uninstaller and runtime-manifest.json last: while anything else is left, both stay, so that
+# Installed apps, whose entry runs the script, can run it again. A folder that only some program still has as its working folder
+# is left empty, which counts as removed. Returns how many files or folders could not be removed.
 function Remove-ProgramFolder {
     param([Parameter(Mandatory)][string]$Path)
-    $manifestPath = Join-Path $Path 'runtime-manifest.json'
+    # In this order: the script is refused in a folder that no longer has the list of its files.
+    $last = @((Join-Path $Path 'Uninstall-ResticBackuper.ps1'), (Join-Path $Path 'runtime-manifest.json'))
     Set-Location -LiteralPath $systemDirectory
     [Environment]::CurrentDirectory = $systemDirectory
     $left = 0
@@ -633,10 +634,21 @@ function Remove-ProgramFolder {
     for ($attempt = 1; $attempt -le 10; $attempt++) {
         if (-not [IO.Directory]::Exists($Path)) { return 0 }
         if ($attempt -gt 1) { Start-Sleep -Milliseconds 500 }
-        $remaining = Remove-RuntimeContent -Directory $Path -Keep $manifestPath
+        $remaining = Remove-RuntimeContent -Directory $Path -Keep $last
         $left = $remaining.Count
         if ($left -eq 0) {
-            if ([IO.File]::Exists($manifestPath)) { [IO.File]::Delete($manifestPath) }
+            try {
+                foreach ($file in $last) {
+                    if ([IO.File]::Exists($file)) {
+                        [IO.File]::SetAttributes($file, [IO.FileAttributes]::Normal)
+                        [IO.File]::Delete($file)
+                    }
+                }
+            }
+            catch {
+                $left = 1
+                continue
+            }
             try { [IO.Directory]::Delete($Path); return 0 } catch { }
         }
     }
@@ -687,6 +699,21 @@ function Enter-UninstallRunLock {
     }
 }
 
+# The local time of day (HH:mm) a task trigger's start means, or $null when it can't be read. 0.2.0-alpha.1 and alpha.2 kept
+# New-ScheduledTaskTrigger's own start, which is in UTC ("...T05:00:00Z" for 02:00 at UTC-3); one without an offset is already
+# a local clock time.
+function ConvertTo-LocalTimeOfDay {
+    param([string]$StartBoundary)
+    if ($StartBoundary -match '(Z|[+-]\d{2}:\d{2})$') {
+        $invariant = [Globalization.CultureInfo]::InvariantCulture
+        $moment = [DateTimeOffset]::MinValue
+        if (-not [DateTimeOffset]::TryParse($StartBoundary, $invariant, [Globalization.DateTimeStyles]::None, [ref]$moment)) { return $null }
+        return $moment.ToLocalTime().ToString('HH:mm', $invariant)
+    }
+    if ($StartBoundary -match 'T([01]\d|2[0-3]):([0-5]\d)') { return $Matches[1] + ':' + $Matches[2] }
+    return $null
+}
+
 # The folders, the time and the open-file setting of this installation, for the next Setup to start from. The state folder is
 # kept, and only one that Administrators or SYSTEM own is written to: any account can create that folder, and put a link in it.
 function Save-PreviousSetup {
@@ -711,8 +738,8 @@ function Save-PreviousSetup {
         $schedule = $null
         if ($null -ne $BackupTask) {
             $trigger = @($BackupTask.Triggers)[0]
-            if ($null -ne $trigger -and [string]$trigger.StartBoundary -match 'T([01]\d|2[0-3]):([0-5]\d)') {
-                $schedule = $Matches[1] + ':' + $Matches[2]
+            if ($null -ne $trigger) {
+                $schedule = ConvertTo-LocalTimeOfDay -StartBoundary ([string]$trigger.StartBoundary)
             }
         }
         $record = [ordered]@{
