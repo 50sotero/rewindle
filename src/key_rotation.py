@@ -5,8 +5,8 @@ envelope and configured recovery-key document are then switched under the
 global operation lock, while the previous recovery document and repository key
 remain available for rollback.  A durable journal makes an interrupted local
 publish resumable and blocks normal backups until recovery completes.  A change
-that fails before the saved password or the recovery key was touched removes its
-journal again, so backups carry on.
+that fails before the new key was added and checked removes its journal again, so
+backups carry on.
 
 Backups set up without a password have no keys to rotate: this is refused at
 once, before any key, secret or journal (an unfinished rotation's included) is
@@ -40,6 +40,7 @@ from credential_repair import (
     validate_runtime_manifest,
 )
 from recovery_health import (
+    RepositoryAuthenticationFailed,
     authenticate,
     parse_recovery_key,
     password_command,
@@ -63,6 +64,7 @@ from secret_store import (
 
 
 SCHEMA = "ResticBackuper.KeyRotation.v1"
+RESTIC_WRONG_PASSWORD_EXIT = 12
 JOURNAL_NAME = "credential-rotation.journal.json"
 LATEST_NAME = "key-rotation-latest.json"
 HISTORY_NAME = "key-rotation-history.json"
@@ -331,7 +333,11 @@ def _finish_rotation(
         repository_id, repository_format, keys, new_key_id = _authenticate_plaintext(
             restic, repository, new_password, runner=runner
         )
-    except Exception:
+    except RepositoryAuthenticationFailed as error:
+        # Only Restic's "wrong password" says the new key doesn't open the backups. Anything else (a drive or Google Drive
+        # that stopped answering, a damaged file, a time limit) says nothing about it, so the change stays to be resumed.
+        if error.exit_code != RESTIC_WRONG_PASSWORD_EXIT:
+            raise
         active_password = load_secret(secret)
         if not secrets.compare_digest(active_password, old_password):
             raise RuntimeError("The interrupted rotation cannot safely restore the prior credential.")

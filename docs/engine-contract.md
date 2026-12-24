@@ -88,8 +88,8 @@ re-inspects readiness afterwards instead of reading a result file:
 | --- | --- | --- | --- | --- |
 | `credential_repair.py` | optional `--recovery-key-location`: rewrite the folder the recovery key names, nothing else | 0, 2, or a reason below | Yes | Yes (0, 2 only) |
 | `stale_lock_repair.py` | — | 0, 3 (locks remain), 2, or a reason below | Yes | Yes (0, 3, 2) |
-| `key_rotation.py` | — | 0, 3 (rolled back: the current keys are kept), 2, or a reason below | Yes | Yes (0, 3, 2) |
-| `anomaly_review.py` | `--expected-run-id`, `--expected-snapshot-id`, `--expected-evidence-sha256` (SHA-256 of `anomaly-pending.json` when it names that run, else of `last-success.json`) | 0, 2 | Yes, scope `anomaly_review_acknowledgement` | Yes, scope `offsite_promotion` |
+| `key_rotation.py` | — | 0, 3 (rolled back: the current keys are kept; resuming a change rolls it back only when Restic says the new key doesn't open the backups, exit 12, and keeps it to be resumed after any other failure), 2, or a reason below | Yes | Yes (0, 3, 2) |
+| `anomaly_review.py` (reads only the state folder: the backup location need not be there) | `--expected-run-id`, `--expected-snapshot-id`, `--expected-evidence-sha256` (SHA-256 of `anomaly-pending.json` when it names that run, else of `last-success.json`) | 0, 2 | Yes, scope `anomaly_review_acknowledgement` | Yes, scope `offsite_promotion` |
 
 The first three say why they stopped with the exit code, because their output is not read: 4 busy (another protected job, or
 Restic is running), 5 approved by another Windows account, 6 the saved password and the recovery key differ, 7 the installed

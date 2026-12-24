@@ -33,6 +33,7 @@ from restic_common import (
     DRIVE_FIXED,
     NO_PASSWORD_FLAG,
     RESTIC_LOCK_NAME,
+    RepositoryVolumeMismatch,
     anomaly_review_confirmed,
     canonical_windows_path,
     probe_repository_access,
@@ -44,6 +45,7 @@ from restic_common import (
     windows_volume_metadata,
 )
 from secret_store import (
+    load_secret,
     verify_protected_readonly_acl,
     verify_record_acl,
     verify_restricted_acl,
@@ -351,6 +353,32 @@ def backups_now_open_without_password(
         return False
 
 
+def recovery_key_problem(recovery_key: Path, error: Exception) -> str:
+    """What a failed recovery key check says, with the next step where the key itself is what is wrong.
+
+    A read that failed (a timeout, Restic ending with something other than "wrong password") gives no next step: a good
+    key must not be moved aside for it.
+    """
+    if not recovery_key.exists():
+        return "Your recovery key is missing. Open Rewindle Setup and choose Reinstall or repair, which writes it again."
+    if getattr(error, "exit_code", RESTIC_NO_MATCHING_KEY_EXIT) == RESTIC_NO_MATCHING_KEY_EXIT and not isinstance(
+        error, (OSError, subprocess.SubprocessError)
+    ):
+        return (
+            "Your recovery key is unsafe to use or doesn't open your backups. Move it somewhere else, then open Rewindle "
+            "Setup and choose Reinstall or repair, which writes a new one."
+        )
+    return "Your recovery key is missing, unsafe to use, or doesn't open your backups."
+
+
+def saved_password_differs(config: dict[str, Any], password: str) -> bool:
+    """True only when Rewindle's saved password can be read here and is another one than this."""
+    try:
+        return load_secret(Path(str(config.get("secret_file", "")))) != password
+    except Exception:
+        return False
+
+
 def add_check(
     checks: list[dict[str, Any]],
     check_id: str,
@@ -455,12 +483,25 @@ def inspect(
                 str(error),
             )
     else:
-        add_check(
-            checks,
-            "repository_storage",
-            "pass",
-            "Your backup location is on a local Windows (NTFS) drive, as set up.",
-        )
+        try:
+            validate_repository_volume(config)
+            add_check(
+                checks,
+                "repository_storage",
+                "pass",
+                "Your backup location is on a local Windows (NTFS) drive, as set up.",
+            )
+        except RepositoryVolumeMismatch as error:
+            add_check(
+                checks,
+                "repository_storage",
+                "fail",
+                "The drive holding your backups isn't the one Rewindle was set up with, so backups fail. If you moved them "
+                "to a new drive or reformatted it, open Rewindle Setup and choose Reinstall or repair.",
+                str(error),
+            )
+        except Exception as error:
+            add_check(checks, "repository_storage", "fail", "Rewindle couldn't check which drive holds your backups.", str(error))
 
     pending_transactions = [
         name
@@ -513,13 +554,17 @@ def inspect(
             checks,
             "recovery_bundle",
             "fail",
-            "Your recovery information needs repair."
-            if location_available or recovery_directory.is_dir()
-            else "Your recovery information is on the backup drive, so it can't be checked until the drive is connected.",
+            "Your recovery information needs repair. Open Rewindle Setup and choose Reinstall or repair. If it stops over "
+            f"missing or extra files, rename the {recovery_directory.name} folder and try again."
+            if location_available
+            else "Your recovery information needs repair."
+            if recovery_directory.is_dir()
+            else "Your recovery information is on the backup drive, so it can't be checked until Rewindle can reach that drive.",
             str(error),
         )
 
     active_auth: list[str] | None = None
+    keys_differ = False
     try:
         active_auth = credential_arguments(config, script_directory)
         repository_id, repository_format = authenticate(
@@ -567,6 +612,7 @@ def inspect(
                     environment=environment,
                     runner=runner,
                 )
+                keys_differ = saved_password_differs(config, password)
             finally:
                 environment.pop("RESTIC_PASSWORD", None)
                 password = ""
@@ -585,7 +631,16 @@ def inspect(
                     f"It names {recorded}.",
                 )
         except Exception as error:
-            add_check(checks, "recovery_key", "fail", "Your recovery key is missing, unsafe to use, or doesn't open your backups.", str(error))
+            add_check(checks, "recovery_key", "fail", recovery_key_problem(recovery_key, error), str(error))
+        # Both can open the backups and still differ (an earlier recovery key put back by hand). Rotate keys refuses that, so
+        # it has to show here, with the repair that puts it right.
+        passed = {check["id"]: check for check in checks if check["status"] == "pass"}
+        if keys_differ and "active_credential" in passed and "recovery_key" in passed:
+            passed["active_credential"].update(
+                status="warn",
+                summary="Rewindle's saved password opens your backups, but it isn't the one in your recovery key. "
+                "Choose Repair active credential.",
+            )
 
     try:
         usage = shutil.disk_usage(repository)

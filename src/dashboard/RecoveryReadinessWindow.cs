@@ -380,8 +380,9 @@ namespace ResticBackuper.Dashboard
             keyLocationEligible = !noPassword && !rotationJournalPending && CheckNeedsReview(report, "recovery_key");
             keyLocationButton.IsEnabled = keyLocationEligible && !inspecting;
             keyLocationButton.Visibility = keyLocationEligible ? Visibility.Visible : Visibility.Collapsed;
-            lockRepairEligible = report.ActiveLockCount.HasValue &&
-                report.ActiveLockCount.Value > 0 && CheckPassed(report, "active_credential");
+            // A warning on the saved password means it opens the backups but isn't the recovery key's: locks can still go.
+            lockRepairEligible = report.ActiveLockCount.HasValue && report.ActiveLockCount.Value > 0 &&
+                (CheckPassed(report, "active_credential") || CheckNeedsReview(report, "active_credential"));
             lockRepairButton.IsEnabled = lockRepairEligible && !inspecting;
             // An interrupted change can leave the saved password, the recovery key or a lock in any state, and resuming is
             // what puts them right, so it never waits for those checks.
@@ -419,7 +420,7 @@ namespace ResticBackuper.Dashboard
                         ? "Finishes the key change that was interrupted, and checks it."
                         : keyRotationEligible
                             ? "Creates a new recovery key and saved password, checks that both work, and keeps the old ones in case something goes wrong."
-                            : "Available only when your recovery key and saved password both work, no locks are left over, and no other change is unfinished.");
+                            : "Available only when your recovery key and saved password both work and match, no locks are left over, and no other change is unfinished.");
             }
             // A backup with a password is drilled with its recovery key, so that key has to check out; a backup without one has no key,
             // and what has to check out instead is that Rewindle can open it.
@@ -687,8 +688,8 @@ namespace ResticBackuper.Dashboard
                 this,
                 palette,
                 "Repair the active credential?",
-                "Rewindle will replace its saved password for this Windows account, once your recovery key is proven to open " +
-                    "your backups, so scheduled backups can open them again.",
+                "Rewindle will replace its saved password for this Windows account with the one in your recovery key, once " +
+                    "that key is proven to open your backups.",
                 new[]
                 {
                     "Only the saved password is replaced, and only after your recovery key has been checked.",
