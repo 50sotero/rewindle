@@ -277,7 +277,7 @@ class ContractMatchesTheScriptsTests(unittest.TestCase):
         )
         self.assertEqual(
             ["repository", "storage_mode", "repository_access", "existing_repository_access", "drivefs_my_drive_root", "sources",
-             "canary_source", "schedule", "vss", "minimum_free_bytes", "estimated_source_bytes"],
+             "canary_source", "schedule", "vss", "minimum_free_bytes", "estimated_source_bytes", "left_out"],
             list(plan["resolved"]),
         )
         phase, result = documents[1], documents[2]
