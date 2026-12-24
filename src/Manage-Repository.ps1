@@ -2208,7 +2208,9 @@ function Get-ResticCredentialArguments {
 }
 
 function Invoke-ResticCapture {
-    param([pscustomobject]$Validated, [string]$Repository, [string[]]$CommandArguments)
+    # -NoLock reads past a leftover lock: a Restic that was cut off leaves its lock behind, and Restic then refuses every
+    # command that takes one.
+    param([pscustomobject]$Validated, [string]$Repository, [string[]]$CommandArguments, [switch]$NoLock)
     $cache = Join-Path $stateRoot 'cache'
     # Restic's temporary files get their own protected folder next to its cache, so they never
     # mix with cached backup data.
@@ -2219,7 +2221,7 @@ function Invoke-ResticCapture {
     }
     $arguments = @('--repo', $Repository) + @(Get-ResticCredentialArguments -Validated $Validated) + @(
         '--cache-dir', $cache, '--retry-lock', '0s'
-    ) + $CommandArguments
+    ) + @(if ($NoLock) { '--no-lock' }) + $CommandArguments
     # Windows PowerShell 5.1 does not escape the quotes inside a native argument, so the password
     # command (quoted paths under "Program Files") reached Restic split into stray words. Build
     # the command line with the Windows quoting rules instead.
@@ -2269,8 +2271,9 @@ function Invoke-ResticCapture {
 }
 
 function Get-ResticIdentity {
-    param([pscustomobject]$Validated, [string]$Repository)
-    $configurationText = Invoke-ResticCapture -Validated $Validated -Repository $Repository -CommandArguments @('cat', 'config')
+    param([pscustomobject]$Validated, [string]$Repository, [switch]$NoLock)
+    $configurationText = Invoke-ResticCapture -Validated $Validated -Repository $Repository -NoLock:$NoLock `
+        -CommandArguments @('cat', 'config')
     $resticConfig = $configurationText | ConvertFrom-Json
     if ($null -eq $resticConfig -or $resticConfig.id -isnot [string] -or [string]::IsNullOrWhiteSpace([string]$resticConfig.id)) {
         throw 'Restic did not return a valid repository ID.'
@@ -2278,7 +2281,8 @@ function Get-ResticIdentity {
     $idList = [Collections.Generic.List[string]]::new()
     $recordsReadable = $true
     try {
-        $snapshotText = Invoke-ResticCapture -Validated $Validated -Repository $Repository -CommandArguments @('snapshots', '--json')
+        $snapshotText = Invoke-ResticCapture -Validated $Validated -Repository $Repository -NoLock:$NoLock `
+            -CommandArguments @('snapshots', '--json')
         $snapshots = $snapshotText | ConvertFrom-Json
         foreach ($snapshot in $snapshots) {
             $idProperty = $snapshot.PSObject.Properties['id']
@@ -2292,7 +2296,8 @@ function Get-ResticIdentity {
         # backups there are, so an unfinished move can still be repaired.
         if ($_.Exception.Message -notlike '*failed to load snapshot*') { throw }
         $recordsReadable = $false
-        $listText = Invoke-ResticCapture -Validated $Validated -Repository $Repository -CommandArguments @('list', 'snapshots')
+        $listText = Invoke-ResticCapture -Validated $Validated -Repository $Repository -NoLock:$NoLock `
+            -CommandArguments @('list', 'snapshots')
         foreach ($line in ($listText -split '\r?\n')) {
             if ($line -cmatch '^[0-9a-f]{64}$') { $idList.Add($line) }
         }
@@ -2807,7 +2812,7 @@ function Repair-PendingRebind {
         }
     }
     if ($null -eq $recoveryOnDrive) {
-        throw "Nothing was repaired: the drive that holds your backups isn't connected. Connect it, then choose Repair again. If the drive is lost or broken, uninstall Rewindle and run Setup again to start new backups on another drive."
+        throw "Nothing was repaired: the drive that holds your backups isn't connected. Connect it, then choose Repair again. If the drive is lost or broken, remove Rewindle from Windows Settings (Apps, Installed apps), answer y when it asks whether to remove it anyway, then run Setup again to start new backups on another drive."
     }
     if ((Get-FileSha256Hex -File $configPath) -ne $savedConfigHash) { Set-AtomicFileBytes -Target $configPath -Bytes $savedConfig }
     if ((Get-FileSha256Hex -File $runtimeManifestPath) -ne (Get-Sha256Hex -Bytes $savedManifest)) {
@@ -3030,7 +3035,9 @@ function Repair-PendingRelocation {
         $script:canonicalConfigHash = $savedCanonicalHash
     }
     [void](Get-ValidatedRecoveryBundle -Directory $oldRecovery -ExpectedRepository $oldRepository -ExpectedPlan $validatedOld)
-    $oldIdentity = Get-ResticIdentity -Validated $validatedOld -Repository $oldRepository
+    # Repair only reads with Restic, so it takes no lock: a move cut off during its check leaves the check's lock in the
+    # copy, which nothing else clears, and the copy is only about to be removed.
+    $oldIdentity = Get-ResticIdentity -Validated $validatedOld -Repository $oldRepository -NoLock
     $pendingJson = ($savedConfigJson | ConvertTo-Json -Depth 30 | ConvertFrom-Json)
     $pendingJson.repository = $pendingNew
     $pendingJson.repository_volume_serial = ([string]$journal.destination_volume_serial).ToUpperInvariant()
@@ -3150,7 +3157,7 @@ function Repair-PendingRelocation {
                 Assert-StageOwnershipMarker -Directory $candidate.Path -Journal $journal
             }
             elseif ($candidate.Kind -eq 'repository') {
-                $candidateIdentity = Get-ResticIdentity -Validated $validatedOld -Repository $candidate.Path
+                $candidateIdentity = Get-ResticIdentity -Validated $validatedOld -Repository $candidate.Path -NoLock
                 Assert-ResticIdentityEqual -Expected $oldIdentity -Actual $candidateIdentity
                 $candidateInventory = Get-TreeInventory -Root $candidate.Path `
                     -ResticLayout (Get-StageLayoutPolicy -StorageMode $pendingStorageMode) -OnHashed {
@@ -3427,7 +3434,9 @@ try {
             $recoveryPin = Open-PinnedDirectory -Path $newRecovery
             $bundle = Get-ValidatedRecoveryBundle -Directory $newRecovery -ExpectedRepository $validated.Repository `
                 -ExpectedPlan $validated
-            $foundIdentity = Get-ResticIdentity -Validated $validated -Repository $canonicalNew
+            # A lock left when the drive was pulled out can only be cleared once the settings name the new letter; the
+            # next backup does that.
+            $foundIdentity = Get-ResticIdentity -Validated $validated -Repository $canonicalNew -NoLock
             if ($null -ne $repositoryRecord -and
                 -not [string]::Equals($repositoryRecord.RepositoryId, $foundIdentity.RepositoryId, [StringComparison]::OrdinalIgnoreCase)) {
                 throw 'The folder you chose holds a different set of backups, so nothing was changed.'
@@ -3612,6 +3621,18 @@ try {
         Assert-NoOverlap -Candidate $stage -Other $newRecovery -Message 'Staging overlaps recovery destination'
     }
 
+    # Asked before the whole backup is read, which can take hours: a lock, a record that cannot be read and a location
+    # record of some other backup are all refused here.
+    $sourceIdentity = Get-ResticIdentity -Validated $validated -Repository $validated.Repository
+    # A copy would fail its check, after everything had been copied.
+    if (-not $sourceIdentity.RecordsReadable) {
+        throw 'Nothing was moved. The record of at least one backup in this folder cannot be read, so it may be damaged, and a copy could not be checked. You can still restore your other backups under Restore.'
+    }
+    if ($null -ne $repositoryRecord -and
+        -not [string]::Equals($repositoryRecord.RepositoryId, $sourceIdentity.RepositoryId, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The record of the current backup location belongs to a different backup, so nothing was moved. Run Rewindle Setup and choose reinstall or repair, then try again.'
+    }
+
     # Only Restic's own files are copied. A Google Drive folder keeps no permissions, so anything a program running as
     # the user drops into the current backup folder is left behind instead of being copied with administrator rights.
     $repositoryInventory = Get-TreeInventory -Root $validated.Repository -ResticLayout Skip -OnHashed {
@@ -3732,15 +3753,6 @@ try {
         updated_utc = [DateTime]::UtcNow.ToString('o')
     }
     Write-Journal -State copying
-    $sourceIdentity = Get-ResticIdentity -Validated $validated -Repository $validated.Repository
-    # A copy would fail its check, after everything had been copied.
-    if (-not $sourceIdentity.RecordsReadable) {
-        throw 'Nothing was moved. The record of at least one backup in this folder cannot be read, so it may be damaged, and a copy could not be checked. You can still restore your other backups under Restore.'
-    }
-    if ($null -ne $repositoryRecord -and
-        -not [string]::Equals($repositoryRecord.RepositoryId, $sourceIdentity.RepositoryId, [StringComparison]::OrdinalIgnoreCase)) {
-        throw 'The record of the current backup location belongs to a different backup, so nothing was moved. Run Rewindle Setup and choose reinstall or repair, then try again.'
-    }
     $copyStartedUtc = [DateTime]::UtcNow
     Write-Progress -Stage copying -Message 'Copying your backups and the recovery tools.' -Percent 10 -Cancellable $false
     # Each stage is held from its creation until it has its final name (see Open-PinnedDirectory), so every write below
