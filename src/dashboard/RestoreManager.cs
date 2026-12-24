@@ -960,7 +960,7 @@ namespace ResticBackuper.Dashboard
             if (action == "list_tree" && ok && exitCode == 0 && backendExitCode == 0)
             {
                 return RestoreManagerResult.SuccessTree(
-                    ParseTree(payload, snapshotId, planId, allowLegacyUnbound));
+                    ParseTree(payload, snapshotId, planId, allowLegacyUnbound, treePath));
             }
             if (action == "find_files" && ok && exitCode == 0 && backendExitCode == 0)
             {
@@ -1131,7 +1131,8 @@ namespace ResticBackuper.Dashboard
             IDictionary<string, object> payload,
             string snapshotId,
             string planId,
-            bool allowLegacyUnbound)
+            bool allowLegacyUnbound,
+            string treePath)
         {
             if (payload == null || ReadString(payload, "schema") !=
                     EngineProfile.Current.SnapshotTreeSchema ||
@@ -1151,12 +1152,20 @@ namespace ResticBackuper.Dashboard
                 throw new InvalidDataException("The snapshot tree belongs to another backup plan.");
             }
             List<RestoreTreeEntry> entries = new List<RestoreTreeEntry>();
+            string folder = (treePath ?? string.Empty).TrimEnd('/');
             foreach (object item in ReadItems(payload, "entries"))
             {
                 IDictionary<string, object> entry = item as IDictionary<string, object>;
                 if (entry == null)
                 {
                     throw new InvalidDataException("The snapshot tree contains a non-object entry.");
+                }
+                // `restic ls` also prints a record that describes the backup, and the listed folder itself. restore.py leaves
+                // both out, but the restore.py of an engine installed earlier passes on everything Restic printed.
+                if (ReadOptionalString(entry, "struct_type") == "snapshot" ||
+                    (folder.Length > 0 && string.Equals(ReadOptionalString(entry, "path"), folder, StringComparison.Ordinal)))
+                {
+                    continue;
                 }
                 string type = ReadOptionalString(entry, "type") ?? string.Empty;
                 if (type != "file" && type != "dir" && type != "symlink" && type != "socket" &&

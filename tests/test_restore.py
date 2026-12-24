@@ -615,7 +615,7 @@ class RestoreBackendTests(unittest.TestCase):
         self.assertEqual(payload["snapshot_id"], NEW_ID)
         self.assertEqual(payload["repository_id"], REPOSITORY_ID)
         self.assertEqual(payload["tree_path"], "C:\\Users")
-        self.assertEqual(payload["entries"][1]["name"], "Users")
+        self.assertEqual(payload["entries"][0]["name"], "Users")
         tree_commands = [args for args in self.read_log() if "ls" in args]
         self.assertEqual(len(tree_commands), 1)
         self.assertIn(NEW_ID, tree_commands[0])
