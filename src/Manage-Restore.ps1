@@ -159,6 +159,8 @@ $sessionConfigurationPollSeconds = 2
 $sessionNormalEnds = @('client_closed', 'client_disconnected', 'client_exited', 'idle_timeout', 'lifetime_expired',
     'config_changed', 'config_unreadable', 'restore_completed', 'connect_timeout')
 $sessionPipe = $null
+# The repository ID a listing of this run reported, so that a session's folder listings need not read it again.
+$listedRepositoryId = $null
 $sessionClientProcess = $null
 $sessionRequestId = $null
 $sessionProgressBroken = $false
@@ -586,11 +588,22 @@ function Initialize-ResultChannel {
     Assert-NormalDirectoryChain -Directory $resultRoot
     Assert-ResultAcl -Path $resultRoot -UserSid $currentSid
     foreach ($entry in Get-ChildItem -LiteralPath $resultRoot -Force) {
+        # A half-written file of a run that was stopped (power lost, a restart): one of the temporary names Write-ProtectedJson,
+        # restore.py's report and Windows' own file replacement use.
+        $leftover = $entry.Name -match ('^(\.restore-result-[0-9a-f]{32}\.tmp|\.[0-9a-f]{64}\.restore-report\.json\.[0-9a-f]{32}\.tmp|' +
+            '[0-9a-f]{64}\.json(\.progress\.json)?~RF[0-9a-f]+\.tmp)$')
         if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-            $entry.Name -notmatch '^[0-9a-f]{64}(\.json|\.json\.progress\.json|\.restore-report\.json)$') {
+            (-not $leftover -and $entry.Name -notmatch '^[0-9a-f]{64}(\.json|\.json\.progress\.json|\.restore-report\.json)$')) {
             throw "Protected restore-result directory contains an unexpected entry: $($entry.Name)"
         }
-        Assert-ResultAcl -Path $entry.FullName -UserSid $currentSid
+        if ($leftover) {
+            # Nothing ever reads it. A young one may belong to a manager that is still writing it.
+            if ($entry.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddHours(-1)) { try { [IO.File]::Delete($entry.FullName) } catch { } }
+            continue
+        }
+        # restore.py writes its report with the permissions it inherits from the folder, not protected ones of its own; only
+        # the run that asked for a report ever reads it, so one left behind is just removed.
+        if ($entry.Name -notmatch '\.restore-report\.json$') { Assert-ResultAcl -Path $entry.FullName -UserSid $currentSid }
         if ($entry.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddDays(-7)) { [IO.File]::Delete($entry.FullName) }
     }
     $expectedResult = Join-Path $resultRoot "$RequestNonce.json"
@@ -612,7 +625,6 @@ function Remove-OrphanedRestoreReports {
     # restore requests indefinitely.
     foreach ($entry in Get-ChildItem -LiteralPath $resultRoot -File -Force) {
         if ($entry.Name -notmatch '^[0-9a-f]{64}\.restore-report\.json$') { continue }
-        Assert-ResultAcl -Path $entry.FullName -UserSid $currentSid
         [IO.File]::Delete($entry.FullName)
     }
 }
@@ -1014,10 +1026,48 @@ function New-RestoreBackendEnvironment {
     return $environment
 }
 
+function Format-RestoreSize {
+    param([double]$Bytes)
+    if ($Bytes -ge 1GB) { return ('{0:N1} GB' -f ($Bytes / 1GB)) }
+    if ($Bytes -ge 1MB) { return ('{0:N0} MB' -f ($Bytes / 1MB)) }
+    return ('{0:N0} KB' -f ($Bytes / 1KB))
+}
+
+function Send-RestoreProgressLine {
+    # One line of a restore's standard output: restore.py's progress while Restic copies, then while it checks the copies.
+    # It is advisory, so a line that cannot be read or passed on is dropped and the restore goes on.
+    param([string]$Line)
+    if ($Line.Length -gt 4096 -or -not $Line.StartsWith('{"restore_progress":', [StringComparison]::Ordinal)) { return }
+    try {
+        $progress = ($Line | ConvertFrom-Json).restore_progress
+        if ([string]$progress.phase -ceq 'verifying') {
+            Write-ProgressResult -Stage verifying -Message 'Checking every restored file against the backup.' -Percent 95
+        }
+        elseif ([string]$progress.phase -ceq 'copying') {
+            Write-ProgressResult -Stage copying -Percent ([Math]::Min(99, [Math]::Max(1, [int]$progress.percent))) -Message (
+                'Copied {0:N0} of {1:N0} items ({2} of {3}).' -f [long]$progress.items_done, [long]$progress.items_total,
+                (Format-RestoreSize -Bytes $progress.bytes_done), (Format-RestoreSize -Bytes $progress.bytes_total))
+        }
+    }
+    catch { }
+}
+
+function Get-BackendFailureReason {
+    # The reason restore.py gave on its last line of output, or ''.
+    param([object]$Backend)
+    $lines = @(([string]$Backend.Stderr) -split '[\r\n]+' | Where-Object { $_.Trim().Length -gt 0 })
+    if ($lines.Count -eq 0) { return '' }
+    $last = $lines[$lines.Count - 1].Trim()
+    if (-not $last.StartsWith('RESTORE FAILED: ', [StringComparison]::Ordinal)) { return '' }
+    return $last.Substring('RESTORE FAILED: '.Length).Trim()
+}
+
 function Invoke-RestoreBackend {
     # -KillAfterSeconds (a file search): restore.py stops itself well before this; past it the manager ends it, and the
     # Windows job restore.py put itself in ends every Restic it started. The result then has TimedOut and no output.
-    param([string[]]$Arguments, [int]$KillAfterSeconds = 0)
+    # -Restore (a restore or drill): its result is the report, so its output is never too much to accept: progress is passed
+    # on as it comes and only the end of the error output is kept.
+    param([string[]]$Arguments, [int]$KillAfterSeconds = 0, [switch]$Restore)
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $pythonPath
     $start.Arguments = (($Arguments | ForEach-Object { ConvertTo-WindowsArgument -Value ([string]$_) }) -join ' ')
@@ -1035,8 +1085,15 @@ function Invoke-RestoreBackend {
     $process = [Diagnostics.Process]::new(); $process.StartInfo = $start
     try {
         if (-not $process.Start()) { throw 'Windows did not start the protected restore backend.' }
-        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
         $stderrTask = $process.StandardError.ReadToEndAsync()
+        if ($Restore) {
+            while ($null -ne ($line = $process.StandardOutput.ReadLine())) { Send-RestoreProgressLine -Line $line }
+            $process.WaitForExit()
+            $stderr = [string]$stderrTask.Result
+            if ($stderr.Length -gt 64KB) { $stderr = $stderr.Substring($stderr.Length - 64KB) }
+            return [pscustomobject]@{ ExitCode = $process.ExitCode; Stdout = ''; Stderr = $stderr; TimedOut = $false }
+        }
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
         if ($KillAfterSeconds -gt 0 -and -not $process.WaitForExit($KillAfterSeconds * 1000)) {
             try { $process.Kill() } catch { }
             $null = $process.WaitForExit(10000)
@@ -1513,6 +1570,7 @@ function Invoke-RestoreOperation {
             $arguments += @('--list-tree-json','--no-restic-lock','--snapshot',$canonicalSnapshotId)
             if ($allowLegacy) { $arguments += '--allow-legacy-unbound' }
             if ($canonicalTreePath) { $arguments += @('--tree-path',$canonicalTreePath) }
+            if ($listedRepositoryId) { $arguments += @('--repository-id',$listedRepositoryId) }
             Write-ProgressResult -Stage reading -Message 'Reading the selected snapshot folder.' -Percent 35
         }
         elseif ($requestAction -eq 'find_files') {
@@ -1543,10 +1601,12 @@ function Invoke-RestoreOperation {
             }
             else {
                 foreach ($include in $includes) { $arguments += @('--include',[string]$include) }
+                $arguments += '--progress'
                 Write-ProgressResult -Stage restoring -Message 'Restoring to the new location and verifying every restored file.' -Percent 25
             }
         }
-        $backend = Invoke-RestoreBackend -Arguments $arguments -KillAfterSeconds $(if ($requestAction -eq 'find_files') { $findKillSeconds } else { 0 })
+        $backend = Invoke-RestoreBackend -Arguments $arguments -KillAfterSeconds $(if ($requestAction -eq 'find_files') { $findKillSeconds } else { 0 }) `
+            -Restore:($requestAction -cin @('restore', 'restore_drill'))
         if (Test-BackendAskedForAPassword -Backend $backend -RepositoryAccess $configuration.RepositoryAccess) {
             # Nothing was restored. A report restore.py wrote is not read: it ended before it was bound to a backup.
             throw $backupsNowAskForAPasswordMessage
@@ -1556,6 +1616,8 @@ function Invoke-RestoreOperation {
             if ($backend.ExitCode -ne 0) { throw "Snapshot history query failed with exit code $($backend.ExitCode)." }
             $payload = ConvertFrom-BackendObject -Text $backend.Stdout -Description 'Snapshot history query'
             Assert-SnapshotListPayload -Payload $payload -Configuration $configuration
+            $repositoryId = [string](Get-OptionalProperty -Object $payload -Name 'repository_id')
+            if ($repositoryId -cmatch '^[0-9a-f]{16,128}$') { $script:listedRepositoryId = $repositoryId }
         }
         elseif ($requestAction -eq 'list_tree') {
             if ($backend.ExitCode -ne 0) { throw "Snapshot tree query failed with exit code $($backend.ExitCode)." }
@@ -1571,9 +1633,19 @@ function Invoke-RestoreOperation {
         }
         else {
             if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
+                $reason = Get-BackendFailureReason -Backend $backend
+                if ($reason) { throw $reason }
                 throw "Restore backend returned exit code $($backend.ExitCode) without a protected report."
             }
             $payload = (Read-BoundedJsonObject -File $reportPath -MaximumBytes 64KB -Description 'Protected restore report').Json
+            # restore.py stopped before it chose a backup (the backup location or Restic refused), so nothing was restored.
+            # Its report cannot be bound to a backup: nothing of it is used but the reason.
+            if ($backend.ExitCode -ne 0 -and [string]$payload.result -ceq 'error' -and
+                $null -eq (Get-OptionalProperty -Object $payload -Name 'snapshot_id') -and
+                -not [string]::IsNullOrWhiteSpace([string]$payload.error) -and
+                (Test-PathEqual -Left (Get-CanonicalLocalPath -Value ([string]$payload.target)) -Right $canonicalTarget)) {
+                throw [string]$payload.error
+            }
             Assert-RestoreReport -Payload $payload
             [IO.File]::Delete($reportPath); $script:reportPath = $null
             if ($backend.ExitCode -ne 0 -or [string]$payload.result -ne 'verified') {
