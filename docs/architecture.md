@@ -202,6 +202,17 @@ records the parent as `earlier_generation_parent` in `status.json`. A different
 exclusion list doesn't prevent it: Restic reads every file the parent doesn't
 hold, and a parent never decides what is backed up.
 
+With an earlier backup to build on, Restic is told not to count the files first
+(`--no-scan`), and the dashboard estimates progress from earlier runs. A first
+backup has nothing to estimate from, so there Restic counts them and reports a
+percentage.
+
+A run that fails before it can write its own record (a missing program file, a
+damaged configuration, an unfinished protected change) still leaves a failed
+`status.json` and a log, because the task launcher starts it without a window.
+It keeps the plan identity the replaced status named. After a later step fails,
+the drives are looked at again, so a pulled or full drive is recorded as that.
+
 After a run is verified, and before its finish time is taken,
 it adds up the size of the repository folder and records it as
 `repository_bytes_after` in `status.json` and `last-success.json`, for the
@@ -872,8 +883,11 @@ engine profile have no clean-up. The requests, records and checks are in
   cancelled leaves it running: it answers Windows' question itself and closes
   only once the session really ends.
 - A large destructive change anomaly can complete as a verified local snapshot
-  while remaining held for explicit review. Acknowledgement is bound to the
-  exact plan, generation, snapshot, and evidence and never alters snapshots.
+  while remaining held for explicit review. The question is kept in
+  `anomaly-pending.json` until the person confirms it, so a later backup, which
+  compares itself with the changed files and finds nothing unusual, does not
+  clear it. Acknowledgement is bound to the plan, repository, snapshot and
+  evidence and never alters snapshots.
   The hold gates future destructive maintenance only; it cannot pause upload
   from a repository that is already live below the DriveFS mount.
 - A cooperative cancellation leaves every prior snapshot intact, never updates

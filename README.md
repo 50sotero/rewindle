@@ -101,7 +101,8 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
 - Protected folders: **Add folder** checks a folder before it is saved;
   removing one stops future backups of it and keeps its old snapshots.
 - An unusually large set of deletions or changes is held for **Review
-  changes**. Reviewing never deletes or rewrites a snapshot.
+  changes**, and stays held until you confirm it, however many backups run
+  meanwhile. Reviewing never deletes or rewrites a snapshot.
 
 ### Activity
 
