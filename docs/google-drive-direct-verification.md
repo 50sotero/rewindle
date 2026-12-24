@@ -301,6 +301,31 @@ Files runtime; an arbitrary helper is rejected. Independently compare the
 rclone executable hash with the checksum published for the build you reviewed
 before running the command.
 
+Before the assets are put in place, the installer proves that the saved password
+opens the configuration and that its sign-in reaches the backup: it lists the top
+of the backup folder in Google Drive, read-only, and requires the repository's
+`config` file there. So this PC has to be online, and Google Drive for desktop
+has to have uploaded the backup. If the test fails, the installer says why
+(a wrong password, a sign-in Google no longer accepts, a folder that isn't in
+this account's Drive, or no answer) and nothing is set up.
+
+### Set up the check again
+
+To replace the assets (a new rclone, a new or renewed sign-in, a new
+configuration password, another Google account), run the command above with
+`-ReplaceAssets` added after `-ProvisionAssets`. The new assets are copied and
+tested first. The installer then renames the folder that was there to
+`ResticBackuperCloudVerification.replaced-<UTC time>-<id>` beside it, puts the
+new one in its place and registers the task. It refuses while the check, a
+backup or another protected change is running, and if anything fails, the earlier
+assets stay (or are put back). Its output names the renamed folder in
+`replaced_assets_folder`; delete it once a check has worked. The new assets hold
+no earlier result, so the dashboard shows the copy as not checked until the next
+run.
+
+To stop using the check, delete the task `ResticBackuperGoogleDriveSync` in Task
+Scheduler and the folder `C:\ProgramData\ResticBackuperCloudVerification`.
+
 Updating Rewindle removes the verification task and keeps the protected assets.
 Afterwards, register the task again from a same-user elevated Windows
 PowerShell 5.1 session, without `-ProvisionAssets` or any of the sources:
@@ -337,10 +362,11 @@ release builds with CRLF):
   a new `evidence\password-helper-<UTC time>-<id>` folder under the assets
   root;
 - a helper no Rewindle shipped, or assets set up by a newer Rewindle, are
-  refused, and nothing changes. For a helper no Rewindle shipped, rename the
-  assets folder that the message names, from an elevated window, then provision
-  the check again as described above. For assets set up by a newer Rewindle,
-  install that version or a later one, then register the task again.
+  refused, and nothing changes. For a helper no Rewindle shipped, set the check
+  up again with `-ReplaceAssets` (see above), or rename the assets folder that
+  the message names, from an elevated window, then provision the check again.
+  For assets set up by a newer Rewindle, install that version or a later one,
+  then register the task again.
 
 The two files are replaced while the task installer holds the run lock, so no
 backup or check runs meanwhile, and each in a single rename. If a backup or the
@@ -391,10 +417,11 @@ restore bound to the latest successful backup.
   that reaches Google only through a proxy set in those variables cannot run
   it.
 - Updating rclone, changing its encrypted configuration, rotating the
-  configuration password, changing accounts, or changing the remote requires a
-  reviewed reprovisioning procedure. Registering the task again replaces only
-  the password helper and its manifest record, as described above, and keeps
-  the replaced copies; nothing else in the protected assets is overwritten.
+  configuration password, changing accounts, or changing the remote means
+  setting the check up again with `-ReplaceAssets`. Registering the task again
+  replaces only the password helper and its manifest record, as described above,
+  and keeps the replaced copies; nothing else in the protected assets is
+  overwritten.
 - An exact API inventory and direct restore prove that the verified repository
   generation was readable from Google Drive at that time. They do
   not make the provider account immutable or offline.
