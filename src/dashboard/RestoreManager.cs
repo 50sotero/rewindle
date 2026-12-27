@@ -1115,7 +1115,7 @@ namespace ResticBackuper.Dashboard
                 {
                     return RestoreManagerResult.PartialRestore(
                         report,
-                        Sanitize(DescribeResticFailure(error ?? report.ErrorMessage, report)),
+                        SanitizeAnswer(DescribeResticFailure(error ?? report.ErrorMessage, report), action),
                         exitCode,
                         historyRecorded,
                         Sanitize(historyError));
@@ -1123,9 +1123,9 @@ namespace ResticBackuper.Dashboard
             }
             if (!ok && exitCode != 0)
             {
-                // A search's refusals keep the service's words, which the window reads (see SanitizeAnswer).
-                return RestoreManagerResult.Failure(
-                    action == "find_files" ? SanitizeAnswer(error, action) : Sanitize(error), exitCode);
+                // A search's refusals keep the service's words, which the window reads, and a restore's never say nothing changed
+                // (see SanitizeAnswer).
+                return RestoreManagerResult.Failure(SanitizeAnswer(error, action), exitCode);
             }
             return RestoreManagerResult.Failure(
                 "Rewindle could not confirm the result of this step. Try again.",
