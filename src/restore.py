@@ -4040,7 +4040,9 @@ class ChangeSummary:
         """One change as `restic diff` names it: a folder's path ends with "/", "+" was added, "-" removed, "M" has
         other contents and "T" is another kind of item now."""
         if path.endswith("/"):
-            return
+            if "T" not in modifier:
+                return
+            path = path[:-1]  # a folder took the place of a file, and restic lists this line alone for both
         if modifier in ("+", "-"):
             kind = 0 if modifier == "+" else 2
         elif "M" in modifier or "T" in modifier:

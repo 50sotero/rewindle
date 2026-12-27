@@ -437,8 +437,8 @@ most 300 seconds from its own start (the broker kills it at 330). `restic diff` 
 read and still exits 0, saying so only in an `error:` line on stderr: any such line fails the request, and no counts are
 returned. The answer is `<P>.ChangeSummary.v1`: `binding` (plan), `from_snapshot_id`,
 `to_snapshot_id`, `from_time`, `to_time`, `complete` (false when the time ran out, so the counts are of the part compared),
-`added`, `changed`, `removed` (files and other items, not folders; `changed` is other contents or another kind of item, and
-what a folder held is not listed when something else took its name),
+`added`, `changed`, `removed` (files and other items, not folders; `changed` is other contents or another kind of item; when
+a folder takes a file's name, or a file a folder's, restic lists that one change and nothing of what the folder holds),
 `folders` (at most 30, most changes first, each `path` with its three counts, two levels below a protected folder, or one when
 that would list more), `more_folders`, and `examples` (at most 10 paths of each kind). The dashboard does not start one while
 Windows catches up on a missed backup or in the eight minutes before a scheduled one, because a backup that finds the run
