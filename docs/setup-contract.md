@@ -61,7 +61,10 @@ and `-ExpectedUserSid` are accepted and ignored. `-ProgressPath` is refused.
 
 * **No changes, no prompts, no downloads, no elevation.** The plan runs the same validation functions as a real install
   (they are shared code in `Install-ResticBackuper.ps1`) but never calls the ones that create, write, install or register
-  anything. The only thing it writes is `-PlanOutput`. (Windows itself may refresh its certificate cache, or fetch a
+  anything. The only thing it writes is `-PlanOutput`. It runs a program of the bundle in one case only: for backups a
+  PC with no plan record would take over, the initializer lists their plans for `backups_from_another_pc`
+  (`--inspect-backups` without `--report`, which writes nothing), after the payload has passed its check and never from an
+  elevated plan. (Windows itself may refresh its certificate cache, or fetch a
   missing intermediate certificate, while the Microsoft signature of `powershell.exe` and `icacls.exe` is verified; that is
   outside the script.)
 * **Exit code 0 whenever the plan document was written, even if `ok` is false.** Non-zero only when no plan could be
@@ -270,6 +273,7 @@ below, and the console shows the text the installer has always shown for it.
 | --- | --- | --- |
 | `repository_on_system_disk` | repository | The repository is on the Windows drive, or on another partition of the same physical disk. |
 | `repository_exists` | repository | The folder already holds a Rewindle repository. Setup reuses it and keeps its snapshots. |
+| `backups_from_another_pc` | repository | The plan of the newest backup is the one this install takes over (no plan record on this PC, section 2.9), and that backup was made by a PC with another name: "The newest backup here was made by another PC, `<name>`, on `<date and time>`. This PC takes its place, so Rewindle on `<name>` must no longer back up to this folder." A warning only, since a replaced PC is the usual case. Raised when the backups can be opened here (the recovery key, the saved password, or no password), and never by an elevated plan, when the listing takes too long or fails, or when the backup names no PC. |
 | `repository_low_free_space` | repository | The folder already holds backups and its drive has less than `-MinimumFreeGiB` free. Setup connects to them; no backup runs until there is more free space. |
 | `onedrive_folders_left_out` | sources | One or more of the standard folders are kept by OneDrive and are left out of `defaults.sources`. The message names them. |
 | `repository_access_differs` | repository | `-RepositoryAccess` contradicts how the backups already in the folder are recorded (`resolved.existing_repository_access`): "The backups in this location were made without a password. If they still open without one, Setup stops before changing anything. Choose no password to continue them, or choose another location." (for backups made with a password: "The backups in this location were made with a password. If they still need one, Setup stops before changing anything. Choose a password to continue them, or choose another location."). An install with that choice stops before changing anything when the backups still open the recorded way, with `repository_access_mismatch` (section 3.5); backups switched by hand since the records were written go on. Only a given parameter raises it; nothing is ever switched. |
@@ -372,7 +376,8 @@ this:
 * **The backup plan.** After the program files are in place, the initializer lists the plans of the backups
   (`--inspect-backups`, with the key, with the password stored on this PC, or without a password for backups that have
   none). A PC with no plan record of its own takes the plan of the newest backup, in the generation after its highest, so
-  Rewindle lists every earlier day and the first backup starts a new generation. That is a new or reset PC, and also a
+  Rewindle lists every earlier day and the first backup starts a new generation. When a PC with another name made that
+  backup, the plan and the install warn (`backups_from_another_pc`) that it must no longer back up there. That is a new or reset PC, and also a
   reinstall before the first backup, or another try after an install that failed once it had stored the password (only a
   backup writes the record). A PC that kept its own plan goes on with it; with a key, in the generation after the highest one
   among the backups when that is higher, and backups that hold other plans and not this PC's are refused
@@ -469,7 +474,7 @@ Result line, **always the last line**, written even when the install fails or is
 | `dashboard_executable` | The dashboard program, or null with `-SkipDashboard` or on failure. |
 | `version` | The installed version, or null when unknown. |
 | `repository_access` | `password` or `no_password`: how the backups are opened. Null on a failure that happened before it was known (or while it is still to be asked of the backups), and a wizard treats null as "has a password". A wizard drops its recovery key page only when this is exactly `no_password`. |
-| `warnings` | `[{ "code", "message" }]` for non-fatal problems: `dashboard_autostart_failed`, `first_backup_not_started`, `recovery_key_not_readable_by_user`, `unfinished_change_set_aside`, `google_drive_check_not_scheduled` (a Google Drive backup whose nightly check had its assets kept could not have the check scheduled again; see the guide to Google Drive). |
+| `warnings` | `[{ "code", "message" }]` for non-fatal problems: `dashboard_autostart_failed`, `first_backup_not_started`, `recovery_key_not_readable_by_user`, `unfinished_change_set_aside`, `backups_from_another_pc` (as in a plan, raised when the install takes the plan over), `google_drive_check_not_scheduled` (a Google Drive backup whose nightly check had its assets kept could not have the check scheduled again; see the guide to Google Drive). |
 
 If the process is killed, no result line can be written: treat a missing result line together with a non-zero exit code
 (or a missing process) as a failed, interrupted setup.

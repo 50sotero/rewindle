@@ -585,8 +585,8 @@ function New-PythonChildEnvironment {
     # from the user's profile (HKCU\Environment included), which any program the user runs can change without approval,
     # and Python and the Restic it starts read settings from it. So nothing is inherited: the Windows values come from the
     # Windows API, and LOCALAPPDATA is the user's local application-data folder as Windows reports it (the Google Drive
-    # cache check needs it). TEMP and TMP are the folder only administrators can change that this install made for its
-    # temporary files once elevated (see Use-ProtectedTemporaryFolder), when one is given.
+    # cache check needs it). TEMP and TMP are the folder given: once elevated, the one only administrators can change that
+    # this install made for its temporary files; for a plan's look at the backups, the account's own.
     param([string]$TemporaryDirectory)
     $system = [Environment]::SystemDirectory
     $windows = [IO.Directory]::GetParent($system).FullName
@@ -3620,6 +3620,91 @@ function Get-InstallationConflicts {
     return $conflicts
 }
 
+# The arguments for the initializer of the program folder $ProgramRoot (the installed one, or the bundle's for a plan) to
+# list the plans of the backups already in the folder, or $null when nothing here can open them. They are opened with the
+# recovery key given for them, else with the password saved on this PC, else without one (backups that have none). A plan
+# may not know yet which way they open.
+function Get-BackupInspectionArguments {
+    param([Parameter(Mandatory)][string]$ProgramRoot)
+    $arguments = @('-I', '-S', '-B', (Join-Path $ProgramRoot 'initialize_repository.py'), '--inspect-backups',
+        '--repository', $repositoryPath, '--restic', (Join-Path $ProgramRoot 'restic.exe'))
+    if ($script:repositoryAccessMode -ceq 'no_password') { return $arguments }
+    if ($invocationParameters.ContainsKey('RecoveryKeyFile')) {
+        return $arguments + @('--recovery-key-file', $RecoveryKeyFile, '--secret-file', $secretFile, '--profile-key', $recoveryKey)
+    }
+    if (Test-Path -LiteralPath $secretFile -PathType Leaf) {
+        return $arguments + @('--secret-file', $secretFile, '--profile-key', $recoveryKey)
+    }
+    if ($script:repositoryAccessMode -ceq 'password') { return $null }
+    return $arguments
+}
+
+# What to say when the plan this PC is about to take over was last backed up to by a PC with another name: two PCs on one
+# plan would mix their backups in lists, clean-up and warnings. Never more than a warning, since a replaced PC is the usual
+# case. Returns $null when the name is this PC's, or when there is none.
+function Get-OtherPcMessage {
+    param([Parameter(Mandatory)][object]$Plan)
+    $property = $Plan.PSObject.Properties['latest_host']
+    $name = if ($null -ne $property) { ([string]$property.Value).Trim() } else { '' }
+    if (-not $name -or [string]::Equals($name, [Environment]::MachineName, [StringComparison]::OrdinalIgnoreCase)) {
+        return $null
+    }
+    $when = ''
+    try {
+        $made = [DateTimeOffset]::Parse([string]$Plan.latest_time, [Globalization.CultureInfo]::InvariantCulture).ToLocalTime()
+        $when = ', on ' + $made.ToString("d MMMM yyyy 'at' HH:mm", [Globalization.CultureInfo]::InvariantCulture)
+    }
+    catch { }
+    return "The newest backup here was made by another PC, $name$when. This PC takes its place, so Rewindle on $name must no longer back up to this folder."
+}
+
+# For a plan: the look the install takes at backups it takes over, made with the bundle's own program, so that Review can
+# say whose they are before anything changes. It only reads (the initializer writes nothing without a report file). Never
+# in an elevated process, which must not run a program from the bundle's folder, and never a reason to fail a plan.
+function Get-PlanOtherPcMessage {
+    if (-not $repositoryPreviouslyInitialized -or $null -ne $preservedPlan -or $null -eq $payloadManifest -or
+        (Test-Administrator)) {
+        return $null
+    }
+    try {
+        $arguments = Get-BackupInspectionArguments -ProgramRoot $payloadRoot
+        if ($null -eq $arguments) { return $null }
+        $start = [Diagnostics.ProcessStartInfo]::new()
+        $start.FileName = Join-Path $payloadRoot 'Python\python.exe'
+        $start.Arguments = (@($arguments | ForEach-Object { Quote-ProcessArgument ([string]$_) }) -join ' ')
+        $start.WorkingDirectory = $systemDirectory
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.EnvironmentVariables.Clear()
+        $environment = New-PythonChildEnvironment -TemporaryDirectory ([IO.Path]::GetTempPath())
+        foreach ($name in @($environment.Keys)) {
+            $start.EnvironmentVariables[[string]$name] = [string]$environment[$name]
+        }
+        $process = [Diagnostics.Process]::Start($start)
+        try {
+            $output = $process.StandardOutput.ReadToEndAsync()
+            $null = $process.StandardError.ReadToEndAsync()
+            # The initializer gives up on Restic sooner than this.
+            if (-not $process.WaitForExit(60000)) {
+                $process.Kill()
+                return $null
+            }
+            if ($process.ExitCode -ne 0) { return $null }
+            $plans = @(([string]$output.Result | ConvertFrom-Json).plans)
+        }
+        finally {
+            $process.Dispose()
+        }
+        if ($plans.Count -eq 0) { return $null }
+        return Get-OtherPcMessage -Plan $plans[0]
+    }
+    catch {
+        return $null
+    }
+}
+
 # Warnings the installer can raise; a finding with no console text is reported only to a plan.
 function Get-InstallWarnings {
     $warnings = @()
@@ -3671,6 +3756,10 @@ function Get-InstallWarnings {
             -Path $repositoryPath
         $finding.console = $null
         $warnings += $finding
+    }
+    $otherPc = Get-PlanOtherPcMessage
+    if ($otherPc) {
+        $warnings += New-InstallFinding -Code 'backups_from_another_pc' -Field 'repository' -Message $otherPc -Path $repositoryPath
     }
     # With the program files still there, the installed Rewindle can finish it; nothing is set aside until they are gone.
     if (-not (Test-ProgramFilesPresent)) {
@@ -4188,17 +4277,10 @@ function Get-ExistingBackupPlan {
     $withKey = $withPassword -and $invocationParameters.ContainsKey('RecoveryKeyFile')
     # A PC with a plan record keeps that plan; only with a recovery key, which another PC may have used, is its generation looked up.
     if ($null -ne $preservedPlan -and -not $withKey) { return $null }
-    $withSaved = $withPassword -and -not $withKey
-    if ($withSaved -and -not (Test-Path -LiteralPath $secretFile -PathType Leaf)) { return $null }
+    $arguments = Get-BackupInspectionArguments -ProgramRoot $installRoot
+    if ($null -eq $arguments) { return $null }
     $report = Join-Path $script:protectedTemporaryFolder 'existing-backups.json'
-    $arguments = @('-I', '-S', '-B', $initializer, '--inspect-backups', '--repository', $repositoryPath,
-        '--restic', (Join-Path $installRoot 'restic.exe'), '--report', $report)
-    if ($withKey) {
-        $arguments += @('--recovery-key-file', $RecoveryKeyFile, '--secret-file', $secretFile, '--profile-key', $recoveryKey)
-    }
-    elseif ($withSaved) {
-        $arguments += @('--secret-file', $secretFile, '--profile-key', $recoveryKey)
-    }
+    $arguments += @('--report', $report)
     $inspectExit = Invoke-ProtectedPython -Python $python -WorkingDirectory $installRoot `
         -TemporaryDirectory $script:protectedTemporaryFolder -Arguments $arguments
     if ($inspectExit -ne 0) {
@@ -4210,6 +4292,12 @@ function Get-ExistingBackupPlan {
     $plans = @((Get-Content -LiteralPath $report -Raw | ConvertFrom-Json).plans)
     if ($plans.Count -eq 0) { return $null }
     if ($null -eq $preservedPlan) {
+        # Review said this already for a wizard; an install from the console is told here, before the configuration is written.
+        $otherPc = Get-OtherPcMessage -Plan $plans[0]
+        if ($otherPc) {
+            Write-Warning $otherPc
+            Add-InstallWarning -Code 'backups_from_another_pc' -Message $otherPc
+        }
         return [pscustomobject]@{ plan_id = [string]$plans[0].plan_id; config_generation = [long]$plans[0].highest_generation + 1 }
     }
     # This PC has a plan of its own, and the engine refuses any other while its state is kept.

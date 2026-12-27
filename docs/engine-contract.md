@@ -674,14 +674,17 @@ it, and `repository.json` says `secret_created`. Nothing is stored after a refus
 
 `--inspect-backups --repository <path> --restic <restic.exe> --report <new file>` is exclusive with `--config`,
 `--commit-recovery-key` and `--detect-access`, loads no configuration and only reads the backups (`snapshots --json
---no-lock`, its cache beside the report, 15-minute limit for each Restic call). When that listing ends with exit 1, as
+--no-lock`, its cache beside the report, 15-minute limit for each Restic call). Without `--report` it is Setup's plan
+looking: the same JSON is printed on stdout, nothing is written (`--no-cache`), the listing is given 45 seconds, and the
+two follow-ups below (unreadable records, and the differing saved password) are left to the install. When that listing ends with exit 1, as
 Restic 0.20.0 does over one record it cannot read, the records it can read are listed as `restore.py` lists them
 (`list snapshots`, then batches) and the plans are theirs; it is refused only when none can be read. It opens them with `--recovery-key-file`, which needs
 `--secret-file` and `--profile-key` and applies the checks above (a saved password that differs from the key's must still
 open the backups, else 10; one that can't be decrypted counts as none); with the stored password of `--secret-file` (when it
 can't be decrypted, with that of the key at `--profile-key`, from which the install writes it again; 6 when neither can be
 read or the one tried does not open them); or, with neither, with `--insecure-no-password`. The report is
-`{"schema_version": 1, "plans": [{"plan_id", "highest_generation"}]}`, the plan of the newest backup first; backups without
+`{"schema_version": 1, "plans": [{"plan_id", "highest_generation", "latest_host", "latest_time"}]}`, the plan of the newest
+backup first, with the host name and time of its newest backup (null when the record has none); backups without
 plan tags name no plan. Exit 0 when written, otherwise 6, 8, 9 or 10 (`docs/setup-contract.md`, section 2.9, says what the
 installer does with them).
 
