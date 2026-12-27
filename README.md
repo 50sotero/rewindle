@@ -162,9 +162,12 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
   keys**, finish an interrupted key change, and update a recovery key that still
   names the folder your backups were moved from. After a key change, replace the
   copy of the recovery key you keep away from this PC (**Show recovery key**
-  opens the new one). Settings also shows where the key was saved. If a folder
-  change or key change stopped part-way, backups pause and Protection says what
-  to do. Backups made without a password have no credential or recovery key,
+  opens the new one). A key change leaves the earlier key working; to retire one
+  that was seen or lost, see
+  [Retiring an old or leaked recovery key](SECURITY.md#retiring-an-old-or-leaked-recovery-key).
+  Settings also shows where the key was saved. If a folder change or key change
+  stopped part-way, backups pause and Protection says what to do. Backups made
+  without a password have no credential or recovery key,
   so for them there is no key row and no credential repair or key rotation,
   and the drill restores its sample with no key (see
   [Backups without a password](#backups-without-a-password)).
