@@ -819,4 +819,5 @@ sleep and nothing more: it wakes nothing, lets the screen turn off, and does not
 Modern Standby PC on battery, Windows ends such a request 5 minutes after the sleep timeout. The Google Drive check holds it
 while it works. While it waits (for Google Drive for desktop, the network, a backup, the run lock or an upload) it looks at
 the power source every time it sleeps, at most 30 seconds apart, and holds the request only on mains power
-(`GetSystemPowerStatus` `ACLineStatus` 1).
+(`GetSystemPowerStatus` `ACLineStatus` 1). Time the PC spent asleep does not count towards the limit of a single wait (a
+round of one that took a minute longer than its pause), though it does towards the check's 11 hours.

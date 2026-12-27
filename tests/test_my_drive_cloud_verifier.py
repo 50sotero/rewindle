@@ -743,6 +743,7 @@ class MyDriveCloudVerifierWaitTests(unittest.TestCase):
                         SCRIPT,
                         "Assert-NormalFile",
                         "Get-RemainingMilliseconds",
+                        "Get-DeadlineAfterSleep",
                         "Format-PlainDuration",
                         "New-CheckFailureDetail",
                         "Stop-Check",
@@ -798,6 +799,7 @@ class MyDriveCloudVerifierWaitTests(unittest.TestCase):
                 powershell_functions(
                     SCRIPT,
                     "Get-RemainingMilliseconds",
+                    "Get-DeadlineAfterSleep",
                     "Get-PowerNativeMethods",
                     "Set-CheckAwake",
                     "Wait-Until",
@@ -892,6 +894,7 @@ class MyDriveCloudVerifierWaitTests(unittest.TestCase):
                         SCRIPT,
                         "Read-Utf8Json",
                         "Get-RemainingMilliseconds",
+                        "Get-DeadlineAfterSleep",
                         "Get-PowerNativeMethods",
                         "Set-CheckAwake",
                         "Wait-Until",
@@ -942,6 +945,7 @@ class MyDriveCloudVerifierWaitTests(unittest.TestCase):
                     powershell_functions(
                         SCRIPT,
                         "Get-RemainingMilliseconds",
+                        "Get-DeadlineAfterSleep",
                         "Get-PowerNativeMethods",
                         "Set-CheckAwake",
                         "Wait-Until",

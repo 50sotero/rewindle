@@ -162,8 +162,8 @@ limits, for what it needs:
 The check asks Windows not to sleep on its own while it works. While it only
 waits, as in the five cases above, it asks that only on mains power, and looks
 again during the wait: on battery the PC sleeps as it normally would, and the
-check goes on when it wakes. Time asleep still counts towards the check's own
-11 hours.
+check goes on when it wakes. Time asleep doesn't count against how long it waits
+for any one of them, but it still counts towards the check's own 11 hours.
 
 Each Restic, rclone and Python step then has a deadline sized from the
 repository, measured from its folder listing alone: a fixed allowance plus one

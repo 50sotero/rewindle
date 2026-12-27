@@ -795,6 +795,31 @@ function Get-RemainingMilliseconds {
     return [int][Math]::Max(0, [Math]::Min([double][int]::MaxValue, $milliseconds))
 }
 
+function Get-DeadlineAfterSleep {
+    # A wait's deadline, moved on by the time the PC slept since the last look. On battery a waiting check lets the PC
+    # sleep, and that time is not the wait's: without this, the one look after waking would be the last. A round that took
+    # a minute longer than its pause counts as sleep. Never moved past the check's own deadline.
+    param(
+        [Parameter(Mandatory)] [DateTime]$DeadlineUtc,
+        [Parameter(Mandatory)] [DateTime]$LastLookUtc,
+        [Parameter(Mandatory)] [double]$PauseMilliseconds
+    )
+
+    $slept = ([DateTime]::UtcNow - $LastLookUtc).TotalMilliseconds - $PauseMilliseconds
+    if ($slept -lt 60000) {
+        return $DeadlineUtc
+    }
+    $later = $DeadlineUtc.AddMilliseconds($slept)
+    $checkDeadline = Get-Variable -Name 'checkDeadlineUtc' -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+    if ($checkDeadline -is [DateTime] -and $later -gt $checkDeadline) {
+        $later = $checkDeadline
+    }
+    if ($later -lt $DeadlineUtc) {
+        return $DeadlineUtc
+    }
+    return $later
+}
+
 function Get-NativeProcessTree {
     # The processes that this one started, and the ones they started, as exact process IDs with their start times.
     # Windows gives the ID of a process that has exited to new processes, so a process counts as a child only when it
@@ -1139,11 +1164,15 @@ function Enter-ProtectedRunLockWhenFree {
     )
 
     $waitStartedUtc = [DateTime]::UtcNow
+    $lookedUtc = $waitStartedUtc
+    $pause = 0
     while ($true) {
         $stream = Enter-ProtectedRunLock -Path $Path
         if ($null -ne $stream) {
             return $stream
         }
+        $DeadlineUtc = Get-DeadlineAfterSleep -DeadlineUtc $DeadlineUtc -LastLookUtc $lookedUtc -PauseMilliseconds $pause
+        $lookedUtc = [DateTime]::UtcNow
         $remaining = Get-RemainingMilliseconds -DeadlineUtc $DeadlineUtc
         if ($remaining -le 0) {
             Stop-Check `
@@ -1157,9 +1186,8 @@ function Enter-ProtectedRunLockWhenFree {
                 -NextStep 'Open Activity to see whether a backup is stuck. Rewindle checks again tonight.'
         }
         Set-CheckAwake -Waiting
-        [System.Threading.Thread]::Sleep(
-            [int][Math]::Min([double]$remaining, $PollSeconds * 1000)
-        )
+        $pause = [int][Math]::Min([double]$remaining, $PollSeconds * 1000)
+        [System.Threading.Thread]::Sleep($pause)
     }
 }
 
@@ -1540,25 +1568,29 @@ function Assert-RecordableEvidenceFolder {
 }
 
 function Wait-Until {
-    # Polls the condition until it holds ($true) or the deadline passes ($false).
+    # Polls the condition until it holds ($true) or the deadline passes ($false). Time the PC slept doesn't count towards
+    # it (see Get-DeadlineAfterSleep).
     param(
         [Parameter(Mandatory)] [scriptblock]$Condition,
         [Parameter(Mandatory)] [DateTime]$DeadlineUtc,
         [Parameter(Mandatory)] [double]$PollSeconds
     )
 
+    $lookedUtc = [DateTime]::UtcNow
+    $pause = 0
     while ($true) {
         if ([bool](& $Condition)) {
             return $true
         }
+        $DeadlineUtc = Get-DeadlineAfterSleep -DeadlineUtc $DeadlineUtc -LastLookUtc $lookedUtc -PauseMilliseconds $pause
+        $lookedUtc = [DateTime]::UtcNow
         $remaining = Get-RemainingMilliseconds -DeadlineUtc $DeadlineUtc
         if ($remaining -le 0) {
             return $false
         }
         Set-CheckAwake -Waiting
-        [System.Threading.Thread]::Sleep(
-            [int][Math]::Min([double]$remaining, $PollSeconds * 1000)
-        )
+        $pause = [int][Math]::Min([double]$remaining, $PollSeconds * 1000)
+        [System.Threading.Thread]::Sleep($pause)
     }
 }
 
