@@ -3565,6 +3565,7 @@ namespace ResticBackuper.Dashboard
         // sent as soon as it can be seen again instead of at the next refresh.
         private void OnWindowVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args)
         {
+            UpdateWebPresentationMemoryTarget();
             if (IsVisible)
             {
                 PublishWebPresentationState();
@@ -3573,6 +3574,7 @@ namespace ResticBackuper.Dashboard
 
         private void OnWindowStateChanged(object sender, EventArgs args)
         {
+            UpdateWebPresentationMemoryTarget();
             if (WindowState != WindowState.Minimized)
             {
                 PublishWebPresentationState();

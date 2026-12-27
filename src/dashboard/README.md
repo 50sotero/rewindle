@@ -150,6 +150,13 @@ minutes, then the app offers **Reload**; a page that stops responding is given
 15 seconds before the app offers **Keep waiting** or **Reload**; a missing
 runtime gets a notice with a button for Microsoft's download page.
 
+While the window is hidden or minimized the host sets the web view's memory
+target to low (`MemoryUsageTargetLevel`), and back to normal when it is shown.
+Measured with the page hidden for a minute and a half, heartbeats arriving: about 78 MB of
+private working set at normal and 22 MB at low. The memory is swapped out, not
+freed (committed memory stays about the same), and the window paints again at
+once.
+
 ## Engines
 
 Every name the dashboard uses to find an engine, ask it for something and
