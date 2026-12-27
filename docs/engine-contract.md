@@ -238,8 +238,10 @@ not as installed; 75: busy; 67-74 and 76-78: it could not start or watch the run
 must have exactly one `Exec` action whose command is the launcher, no arguments, working directory `<install>`; exactly
 one principal that resolves to the current user, with `InteractiveToken` and `HighestAvailable`; `URI` = `\<backup task>`;
 `IgnoreNew`, `ExecutionTimeLimit` `PT0S`, priority 7, no idle or network conditions, hard terminate and on-demand start
-allowed; exactly one daily or weekly calendar trigger. The fingerprint is SHA-256 of `<TaskXml domain>` + LF + the
-canonical document element. The Rewindle installer registers exactly this shape. Both engines' tasks set
+allowed; exactly one daily or weekly calendar trigger. Task Scheduler leaves out of an export each element that holds
+its default, the trigger's and the settings' `Enabled` among them, so the dashboard, `Manage-Schedule.ps1` and
+`Manage-Backup.ps1` read a missing element as that default. The fingerprint is SHA-256 of `<TaskXml domain>` + LF + the
+document element as exported. The Rewindle installer registers exactly this shape. Both engines' tasks set
 `StartWhenAvailable`; with it, a slot that passed while the PC was off, asleep or signed out is shown as catching up rather
 than overdue until the task has run since the slot, or for at most 45 minutes after the sign-in or wake.
 

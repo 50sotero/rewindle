@@ -434,7 +434,8 @@ it, reinstall or repair, or uninstall). This alpha does not upgrade in place, so
 reinstalling removes the app first, asking Windows for permission, and then goes
 through the steps again; your backups and recovery key (if they have a password) are kept. Before it removes
 anything, Setup checks that it could set Rewindle up again, and afterwards it says that backups are off
-until you finish. It fills in the folders, backup time and open-file setting you had, and names on Review
+until you finish. It fills in the folders, backup time and open-file setting you had, keeps the days, a pause
+and the wake and battery choices you made in Edit schedule (Review says them), and names on Review
 any folder you backed up before and haven't chosen now. Setup suggests
 the backup location your earlier backups are in, also when Rewindle was removed
 from Installed apps before, and says before you choose another place that a

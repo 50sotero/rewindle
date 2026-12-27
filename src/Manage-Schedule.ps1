@@ -94,6 +94,26 @@ $dayElementNames = [ordered]@{
     Sat = 'Saturday'
 }
 $taskNamespace = 'http://schemas.microsoft.com/windows/2004/02/mit/task'
+# Task Scheduler leaves an element that holds its default out of the XML it exports, and can leave it out again after a
+# registration, so a missing element means the value here. The dashboard (TaskSchedule.cs) reads the task the same way.
+$settingDefaults = @{
+    AllowHardTerminate = 'true'
+    AllowStartOnDemand = 'true'
+    DisallowStartIfOnBatteries = 'true'
+    DisallowStartOnRemoteAppSession = 'false'
+    Enabled = 'true'
+    ExecutionTimeLimit = 'PT72H'
+    Hidden = 'false'
+    MultipleInstancesPolicy = 'IgnoreNew'
+    Priority = '7'
+    RunOnlyIfIdle = 'false'
+    RunOnlyIfNetworkAvailable = 'false'
+    StartWhenAvailable = 'false'
+    StopIfGoingOnBatteries = 'true'
+    UseUnifiedSchedulingEngine = 'false'
+    WakeToRun = 'false'
+}
+$idleSettingDefaults = @{ Duration = 'PT10M'; WaitTimeout = 'PT1H'; StopOnIdleEnd = 'true'; RestartOnIdle = 'false' }
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 
 function Test-Administrator {
@@ -675,18 +695,19 @@ function Get-OptionalSingleNode {
     return [Xml.XmlNode]$nodes[0]
 }
 
-function Get-RequiredXmlBoolean {
-    param(
-        [Xml.XmlNode]$Context,
-        [string]$XPath,
-        [Xml.XmlNamespaceManager]$NamespaceManager,
-        [string]$Description
-    )
-    $node = Get-RequiredSingleNode -Context $Context -XPath $XPath `
-        -NamespaceManager $NamespaceManager -Description $Description
-    $value = $node.InnerText.Trim().ToLowerInvariant()
+function Get-TaskSettingText {
+    param([Xml.XmlNode]$Settings, [Xml.XmlNamespaceManager]$NamespaceManager, [string]$Name)
+    $node = Get-OptionalSingleNode -Context $Settings -XPath "t:$Name" `
+        -NamespaceManager $NamespaceManager -Description "Settings/$Name element"
+    if ($null -eq $node) { return [string]$settingDefaults[$Name] }
+    return $node.InnerText.Trim()
+}
+
+function Get-TaskSettingBoolean {
+    param([Xml.XmlNode]$Settings, [Xml.XmlNamespaceManager]$NamespaceManager, [string]$Name)
+    $value = (Get-TaskSettingText -Settings $Settings -NamespaceManager $NamespaceManager -Name $Name).ToLowerInvariant()
     if ($value -notin @('true', 'false')) {
-        throw "The protected task contains an invalid Boolean for $Description."
+        throw "The protected task contains an invalid Boolean for Settings/$Name."
     }
     return $value -eq 'true'
 }
@@ -795,24 +816,19 @@ function Get-ValidatedTaskDefinition {
         Priority = '7'
     }
     foreach ($entry in $fixedSettings.GetEnumerator()) {
-        $node = Get-RequiredSingleNode -Context $settings -XPath ("t:{0}" -f $entry.Key) `
-            -NamespaceManager $namespaceManager -Description ("Settings/{0} element" -f $entry.Key)
-        if ($node.InnerText.Trim() -ne [string]$entry.Value) {
+        $value = Get-TaskSettingText -Settings $settings -NamespaceManager $namespaceManager -Name $entry.Key
+        if ($value -ne [string]$entry.Value) {
             throw "The protected task has an unexpected Settings/$($entry.Key) value."
         }
     }
-    $taskEnabled = Get-RequiredXmlBoolean -Context $settings -XPath 't:Enabled' `
-        -NamespaceManager $namespaceManager -Description 'Settings/Enabled'
-    $taskStartWhenAvailable = Get-RequiredXmlBoolean -Context $settings -XPath 't:StartWhenAvailable' `
-        -NamespaceManager $namespaceManager -Description 'Settings/StartWhenAvailable'
-    $taskWakeToRun = Get-RequiredXmlBoolean -Context $settings -XPath 't:WakeToRun' `
-        -NamespaceManager $namespaceManager -Description 'Settings/WakeToRun'
-    $disallowStartOnBatteries = Get-RequiredXmlBoolean -Context $settings `
-        -XPath 't:DisallowStartIfOnBatteries' -NamespaceManager $namespaceManager `
-        -Description 'Settings/DisallowStartIfOnBatteries'
-    $taskStopIfGoingOnBatteries = Get-RequiredXmlBoolean -Context $settings `
-        -XPath 't:StopIfGoingOnBatteries' -NamespaceManager $namespaceManager `
-        -Description 'Settings/StopIfGoingOnBatteries'
+    $taskEnabled = Get-TaskSettingBoolean -Settings $settings -NamespaceManager $namespaceManager -Name 'Enabled'
+    $taskStartWhenAvailable = Get-TaskSettingBoolean -Settings $settings -NamespaceManager $namespaceManager `
+        -Name 'StartWhenAvailable'
+    $taskWakeToRun = Get-TaskSettingBoolean -Settings $settings -NamespaceManager $namespaceManager -Name 'WakeToRun'
+    $disallowStartOnBatteries = Get-TaskSettingBoolean -Settings $settings -NamespaceManager $namespaceManager `
+        -Name 'DisallowStartIfOnBatteries'
+    $taskStopIfGoingOnBatteries = Get-TaskSettingBoolean -Settings $settings -NamespaceManager $namespaceManager `
+        -Name 'StopIfGoingOnBatteries'
 
     $triggers = @($root.SelectNodes('t:Triggers/*', $namespaceManager))
     if ($triggers.Count -ne 1 -or $triggers[0].LocalName -ne 'CalendarTrigger') {
@@ -821,9 +837,9 @@ function Get-ValidatedTaskDefinition {
     $trigger = [Xml.XmlNode]$triggers[0]
     $startBoundary = Get-RequiredSingleNode -Context $trigger -XPath 't:StartBoundary' `
         -NamespaceManager $namespaceManager -Description 'calendar StartBoundary element'
-    $triggerEnabled = Get-RequiredXmlBoolean -Context $trigger -XPath 't:Enabled' `
+    $triggerEnabled = Get-OptionalSingleNode -Context $trigger -XPath 't:Enabled' `
         -NamespaceManager $namespaceManager -Description 'calendar Enabled element'
-    if (-not $triggerEnabled) {
+    if ($null -ne $triggerEnabled -and $triggerEnabled.InnerText.Trim() -ne 'true') {
         throw 'The protected calendar trigger must remain enabled; task enablement belongs in Settings/Enabled.'
     }
     $boundaryPattern = '^(?<date>\d{4}-\d{2}-\d{2})T(?<hour>\d{2}):(?<minute>\d{2})(?::(?<second>\d{2})(?:\.\d{1,7})?)?(?<zone>Z|[+-]\d{2}:\d{2})?$'
@@ -848,11 +864,7 @@ function Get-ValidatedTaskDefinition {
     if ($scheduleNodes.Count -ne 1) {
         throw 'The protected calendar trigger must contain exactly one daily or weekly schedule.'
     }
-    $triggerChildren = @($trigger.SelectNodes('*'))
-    if ($triggerChildren.Count -ne 3) {
-        throw 'The protected calendar trigger contains unexpected scheduling fields.'
-    }
-    foreach ($child in $triggerChildren) {
+    foreach ($child in @($trigger.SelectNodes('*'))) {
         if ($child.NamespaceURI -ne $taskNamespace -or
             $child.LocalName -notin @('StartBoundary', 'Enabled', 'ScheduleByDay', 'ScheduleByWeek')) {
             throw "The protected calendar trigger contains an unexpected element: $($child.LocalName)"
@@ -919,16 +931,15 @@ function Get-TaskFingerprint {
     return Get-Sha256Hex -Bytes $utf8.GetBytes($payload)
 }
 
-function Set-RequiredNodeText {
-    param(
-        [Xml.XmlNode]$Context,
-        [string]$XPath,
-        [Xml.XmlNamespaceManager]$NamespaceManager,
-        [string]$Description,
-        [string]$Value
-    )
-    $node = Get-RequiredSingleNode -Context $Context -XPath $XPath `
-        -NamespaceManager $NamespaceManager -Description $Description
+function Set-TaskSettingText {
+    param([Xml.XmlNode]$Settings, [Xml.XmlNamespaceManager]$NamespaceManager, [string]$Name, [string]$Value)
+    $node = Get-OptionalSingleNode -Context $Settings -XPath "t:$Name" `
+        -NamespaceManager $NamespaceManager -Description "Settings/$Name element"
+    if ($null -eq $node) {
+        # Left out while it holds its default; added only when the approved value is another one.
+        if ($Value -eq [string]$settingDefaults[$Name]) { return }
+        $node = $Settings.AppendChild($Settings.OwnerDocument.CreateElement($Name, $taskNamespace))
+    }
     $node.InnerText = $Value
 }
 
@@ -952,21 +963,17 @@ function New-DesiredTaskDocument {
     # whenever the clocks change. Saving the schedule also repairs a start that an earlier install wrote that way.
     $validated.StartBoundary.InnerText = $validated.BoundaryDate + 'T' + $RequestedTime + ':00'
 
-    Set-RequiredNodeText -Context $validated.SettingsNode -XPath 't:Enabled' `
-        -NamespaceManager $validated.NamespaceManager -Description 'Settings/Enabled' `
-        -Value (ConvertTo-XmlBooleanText -Value $RequestedEnabled)
-    Set-RequiredNodeText -Context $validated.SettingsNode -XPath 't:StartWhenAvailable' `
-        -NamespaceManager $validated.NamespaceManager -Description 'Settings/StartWhenAvailable' `
-        -Value (ConvertTo-XmlBooleanText -Value $RequestedStartWhenAvailable)
-    Set-RequiredNodeText -Context $validated.SettingsNode -XPath 't:WakeToRun' `
-        -NamespaceManager $validated.NamespaceManager -Description 'Settings/WakeToRun' `
-        -Value (ConvertTo-XmlBooleanText -Value $RequestedWakeToRun)
-    Set-RequiredNodeText -Context $validated.SettingsNode -XPath 't:DisallowStartIfOnBatteries' `
-        -NamespaceManager $validated.NamespaceManager -Description 'Settings/DisallowStartIfOnBatteries' `
-        -Value (ConvertTo-XmlBooleanText -Value (-not $RequestedAllowStartOnBatteries))
-    Set-RequiredNodeText -Context $validated.SettingsNode -XPath 't:StopIfGoingOnBatteries' `
-        -NamespaceManager $validated.NamespaceManager -Description 'Settings/StopIfGoingOnBatteries' `
-        -Value (ConvertTo-XmlBooleanText -Value $RequestedStopIfGoingOnBatteries)
+    $requestedSettings = [ordered]@{
+        Enabled = ConvertTo-XmlBooleanText -Value $RequestedEnabled
+        StartWhenAvailable = ConvertTo-XmlBooleanText -Value $RequestedStartWhenAvailable
+        WakeToRun = ConvertTo-XmlBooleanText -Value $RequestedWakeToRun
+        DisallowStartIfOnBatteries = ConvertTo-XmlBooleanText -Value (-not $RequestedAllowStartOnBatteries)
+        StopIfGoingOnBatteries = ConvertTo-XmlBooleanText -Value $RequestedStopIfGoingOnBatteries
+    }
+    foreach ($entry in $requestedSettings.GetEnumerator()) {
+        Set-TaskSettingText -Settings $validated.SettingsNode -NamespaceManager $validated.NamespaceManager `
+            -Name $entry.Key -Value $entry.Value
+    }
 
     if ($RequestedCadence -eq 'Daily') {
         $replacement = $document.CreateElement('ScheduleByDay', $taskNamespace)
@@ -989,20 +996,52 @@ function New-DesiredTaskDocument {
     return $document
 }
 
+# The same definition as Task Scheduler reads it: an element that holds its default says what a missing one says, and the
+# order of the elements in Settings means nothing. Compared in this form, a task that Windows wrote back differently is
+# still recognised as the one that was approved, and any other value still differs.
+function ConvertTo-CanonicalTaskDocument {
+    param([Xml.XmlDocument]$Document)
+    $copy = [Xml.XmlDocument]$Document.CloneNode($true)
+    $manager = [Xml.XmlNamespaceManager]::new($copy.NameTable)
+    $manager.AddNamespace('t', $taskNamespace)
+    foreach ($node in @($copy.DocumentElement.SelectNodes('t:Triggers/t:CalendarTrigger/t:Enabled', $manager))) {
+        if ($node.InnerText.Trim() -eq 'true') { [void]$node.ParentNode.RemoveChild($node) }
+    }
+    foreach ($settings in @($copy.DocumentElement.SelectNodes('t:Settings', $manager))) {
+        foreach ($idle in @($settings.SelectNodes('t:IdleSettings', $manager))) {
+            foreach ($node in @($idle.SelectNodes('*'))) {
+                if ($node.NamespaceURI -eq $taskNamespace -and $idleSettingDefaults[$node.LocalName] -eq $node.InnerText.Trim()) {
+                    [void]$idle.RemoveChild($node)
+                }
+            }
+            if (-not $idle.HasChildNodes) { [void]$settings.RemoveChild($idle) }
+        }
+        $children = @($settings.SelectNodes('*'))
+        foreach ($node in $children) { [void]$settings.RemoveChild($node) }
+        foreach ($node in @($children | Sort-Object -Property LocalName)) {
+            if ($node.NamespaceURI -ne $taskNamespace -or $settingDefaults[$node.LocalName] -ne $node.InnerText.Trim()) {
+                [void]$settings.AppendChild($node)
+            }
+        }
+    }
+    return $copy
+}
+
 function Get-PreservedTaskFingerprint {
     param([Xml.XmlDocument]$Document, [string]$ExpectedSid)
-    $copy = [Xml.XmlDocument]$Document.CloneNode($true)
+    $copy = ConvertTo-CanonicalTaskDocument -Document $Document
     $validated = Get-ValidatedTaskDefinition -Document $copy -ExpectedSid $ExpectedSid
     $validated.StartBoundary.InnerText = '2000-01-01T00:00:00'
-    foreach ($path in @(
-        't:Enabled',
-        't:StartWhenAvailable',
-        't:WakeToRun',
-        't:DisallowStartIfOnBatteries',
-        't:StopIfGoingOnBatteries'
+    foreach ($name in @(
+        'Enabled',
+        'StartWhenAvailable',
+        'WakeToRun',
+        'DisallowStartIfOnBatteries',
+        'StopIfGoingOnBatteries'
     )) {
-        Set-RequiredNodeText -Context $validated.SettingsNode -XPath $path `
-            -NamespaceManager $validated.NamespaceManager -Description "preserved comparison $path" -Value 'false'
+        foreach ($node in @($validated.SettingsNode.SelectNodes("t:$name", $validated.NamespaceManager))) {
+            [void]$validated.SettingsNode.RemoveChild($node)
+        }
     }
     $placeholder = $copy.CreateElement('ScheduleByDay', $taskNamespace)
     $interval = $copy.CreateElement('DaysInterval', $taskNamespace)
@@ -1226,10 +1265,8 @@ try {
                 $rollbackDefinition = Get-ValidatedTaskDefinition `
                     -Document $rollbackDocument -ExpectedSid $currentSid
                 $rollbackFingerprint = Get-TaskFingerprint -Document $rollbackDocument
-                $rollbackPreservedFingerprint = Get-PreservedTaskFingerprint `
-                    -Document $rollbackDocument -ExpectedSid $currentSid
-                if ($rollbackFingerprint -ne $baselineFingerprint -or
-                    $rollbackPreservedFingerprint -ne $baselinePreservedFingerprint) {
+                if ((Get-TaskFingerprint -Document (ConvertTo-CanonicalTaskDocument -Document $rollbackDocument)) -ne
+                    (Get-TaskFingerprint -Document (ConvertTo-CanonicalTaskDocument -Document $baselineDocument))) {
                     throw 'The exported task after rollback does not match the approved baseline.'
                 }
                 if ($isTestMode -and $TestFailure -eq 'RollbackVerify') {

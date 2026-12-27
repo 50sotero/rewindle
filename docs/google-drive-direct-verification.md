@@ -145,10 +145,16 @@ limits, for what it needs:
    the DNS lookup is made (each one for at most 10 seconds); nothing is sent
    to Google.
 3. A due or missed backup. While the latest backup started more than 20 hours
-   earlier, the check gives a backup up to 15 minutes to start first.
-   Meanwhile it reads only the backup's `status.json` and does not try the run
-   lock: the backup takes the lock without waiting and gives up until the next
-   night if it is held.
+   earlier, the check gives a backup up to 15 minutes to start first. A backup
+   set for within three hours of then goes first too: the check waits until up
+   to 15 minutes past its time, then for it to finish, and checks what it saved.
+   It does not wait for that one when the latest backup started less than three
+   hours earlier, so that a PC which is on only for a while still gets its
+   check. While it waits it reads only the backup's `status.json` and the backup
+   task's next run time, and does not try the run lock: the backup takes the
+   lock without waiting and gives up until the next night if it is held. A
+   backup the check did not wait for is still skipped if its time comes while
+   the check is running.
 4. The run lock, which a running backup holds, up to 6 hours. Only a lock
    violation counts as held; any other error opening the lock stops the check.
 5. Google Drive for desktop finishing its upload. When the only differences are
