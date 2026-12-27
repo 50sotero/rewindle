@@ -366,7 +366,7 @@ PASSWORD_SOURCE_COUNTS = {
     "src/backup.py": 2,
     "src/credential_repair.py": 4,
     "src/dashboard/RunDetailsWindow.cs": 1,
-    "src/key_rotation.py": 7,
+    "src/key_rotation.py": 9,
     "src/Manage-Repository.ps1": 1,
     "src/Manage-Restore.ps1": 1,
     "src/recovery_health.py": 6,
