@@ -563,7 +563,7 @@ console.log(JSON.stringify(report));
         self.assertIn("const keptElsewhere = !!kept && !samePath(choices.repository, kept);", self.location)
         self.assertIn("const keptHere = !!kept && !wizard.keptAbsent && !!keptPlace(wizard.base!, kept);", self.location)
         self.assertIn("const keptMissing = wizard.keptAbsent || (keptElsewhere && !keptHere);", self.location)
-        start = self.location.index("{keptElsewhere && keptHere && (")
+        start = self.location.index("{keptElsewhere && keptHere && !earlier && (")
         block = self.location[start:self.location.index("\n      )}", start)]
         self.assertIn("onClick={() => wizard.actions.chooseKeptRepository()}>Use my earlier backups</Button>", block)
         # What the person reads: the sentence before the button, without its markup.

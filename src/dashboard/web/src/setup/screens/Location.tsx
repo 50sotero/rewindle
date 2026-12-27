@@ -41,13 +41,29 @@ export function holdsBackups(wizard: Wizard) {
 }
 
 /**
- * Says that the chosen folder holds backups. Good news (a reinstall carries on with it), so it is not drawn as a warning, and it
- * promises nothing while their recovery key is needed and not given.
+ * Whether the folder chosen now holds backups although the latest ones were kept in another. A move of the backup location
+ * leaves the old copy behind, for one, and it has none of the days since.
+ */
+export function latestElsewhere(wizard: Wizard) {
+  const kept = wizard.keptRepository;
+  return !!kept && !samePath(wizard.choices!.repository, kept) && holdsBackups(wizard);
+}
+
+/**
+ * Says that the chosen folder holds backups. Good news (a reinstall carries on with it), so it is not drawn as a warning. It
+ * promises nothing while their recovery key is needed and not given, nor every earlier day while the latest are elsewhere.
  */
 export function EarlierBackups({ wizard }: { wizard: Wizard }) {
   const choices = wizard.choices!;
   if (!recoveryKeyOf(choices) && (recoveryKeyAsked(choices) || recoveryKeyNeed(wizard.validation.plan, choices.repository) === 'required')) {
     return <Callout tone="info" icon={<Info size={16} aria-hidden="true" />} title="Backups found here" />;
+  }
+  if (latestElsewhere(wizard)) {
+    return (
+      <Callout tone="info" icon={<Info size={16} aria-hidden="true" />} title="Backups found here">
+        Setup keeps them and carries on with them.
+      </Callout>
+    );
   }
   return (
     <Callout tone="success" icon={<CircleCheck size={16} aria-hidden="true" />} title="Your earlier backups are here">
@@ -76,6 +92,7 @@ export function Location({ wizard }: { wizard: Wizard }) {
   const keptHere = !!kept && !wizard.keptAbsent && !!keptPlace(wizard.base!, kept);
   const keptMissing = wizard.keptAbsent || (keptElsewhere && !keptHere);
   const earlier = holdsBackups(wizard);
+  const maybeOlder = latestElsewhere(wizard);
   // A drive short of space can't start backups, but ones already on it can still be connected. Only the installer's answer for a
   // folder says whether there are any, so such a drive can always be chosen: it then accepts them, or refuses a new backup there.
   const lowSpace = (volume: PlanVolume) => volume.ineligibleReason === 'low_free_space';
@@ -192,11 +209,24 @@ export function Location({ wizard }: { wizard: Wizard }) {
           <Button size="sm" className="issue-action" disabled={wizard.refreshing} onClick={() => void wizard.actions.refreshDrives()}>Look for drives again</Button>
         </div>
       )}
-      {keptElsewhere && keptHere && (
+      {keptElsewhere && keptHere && !earlier && (
         <div className="callout is-warning" role="status">
           <TriangleAlert size={16} aria-hidden="true" />
           <span>Your earlier backups are in <span className="inline-path">{kept}</span>. If you choose this place instead, Setup starts a new backup from scratch. It copies all your folders again, so it needs room for a full copy, and Rewindle won’t show your earlier backups. They stay where they are.</span>
           <Button size="sm" className="issue-action" onClick={() => wizard.actions.chooseKeptRepository()}>Use my earlier backups</Button>
+        </div>
+      )}
+      {maybeOlder && (
+        <div className="callout is-warning" role="status">
+          <TriangleAlert size={16} aria-hidden="true" />
+          {keptHere
+            ? <span>Your latest backups were kept in <span className="inline-path">{kept}</span>, so the ones in the location above may be older.</span>
+            : wizard.keptAbsent
+            ? <span>Setup can’t find your latest backups in <span className="inline-path">{kept}</span>, and the ones in the location above may be older. If you know where the latest ones are, connect that drive or choose their folder.</span>
+            : <span>Your latest backups were kept in <span className="inline-path">{kept}</span>, but that drive isn’t available. Unless this is that drive under a new letter, the backups in the location above may be older. Connect it and choose Look for drives again.</span>}
+          {keptHere
+            ? <Button size="sm" className="issue-action" onClick={() => wizard.actions.chooseKeptRepository()}>Use my latest backups</Button>
+            : <Button size="sm" className="issue-action" disabled={wizard.refreshing} onClick={() => void wizard.actions.refreshDrives()}>Look for drives again</Button>}
         </div>
       )}
 

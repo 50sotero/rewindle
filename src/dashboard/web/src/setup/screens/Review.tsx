@@ -5,7 +5,7 @@ import { lowOnSpace } from '../contract';
 import { driveLetter, folderName, formatBytes, formatTime, isWithin, nextRunDay, plural, samePath } from '../format';
 import { Callout, IssueList, Spinner, Switch } from '../ui';
 import { onlineOnlyPaths, selectedPaths, selectedTotal, setupCanTake, type Screen, type Wizard } from '../useWizard';
-import { chosenVolume, driveName, EarlierBackups, FitCheck, holdsBackups } from './Location';
+import { chosenVolume, driveName, EarlierBackups, FitCheck, holdsBackups, latestElsewhere } from './Location';
 
 function Row({ icon, title, edit, onEdit, children }: { icon: ReactNode; title: string; edit: string; onEdit: () => void; children: ReactNode }) {
   return (
@@ -117,6 +117,12 @@ export function Review({ wizard }: { wizard: Wizard }) {
         <Callout tone="warning" title="Your earlier backups weren’t found">
           Setup can’t find them in <span className="inline-path">{wizard.keptRepository}</span>, so installing starts a new, empty backup.{' '}
           <button type="button" className="text-link" onClick={go('location')}>Go to Backup location</button> if you know where they are.
+        </Callout>
+      )}
+      {latestElsewhere(wizard) && (
+        <Callout tone="warning" title="These may not be your latest backups">
+          Your latest ones were kept in <span className="inline-path">{wizard.keptRepository}</span>.{' '}
+          <button type="button" className="text-link" onClick={go('location')}>Go to Backup location</button> to check.
         </Callout>
       )}
       {dropped.length > 0 && (

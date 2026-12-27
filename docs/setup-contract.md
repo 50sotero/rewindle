@@ -378,11 +378,12 @@ this:
   none). A PC with no plan record of its own takes the plan of the newest backup, in the generation after its highest, so
   Rewindle lists every earlier day and the first backup starts a new generation. That is a new or reset PC, and also a
   reinstall before the first backup, or another try after an install that failed once it had stored the password (only a
-  backup writes the record). A PC that kept its own plan goes on with it. The backups in the folder its records name are not
-  listed for that; those of any other folder are, as are any a recovery key is given for: when they hold other plans and not
-  this PC's, they are refused (`recovery_key_conflict`), and otherwise the generation after the highest one among them is
-  taken when that is higher. Backups whose plans can't be read without a key start a plan of their own, as before; the
-  initializer then checks that they open.
+  backup writes the record). A PC that kept its own plan goes on with it. The backups in the folder its records name, on the
+  drive they name (`repository_volume_serial`), are not listed for that. Those of any other folder or drive are (another
+  drive may have taken the letter), as are any a recovery key is given for: when they hold other plans and not this PC's,
+  they are refused (`recovery_key_conflict`), and otherwise the generation after the highest one among them is taken when
+  that is higher. Backups whose plans can't be read without a key start a plan of their own, as before; the initializer then
+  checks that they open.
 
 ## 3. Install with a progress feed
 
@@ -720,7 +721,9 @@ saves and a printout are the supported ways to keep it.
   installed configuration; prefer that one in the same session. The console installer suggests the same kept folder at its
   prompt. The record does not say the backups are still there: when the plan for that folder reports `repository_low_space`,
   or looks at it (no `repository` or `storage_mode` error) and finds none (no `repository_exists`), they are not (the folder
-  was moved or deleted, or another drive has the letter now), so treat them as missing and say so before installing.
+  was moved or deleted, or another drive has the letter now), so treat them as missing and say so before installing. Another
+  chosen folder that holds backups may hold older ones (a move leaves the old copy behind): say where the latest were kept,
+  and promise nothing about earlier days.
 * **The earlier folders and time.** When `environment.existing_install.previous_choices` is set, tick those folders
   instead of the suggested ones, take its `schedule` and `vss` where they are not null, show the folders that are not on
   this PC any more, and name before the install any that are left unticked. A folder with `;` in its path cannot be passed
