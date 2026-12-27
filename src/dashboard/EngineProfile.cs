@@ -556,6 +556,12 @@ namespace ResticBackuper.Dashboard
         {
             get { return Id == RewindleId ? ProductDirectoryName + ".FileSearch.v1" : null; }
         }
+
+        // The comparison of two backups a session serves (show_changes). Null for the legacy edition, likewise.
+        internal string ChangeSummarySchema
+        {
+            get { return Id == RewindleId ? ProductDirectoryName + ".ChangeSummary.v1" : null; }
+        }
         // ---- end of the restore approval session block ---------------------------------------------------------------
 
         // ---- Clean-up of old backups ------------------------------------------------------------------------------------

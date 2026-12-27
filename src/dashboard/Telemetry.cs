@@ -242,6 +242,8 @@ namespace ResticBackuper.Dashboard
         public string ReviewRunId { get; set; }
         public string ReviewSnapshotId { get; set; }
         public bool ReviewIsEarlierRun { get; set; }
+        // The last backup before the changes that are waiting, when the record of them names one.
+        public string ReviewBeforeSnapshotId { get; set; }
         public string CancelOutcome { get; set; }
         public double Percent { get; set; }
         public bool ProgressIsEstimated { get; set; }
@@ -2238,6 +2240,7 @@ namespace ResticBackuper.Dashboard
             snapshot.ReviewRunId = runId;
             snapshot.ReviewSnapshotId = snapshotId;
             snapshot.ReviewIsEarlierRun = earlier;
+            snapshot.ReviewBeforeSnapshotId = GetString(GetDictionary(pending, "before"), "snapshot_id", string.Empty);
             snapshot.MaintenanceHoldDetail = BuildChangeAnomalyDetail(pending, earlier);
             // A backup that is running or failed, and a check-only run, keep saying so; the review stays on offer beside them.
             if (snapshot.StateKey == "success" || snapshot.StateKey == "success_unchanged")

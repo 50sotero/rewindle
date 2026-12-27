@@ -427,6 +427,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=int,
         help="with --find-json: the time the search may take, in seconds",
     )
+    parser.add_argument(
+        "--changes-json",
+        action="store_true",
+        help="count, by folder, what changed from --changes-from to --snapshot, and emit one JSON object",
+    )
+    parser.add_argument(
+        "--changes-from",
+        help="with --changes-json: the exact ID of the earlier backup to compare with",
+    )
     return parser.parse_args(argv)
 
 
@@ -3977,6 +3986,207 @@ def run_file_search(
     return finish("complete", results)
 
 
+# ---- What changed between two backups (--changes-json) ---------------------------------------------------------------
+# "See what changed", for a backup that was held back because far more changed than usual. The protected restore manager
+# asks for it inside an approved restore session, naming the two backups from the record of those changes. It only reads
+# (`restic diff`), and however much changed it keeps a bounded amount: counts by folder and the first few file names.
+
+CHANGES_SCHEMA = "ResticBackuper.ChangeSummary.v1"
+CHANGES_SECONDS = 300
+CHANGES_MAX_FOLDERS = 30
+CHANGES_MAX_EXAMPLES = 10
+# Folders counted apart while reading; past this they are counted one level higher.
+CHANGES_MAX_GROUPS = 20_000
+CHANGES_MAX_LINE_BYTES = 256 * 1024
+CHANGES_INVALID_OUTPUT = "Restic returned unexpected output while comparing the two backups"
+CHANGES_KINDS = ("added", "changed", "removed")
+
+
+class ChangeSummary:
+    """Files added, changed and removed, counted by folder: two levels below each protected folder, or one when that
+    would make too long a list. Folders themselves are not counted."""
+
+    def __init__(self, sources: list[str]) -> None:
+        # Longest first, so a protected folder inside another is counted as itself.
+        self.roots = sorted((windows_snapshot_path(Path(source)) for source in sources), key=len, reverse=True)
+        self.depth = 2
+        self.folders: dict[str, list[int]] = {}
+        self.totals = [0, 0, 0]
+        self.examples: list[list[str]] = [[], [], []]
+
+    def _group(self, folder: str) -> str:
+        folded = folder.casefold()
+        for root in self.roots:
+            if folded == root.casefold() or folded.startswith(root.casefold() + "/"):
+                below = [part for part in folder[len(root) :].split("/") if part][: self.depth]
+                return "/".join([root, *below])
+        return "/".join(folder.split("/")[: self.depth + 4])
+
+    def _count(self, folder: str, counts: list[int]) -> None:
+        held = self.folders.setdefault(self._group(folder), [0, 0, 0])
+        for kind, count in enumerate(counts):
+            held[kind] += count
+
+    def shallower(self) -> None:
+        folders, self.folders, self.depth = self.folders, {}, 1
+        for folder, counts in folders.items():
+            self._count(folder, counts)
+
+    def add(self, path: str, modifier: str) -> None:
+        """One change as `restic diff` names it: a folder's path ends with "/", "+" was added, "-" removed, "M" has
+        other contents and "T" is another kind of item now."""
+        if path.endswith("/"):
+            return
+        if modifier in ("+", "-"):
+            kind = 0 if modifier == "+" else 2
+        elif "M" in modifier or "T" in modifier:
+            kind = 1
+        else:
+            return
+        self.totals[kind] += 1
+        if len(self.examples[kind]) < CHANGES_MAX_EXAMPLES:
+            self.examples[kind].append(readable_restored_item(path, "", True))
+        self._count(path.rpartition("/")[0], [int(index == kind) for index in range(3)])
+        if self.depth > 1 and len(self.folders) > CHANGES_MAX_GROUPS:
+            self.shallower()
+
+    def payload(self) -> dict[str, Any]:
+        if self.depth > 1 and len(self.folders) > CHANGES_MAX_FOLDERS:
+            self.shallower()
+        ordered = sorted(self.folders.items(), key=lambda item: (-sum(item[1]), item[0].casefold()))
+        return {
+            **dict(zip(CHANGES_KINDS, self.totals)),
+            "folders": [
+                {"path": readable_restored_item(folder, "", True), **dict(zip(CHANGES_KINDS, counts))}
+                for folder, counts in ordered[:CHANGES_MAX_FOLDERS]
+            ],
+            "more_folders": max(0, len(ordered) - CHANGES_MAX_FOLDERS),
+            "examples": dict(zip(CHANGES_KINDS, self.examples)),
+        }
+
+
+def read_changes(
+    base_command: list[str],
+    snapshot_ids: list[str],
+    environment: dict[str, str],
+    deadline: float,
+    summary: ChangeSummary,
+) -> bool:
+    """Feeds `summary` from `restic diff --json` line by line as it is printed. False when the time ran out first, and
+    `summary` then holds what had been read by then."""
+    arguments = ["diff", "--json", "--", *snapshot_ids]
+    assert_no_password_source_with_flag([*base_command, *arguments], environment)
+    process = subprocess.Popen(
+        [*base_command, *arguments],
+        cwd=SCRIPT_DIRECTORY,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        # Only the exit code is reported, and nothing may wait on a full pipe.
+        stderr=subprocess.DEVNULL,
+        env=environment,
+        shell=False,
+        creationflags=CREATE_NO_WINDOW,
+    )
+    expired = threading.Event()
+
+    def stop() -> None:
+        expired.set()
+        process.kill()
+
+    timer = threading.Timer(max(0.0, deadline - time.monotonic()), stop)
+    timer.daemon = True
+    timer.start()
+    finished = False
+    read_to_the_end = False
+    try:
+        for line in iter(lambda: process.stdout.readline(CHANGES_MAX_LINE_BYTES), b""):
+            try:
+                record = json.loads(line.decode("utf-8", errors="replace"))
+            except json.JSONDecodeError as error:
+                if expired.is_set():
+                    break  # the line the stop cut off
+                raise ValueError(CHANGES_INVALID_OUTPUT) from error
+            if not isinstance(record, dict):
+                raise ValueError(CHANGES_INVALID_OUTPUT)
+            if record.get("message_type") == "change":
+                summary.add(str(record.get("path", "")), str(record.get("modifier", "")))
+            elif record.get("message_type") == "statistics":
+                finished = True
+        read_to_the_end = True
+    finally:
+        timer.cancel()
+        if not read_to_the_end:
+            process.kill()
+        process.stdout.close()
+        returncode = process.wait()
+    if finished and returncode == 0:
+        return True
+    if expired.is_set():
+        return False
+    if returncode != 0:
+        raise ResticReadError("comparison", returncode, base_command)
+    raise ValueError(CHANGES_INVALID_OUTPUT)
+
+
+def run_change_summary(
+    args: argparse.Namespace,
+    command: list[str],
+    environment: dict[str, str],
+    config: dict[str, Any],
+    repository: Path,
+) -> int:
+    """Emit, as one JSON object, what changed from the backup args.changes_from to the backup args.snapshot. Both must be
+    backups of this plan."""
+    tie_children_to_this_process()
+    backups: list[dict[str, Any]] = []
+    for snapshot_id in (args.changes_from, args.snapshot):
+        found = query_snapshots(command, environment, False, config, binding="explicit", selector=snapshot_id)
+        if len(found) != 1:
+            raise RuntimeError("one of the two backups is no longer among your backups")
+        backups.append(found[0])
+    older, newer = backups
+    summary = ChangeSummary([str(path) for path in newer.get("paths") or []])
+    complete = read_changes(
+        command, [args.changes_from, args.snapshot], environment, time.monotonic() + CHANGES_SECONDS, summary
+    )
+    plan = configured_plan(config)
+    emit_json(
+        {
+            "schema": CHANGES_SCHEMA,
+            "schema_version": 1,
+            "repository": str(repository),
+            "binding": {"plan_id": plan[0] if plan is not None else None},
+            "from_snapshot_id": args.changes_from,
+            "to_snapshot_id": args.snapshot,
+            "from_time": normalize_restic_time(older.get("time")),
+            "to_time": normalize_restic_time(newer.get("time")),
+            "complete": complete,
+            **summary.payload(),
+        }
+    )
+    return 0
+
+
+def check_change_arguments(args: argparse.Namespace) -> None:
+    if not args.changes_json:
+        if args.changes_from is not None:
+            raise ValueError("--changes-from requires --changes-json")
+        return
+    if (
+        args.target is not None
+        or args.report is not None
+        or args.include
+        or args.source is not None
+        or args.allow_legacy_unbound
+        or args.recovery_drill
+        or args.tree_path is not None
+    ):
+        raise ValueError("comparing two backups takes only their two IDs")
+    for value in (args.changes_from, args.snapshot):
+        if value is None or not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise ValueError("--changes-json needs two full backup IDs, in --changes-from and --snapshot")
+
+
 def emit_json(value: Any) -> None:
     print(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
 
@@ -4029,14 +4239,17 @@ def main(argv: list[str] | None = None) -> int:
         args.list_snapshots_json = True
     selected_actions = sum(
         bool(value)
-        for value in (args.list, args.list_snapshots_json, args.list_tree_json, args.target, args.find_json)
+        for value in (
+            args.list, args.list_snapshots_json, args.list_tree_json, args.target, args.find_json, args.changes_json
+        )
     )
     # `--list --json` is one action despite setting the normalized flag above.
     if args.list and args.list_snapshots_json:
         selected_actions -= 1
     if selected_actions > 1:
-        raise ValueError("choose only one of snapshot listing, tree listing, file search, or restore")
+        raise ValueError("choose only one of snapshot listing, tree listing, file search, comparison, or restore")
     check_find_arguments(args)
+    check_change_arguments(args)
     if args.report is not None and args.target is None:
         raise ValueError("--report is only valid with --target")
     if args.allow_legacy_unbound and not (args.list_tree_json or args.target is not None):
@@ -4194,6 +4407,11 @@ def main(argv: list[str] | None = None) -> int:
             if access == "password" and interactive_password:
                 raise ValueError(FILE_SEARCH_KEY_MESSAGE)
             return run_file_search(args, command, environment, config, repository, started)
+
+        if args.changes_json:
+            if access == "password" and interactive_password:
+                raise ValueError("Comparing two backups needs Rewindle's saved key or your recovery key.")
+            return run_change_summary(args, command, environment, config, repository)
 
         if args.list and not args.list_snapshots_json:
             return print_snapshot_list(command, environment, interactive_password)

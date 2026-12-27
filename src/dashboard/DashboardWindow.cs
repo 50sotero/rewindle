@@ -795,6 +795,17 @@ namespace ResticBackuper.Dashboard
                 EngineProfile.Current.AnomalyReview.ButtonHelp);
             actions.Children.Add(reviewChangesButton);
 
+            seeChangesButton = CreateButton("See what changed");
+            seeChangesButton.MinWidth = 126;
+            seeChangesButton.MinHeight = 38;
+            seeChangesButton.Margin = new Thickness(0, 0, 8, 0);
+            seeChangesButton.Background = CardSoftBrush;
+            seeChangesButton.BorderBrush = CardBorderBrush;
+            seeChangesButton.Visibility = Visibility.Collapsed;
+            seeChangesButton.Click += OnSeeChangesClick;
+            AutomationProperties.SetAutomationId(seeChangesButton, "SeeBackupChangesButton");
+            actions.Children.Add(seeChangesButton);
+
             backupNowButton = CreateButton("Back up now");
             backupNowButton.MinWidth = 116;
             backupNowButton.MinHeight = 38;
@@ -4935,6 +4946,11 @@ namespace ResticBackuper.Dashboard
                 label = "Waiting for approval…";
                 helpText = "Waiting for Windows approval to request the installed backup task.";
             }
+            else if (changeComparisonInProgress)
+            {
+                label = "Comparing backups...";
+                helpText = "Wait for the two backups to be compared before starting a backup.";
+            }
             else if (anomalyReviewInProgress)
             {
                 label = "Reviewing changes...";
@@ -5218,11 +5234,16 @@ namespace ResticBackuper.Dashboard
                 (snapshot != null && snapshot.IsActive);
             bool enabled = needsReview && !anomalyReviewInProgress &&
                 helperAvailable && !conflict;
-            string label = anomalyReviewInProgress
+            bool confirming = anomalyReviewInProgress && !changeComparisonInProgress;
+            string label = confirming
                 ? "Waiting for approval..."
                 : "Review changes";
             string helpText;
-            if (anomalyReviewInProgress)
+            if (changeComparisonInProgress)
+            {
+                helpText = "Wait for the comparison of the two backups to finish, then confirm.";
+            }
+            else if (confirming)
             {
                 helpText = "Waiting for you to answer the Windows permission prompt.";
             }
@@ -5253,6 +5274,7 @@ namespace ResticBackuper.Dashboard
             AutomationProperties.SetName(reviewChangesButton, label);
             AutomationProperties.SetHelpText(reviewChangesButton, helpText);
             AutomationProperties.SetItemStatus(reviewChangesButton, helpText);
+            UpdateSeeChangesButton(snapshot, conflict);
         }
 
         private async void OnReviewChangesClick(object sender, RoutedEventArgs args)
@@ -8259,6 +8281,10 @@ namespace ResticBackuper.Dashboard
         {
             // A restore approval session ends with the app (its broker also notices the closed channel and this process exiting).
             CloseRestoreFlowApprovalSession();
+            if (changeComparisonSession != null)
+            {
+                changeComparisonSession.Close();
+            }
             if (showRequest != null)
             {
                 showRequest.Unregister(null);

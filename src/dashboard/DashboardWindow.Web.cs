@@ -1025,6 +1025,7 @@ namespace ResticBackuper.Dashboard
                  string.Equals(command, "repairRepository", StringComparison.Ordinal) ||
                  string.Equals(command, "repairFolderChange", StringComparison.Ordinal) ||
                  string.Equals(command, "reviewChanges", StringComparison.Ordinal) ||
+                 string.Equals(command, "seeChanges", StringComparison.Ordinal) ||
                  string.Equals(command, "openRestore", StringComparison.Ordinal) ||
                  string.Equals(command, "checkReadiness", StringComparison.Ordinal)))
             {
@@ -1320,6 +1321,13 @@ namespace ResticBackuper.Dashboard
                 actionButton = repairFolderChangeButton;
                 if (!CheckWebAction(actionButton, out error)) return false;
                 OnRepairFolderChangeClick(actionButton, new RoutedEventArgs());
+                return true;
+            }
+            if (string.Equals(command, "seeChanges", StringComparison.Ordinal))
+            {
+                actionButton = seeChangesButton;
+                if (!CheckWebAction(actionButton, out error)) return false;
+                OnSeeChangesClick(actionButton, new RoutedEventArgs());
                 return true;
             }
             if (string.Equals(command, "reviewChanges", StringComparison.Ordinal))
@@ -2501,6 +2509,7 @@ namespace ResticBackuper.Dashboard
                     : settingsRepositoryRecoveryButton);
             actions["repairFolderChange"] = BuildWebActionState(repairFolderChangeButton);
             actions["reviewChanges"] = BuildWebActionState(reviewChangesButton);
+            actions["seeChanges"] = BuildWebActionState(seeChangesButton);
             actions["openRestore"] = BuildWebActionState(openRestoreCenterButton);
             actions["checkReadiness"] = BuildWebActionState(checkRecoveryReadinessButton);
             actions["viewRunDetails"] = BuildWebActionState(viewRunDetailsButton);

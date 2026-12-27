@@ -393,6 +393,8 @@ these user-facing rules when you change the dashboard:
   back, and is listed in Activity as Interrupted.
 - **A question about unusual changes stays until it is answered.** It comes from
   the engine's `anomaly-pending.json`, not only from the latest run.
+  **See what changed** beside it lists what was added, changed and removed since
+  the backup before those changes; confirming works whether or not it was used.
 - **An unreadable status is not a failed backup.** The last good reading stands
   in briefly; a longer gap is a warning that names the reason, never a failure.
   A missing state folder means **Engine not installed**, not "no backups yet".
@@ -469,6 +471,7 @@ the shortcut, and leaves that folder in place. A launch with
 | `DashboardWindow.Web.cs` | WebView2 hosting and policy, the message bridge, command handling and published state. |
 | `DashboardWindow.SourcePicker.cs` / `DashboardWindow.RestoreFlow.cs` | Folder review and guided restore state. |
 | `DashboardWindow.RestoreSearch.cs` / `RestoreFileSearch.cs` | Find a file on Restore's first step: the flow's search state, commands and wording, and the text rules and page checks for the restore session's `find_files` answer. |
+| `DashboardWindow.Changes.cs` | **See what changed** beside the unusual-changes confirmation: one approved restore session asked for `show_changes`, and the window that shows the answer. |
 | `Telemetry.cs` / `BackupFreshness.cs` / `BackupSpace.cs` | Status, run history, verification evidence and freshness; how full the backup location is and when it fills (`BackupSpace.cs` is pure, `DashboardWindow.BackupSpace.cs` feeds it and `SpaceWarningStore.cs` keeps the Low space warning). |
 | `BackupAlerts.cs` / `DashboardWindow.Alerts.cs` | Backup alerts: why a backup was missed, the failing count, notifications, `alerts.json` and the tray mark. |
 | `SourceConfiguration.cs` / `TaskSchedule.cs` | Reading the installed plan and the backup task. |

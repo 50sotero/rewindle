@@ -10,7 +10,7 @@ import type { CommandName } from './native-types';
 
 export const ONE_SHOT_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>([
   'backupNow', 'cancelBackup', 'addSource', 'removeSource', 'leaveOut', 'includeAgain', 'editSchedule', 'changeRepository', 'repairRepository',
-  'reviewChanges', 'openRestore', 'checkReadiness', 'exportDiagnostics', 'retrySourceChange', 'confirmSourcePicker',
+  'reviewChanges', 'seeChanges', 'openRestore', 'checkReadiness', 'exportDiagnostics', 'retrySourceChange', 'confirmSourcePicker',
   'viewRunDetails', 'restoreFlowReview', 'restoreFlowStart', 'restoreFlowRetry', 'repairFolderChange', 'acceptDrive',
   // Restore's folder chooser: a second press while it opens would open it again once it is closed.
   'restoreFlowBrowseDestination',

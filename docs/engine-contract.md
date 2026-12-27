@@ -44,7 +44,7 @@ In the tables below `<P>` stands for the engine's product name (`ResticBackuper`
 | Single instance | `Local\ResticBackuperDashboard.Instance`, `.Show` (and `.Presentation.Instance`, `.Presentation.Show`) | `Local\ResticPersonalBackupDashboard.Instance`, `.Show` (and the presentation pair) |
 | Cancel event | `Local\ResticBackuper.Cancel.<64 hex>` | `Local\ResticPersonalBackup.Cancel.<64 hex>` |
 | Request domains | `ResticBackuper.SourceRequest.v1`, `.RestoreRequest.v2`, `.RepositoryRequest.v1`, `.RepositoryRecoveryRequest.v1`, `.ScheduleRequest.v1`, `.BackupControlRequest.v1`, task fingerprint `.TaskXml.v1` | the same suffixes with `ResticPersonalBackup.` |
-| Result and report schemas | `ResticBackuper.SnapshotList.v1`, `.SnapshotTree.v1`, `.RestoreReport.v1`, `.RecoveryHealth.v1`, `.AnomalyReview.v1`, `.FileSearch.v1` (a restore session's file search, section 9); diagnostics `ResticBackuper.Diagnostics.v1` | the same suffixes with `ResticPersonalBackup.`; no `.FileSearch.v1` (no session) |
+| Result and report schemas | `ResticBackuper.SnapshotList.v1`, `.SnapshotTree.v1`, `.RestoreReport.v1`, `.RecoveryHealth.v1`, `.AnomalyReview.v1`, `.FileSearch.v1` and `.ChangeSummary.v1` (a restore session's file search and comparison, section 9); diagnostics `ResticBackuper.Diagnostics.v1` | the same suffixes with `ResticPersonalBackup.`; no `.FileSearch.v1` or `.ChangeSummary.v1` (no session) |
 | Manager scripts | `Manage-Sources.ps1`, `Manage-Schedule.ps1`, `Manage-Backup.ps1`, `Manage-Repository.ps1`, `Manage-Restore.ps1` under `<install>` | same |
 | Python | `<install>\Python\python.exe` with `-E -S -B` and scripts under `<install>` | same |
 | Restore approval session (section 9) | Request domain `ResticBackuper.RestoreRequest.v3`, protocol `ResticBackuper.RestoreSession.v1`, pipe `\\.\pipe\ResticBackuper.RestoreSession.<64 hex>`, capability document `<install>\engine-capabilities.json` (`ResticBackuper.EngineCapabilities.v1`) | None: one elevated request per step |
@@ -72,7 +72,7 @@ helper is held to the same rules.
 | Record the drive a protected folder is on now, after that drive was replaced or reformatted | `-AcceptDrive <path>`, `-ResultPath`, `-RequestNonce` | the same request as add / remove, with `acceptdrive` | the same fields as add / remove | Yes | No |
 | Repair a folder change that stopped part-way | `-Recover`, `-ExpectedUserSid`, `-ResultPath`, `-RequestNonce` | `recover`, an empty path, nonce | `SourceManagerResults`: the binding fields above; on success `plan_id`, `previous_config_generation` = `config_generation` = current, `path` null, `recovered` (boolean), `not_added`, `not_removed`, `not_left_out` and `not_included` (paths) | Yes | No (the dashboard does not offer it) |
 | List snapshots, list a tree, restore, recovery drill | `-Action list_snapshots\|list_tree\|restore\|restore_drill`, `-IncludesBase64`, `-ExpectedConfigSha256`, `-ExpectedPlanId`, `-ExpectedConfigGeneration`, `-AllowLegacyUnbound 0\|1`, `-ResultPath`, `-RequestNonce`, `-RequestDigest`, optional `-SnapshotId`, `-TreePath`, `-Target` | action, config SHA-256, plan, generation, legacy flag, snapshot, tree path, target, includes SHA-256, nonce | `RestoreManagerResults` (+ `<nonce>.json.progress.json`): binding fields, `ok`, `backend_exit_code`, `payload` (`SnapshotList.v1`, `SnapshotTree.v1` or `RestoreReport.v1`), drill evidence (`history_recorded`, canary and sample fields) | Yes | Yes |
-| Restore approval session: any number of snapshot and folder listings and file searches, and at most one restore (section 9). `find_files` is served only here; a single request for it is refused | `-Operation session`, `-ExpectedConfigSha256`, `-ExpectedPlanId`, `-ExpectedConfigGeneration`, `-ResultPath`, `-RequestNonce`, `-RequestDigest`, `-DashboardProcessId`, `-PipeName`, `-SessionTokenSha256`, `-IdleTimeoutSeconds`, `-LifetimeSeconds`, `-ConnectTimeoutSeconds` | `session`, config SHA-256, plan, generation, dashboard PID, pipe name, session-token SHA-256, idle, lifetime and connect timeouts, nonce (domain `RestoreRequest.v3`) | Results on the pipe, each the document above bound to the session's nonce and digest; `RestoreManagerResults\<nonce>.json` records how the session ended (`close_reason`, `operations`) | Yes (advertised in `engine-capabilities.json`) | No |
+| Restore approval session: any number of snapshot and folder listings, file searches and comparisons, and at most one restore (section 9). `find_files` and `show_changes` are served only here; a single request for either is refused | `-Operation session`, `-ExpectedConfigSha256`, `-ExpectedPlanId`, `-ExpectedConfigGeneration`, `-ResultPath`, `-RequestNonce`, `-RequestDigest`, `-DashboardProcessId`, `-PipeName`, `-SessionTokenSha256`, `-IdleTimeoutSeconds`, `-LifetimeSeconds`, `-ConnectTimeoutSeconds` | `session`, config SHA-256, plan, generation, dashboard PID, pipe name, session-token SHA-256, idle, lifetime and connect timeouts, nonce (domain `RestoreRequest.v3`) | Results on the pipe, each the document above bound to the session's nonce and digest; `RestoreManagerResults\<nonce>.json` records how the session ended (`close_reason`, `operations`) | Yes (advertised in `engine-capabilities.json`) | No |
 | Clean-up of old backups: turn on or off, list what would go, remove a confirmed list (section 10) | `-Action configure\|preview\|apply`; only the arguments the action takes of `-Enabled`, `-KeepDaily`, `-KeepWeekly`, `-KeepMonthly`, `-ExpectedPreviewSha256`, `-ExpectedRemoveSetSha256`, `-ExpectedRemoveCount`, `-ConfirmEarlierChanges`; always `-ExpectedUserSid`, `-ExpectedConfigSha256`, `-ExpectedPlanId`, `-ExpectedConfigGeneration`, `-ResultPath`, `-RequestNonce`, `-RequestDigest` | action, config SHA-256, plan, generation, enabled, daily, weekly, monthly, preview SHA-256, remove-set SHA-256, remove count, earlier-changes confirmation, nonce (an argument the action does not take counts as empty; domain `RetentionRequest.v1`) | `RetentionManagerResults` (+ progress): binding fields, `ok` (true exactly when the exit code is 0), `state`, `refusal_code`, `policy_sha256`, `preview_sha256`, `remove_count`, `removed_count`, `removed_set_sha256`, `removal_unverified`, `prune_completed`, `check_completed`, `check_unfinished`, `history_recorded` | Yes (advertised in `engine-capabilities.json`) | No |
 | Move the repository | `-Relocate -NewRepository -ExpectedCurrentRepository -ExpectedConfigSha256 -ResultPath -RequestNonce -RequestDigest` | `relocate`, current, new, config SHA-256, nonce | `RepositoryManagerResults` (+ progress): binding fields, `changed`, `old_repository_retained`, optional generation transition, `reconnected` (Rewindle: the same drive under a new letter, nothing copied; absent reads as false) | Yes | Yes |
 | Recover an interrupted move | `-Recover -ExpectedJournalSha256 -ResultPath -RequestNonce -RequestDigest` | `recover`, journal SHA-256, nonce | `RepositoryManagerResults`: binding fields, `plan_id`, generations, repositories, `leftover_path` (Rewindle: where part of a copy may remain on a drive that was gone, else null or absent) | Yes | Yes |
@@ -389,14 +389,14 @@ validation refuses, a recovery drill) ends the session.
 | --- | --- | --- |
 | `hello` | dashboard → broker | `type`, `protocol` (`ResticBackuper.RestoreSession.v1`), `session_token` (64 hex), `dashboard_process_id` |
 | `ready` | broker → dashboard | `type`, `protocol`, `request_nonce`, `request_digest`, `broker_process_id`, `idle_timeout_seconds`, `lifetime_seconds` |
-| `request` | dashboard → broker | `type`, `request_id` (1, 2, 3, …), `action` (`list_snapshots`, `list_tree`, `find_files` or `restore`), `snapshot_id`, `tree_path`, `target`, `includes_base64`, `allow_legacy_unbound` (`"0"`/`"1"`) — the single request's `-SnapshotId`, `-TreePath`, `-Target`, `-IncludesBase64`, `-AllowLegacyUnbound`; a `find_files` request also has `find_text` and `find_from_snapshot_id`, and no other request may |
+| `request` | dashboard → broker | `type`, `request_id` (1, 2, 3, …), `action` (`list_snapshots`, `list_tree`, `find_files`, `show_changes` or `restore`), `snapshot_id`, `tree_path`, `target`, `includes_base64`, `allow_legacy_unbound` (`"0"`/`"1"`) — the single request's `-SnapshotId`, `-TreePath`, `-Target`, `-IncludesBase64`, `-AllowLegacyUnbound`; a `find_files` request also has `find_text` and `find_from_snapshot_id`, and no other request may |
 | `progress` | broker → dashboard | `type`, `request_id`, `stage`, `message`, `percent` (what a single request writes to its progress file; a restore's stages include `copying` and `verifying`, section 3) |
 | `result` | broker → dashboard | `type`, `request_id`, `exit_code` (what a single request exits with), `result` (the document a single request writes to its result file, bound to the session's nonce and digest; for `find_files` also `find_text_sha256` and `find_from_snapshot_id`) |
 | `close` | dashboard → broker | `type` |
 | `closed` | broker → dashboard | `type`, `reason` (sent when the session ends while idle, and in answer to `close`) |
 
-**What a session serves.** Any number of `list_snapshots` and `list_tree` requests and at most one `restore`; the session ends
-after the restore whatever its outcome. Each request runs `Initialize-RestoreRequest` and `Invoke-RestoreOperation`, the same
+**What a session serves.** Any number of `list_snapshots`, `list_tree`, `find_files` and `show_changes` requests and at most
+one `restore`; the session ends after the restore whatever its outcome. Each request runs `Initialize-RestoreRequest` and `Invoke-RestoreOperation`, the same
 functions the single request uses, so the field validation, run lock (taken per request, never while idle), journal gate,
 plan and configuration checks, runtime-manifest check, destination guards, restore history and payload checks are identical.
 The dashboard validates each result with the same `RestoreManagerLauncher.ValidateResult`.
@@ -426,6 +426,21 @@ text. On the page the Find tab exists only while the host sends `restoreFlow.sea
 search is refused while a backup, a settings change or a clean-up step runs (section 10), while Windows catches up on a missed
 backup, and in the two minutes before a scheduled one.
 
+**See what changed (`show_changes`).** For unusual changes that wait to be confirmed (section 5, `anomaly-pending.json`).
+Served only by a session whose capability document names `restore_session.show_changes`, never as a single request, and
+offered only when the pending record names a `before.snapshot_id`. The request carries the held backup's `snapshot_id` and no
+other selector. The broker takes the run lock and reads `<state>\anomaly-pending.json` itself: its plan and `snapshot_id` must be
+the request's, and the earlier backup is its `before.snapshot_id`, so the dashboard cannot choose what is compared. It runs
+`restore.py --changes-json --no-restic-lock --snapshot <held> --changes-from=<before>`. restore.py requires both to be backups
+of this plan, runs `restic diff --json` between them and reads it line by line, keeping only counts and the first names, for at
+most 300 seconds (the broker kills it at 330). The answer is `<P>.ChangeSummary.v1`: `binding` (plan), `from_snapshot_id`,
+`to_snapshot_id`, `from_time`, `to_time`, `complete` (false when the time ran out, so the counts are of the part compared),
+`added`, `changed`, `removed` (files and other items, not folders; `changed` is other contents or another kind of item),
+`folders` (at most 30, most changes first, each `path` with its three counts, two levels below a protected folder, or one when
+that would list more), `more_folders`, and `examples` (at most 10 paths of each kind). The dashboard runs it in a session of
+its own, shows the answer in a read-only window and closes the session. Nothing about confirming depends on it: a comparison
+that fails, is declined or is not offered leaves **Confirm these changes** as it was.
+
 **Lifetime.** The session ends after 10 idle minutes, after 60 minutes in all (checked between requests; a running restore is
 never interrupted), when the client disconnects or the dashboard process exits, when the protected configuration's SHA-256
 changes (checked every 2 s, read with full sharing), when the dashboard sends `close` (closing Restore, Reload Restore, a
@@ -452,7 +467,7 @@ and runs sessions end to end in the disposable mode, non-elevated: framing, size
 rule, idle/lifetime/connect limits, client PID, SID and token mismatches, a squatted pipe name, a changed plan, and, with a
 built dashboard, the dashboard's own client against the broker (including a search); file searches end to end (a bound page,
 a text that starts with `-`, a start that left the list, a search cut at the broker's time limit, the session going on after it,
-and the single request refused). The disposable mode needs `-TestRoot` below the user's
+and the single request refused). `show_changes` has no automated test yet. The disposable mode needs `-TestRoot` below the user's
 temporary folder, a copy of the script inside that test root (the manager-path check), a script outside the protected install
 root and a non-elevated token, so the installed copy can never run in it.
 `src/dashboard/tests/restore-flow-regressions.ps1` covers the deferred root read, the cache, the session-or-per-step choice

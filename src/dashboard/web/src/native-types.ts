@@ -7,6 +7,8 @@ export type CommandName = 'ready' | 'refresh' | 'navigate' | 'setTheme' | 'toggl
   // A protected folder whose drive was replaced or reformatted: the host asks, then records the drive that is there now.
   | 'acceptDrive'
   | 'changeRepository' | 'repairRepository' | 'repairFolderChange' | 'reviewChanges' | 'openRestore'
+  // Beside the confirmation of unusual changes: the host compares the two backups and shows what changed in its own window.
+  | 'seeChanges'
   | 'checkReadiness' | 'selectRun' | 'viewRunDetails' | 'exportDiagnostics'
   | 'retrySourceChange' | 'dismissSourceChange' | 'closeRunDetails'
   | 'copyRunSummary' | 'copyRunEvents' | 'copyRunSnapshot' | 'openRunLogLocation'
@@ -37,7 +39,7 @@ export type CommandName = 'ready' | 'refresh' | 'navigate' | 'setTheme' | 'toggl
  */
 export const PROTECTED_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>([
   'backupNow', 'cancelBackup', 'addSource', 'removeSource', 'leaveOut', 'includeAgain', 'editSchedule', 'changeRepository', 'repairRepository',
-  'reviewChanges', 'openRestore', 'checkReadiness', 'retrySourceChange', 'repairFolderChange', 'acceptDrive',
+  'reviewChanges', 'seeChanges', 'openRestore', 'checkReadiness', 'retrySourceChange', 'repairFolderChange', 'acceptDrive',
   'browseSourcePicker', 'validateSourcePath', 'confirmSourcePicker',
   'restoreFlowBrowseSnapshots', 'restoreFlowBrowseFiles', 'restoreFlowBrowseDestination', 'restoreFlowValidateDestination',
   'restoreFlowSelectPaths', 'restoreFlowReview', 'restoreFlowStart', 'restoreFlowCancel', 'restoreFlowRetry', 'restoreFlowNavigate',
