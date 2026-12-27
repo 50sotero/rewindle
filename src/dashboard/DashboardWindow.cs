@@ -611,6 +611,12 @@ namespace ResticBackuper.Dashboard
             PublishWebPresentationState();
         }
 
+        // The guides are drawn by the web view only. The native controls, which show when it is not there, stay on Protection meanwhile.
+        private string NativeDashboardPage
+        {
+            get { return string.Equals(selectedDashboardPage, "Guides", StringComparison.Ordinal) ? "Protection" : selectedDashboardPage; }
+        }
+
         private void ShowDashboardPage(string page)
         {
             string requestedPage = string.IsNullOrWhiteSpace(page) ? "Protection" : page;
@@ -618,25 +624,25 @@ namespace ResticBackuper.Dashboard
             selectedDashboardPage = requestedPage;
             if (protectionOverview != null)
             {
-                protectionOverview.Visibility = string.Equals(selectedDashboardPage, "Protection", StringComparison.Ordinal)
+                protectionOverview.Visibility = string.Equals(NativeDashboardPage, "Protection", StringComparison.Ordinal)
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             }
             if (historyLayout != null)
             {
-                historyLayout.Visibility = string.Equals(selectedDashboardPage, "Activity", StringComparison.Ordinal)
+                historyLayout.Visibility = string.Equals(NativeDashboardPage, "Activity", StringComparison.Ordinal)
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             }
             if (settingsPage != null)
             {
-                settingsPage.Visibility = string.Equals(selectedDashboardPage, "Settings", StringComparison.Ordinal)
+                settingsPage.Visibility = string.Equals(NativeDashboardPage, "Settings", StringComparison.Ordinal)
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             }
             if (restorePage != null)
             {
-                restorePage.Visibility = string.Equals(selectedDashboardPage, "Restore", StringComparison.Ordinal)
+                restorePage.Visibility = string.Equals(NativeDashboardPage, "Restore", StringComparison.Ordinal)
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             }
@@ -645,11 +651,11 @@ namespace ResticBackuper.Dashboard
             StyleNavigationButton(restoreNavButton, "Restore");
             StyleNavigationButton(settingsNavButton, "Settings");
 
-            FrameworkElement visiblePage = string.Equals(selectedDashboardPage, "Activity", StringComparison.Ordinal)
+            FrameworkElement visiblePage = string.Equals(NativeDashboardPage, "Activity", StringComparison.Ordinal)
                 ? (FrameworkElement)historyLayout
-                : string.Equals(selectedDashboardPage, "Restore", StringComparison.Ordinal)
+                : string.Equals(NativeDashboardPage, "Restore", StringComparison.Ordinal)
                     ? restorePage
-                    : string.Equals(selectedDashboardPage, "Settings", StringComparison.Ordinal)
+                    : string.Equals(NativeDashboardPage, "Settings", StringComparison.Ordinal)
                         ? settingsPage
                         : protectionOverview;
             if (visiblePage != null && (pageChanged || !object.ReferenceEquals(lastVisiblePage, visiblePage)))
@@ -670,7 +676,7 @@ namespace ResticBackuper.Dashboard
             {
                 return;
             }
-            bool selected = string.Equals(selectedDashboardPage, page, StringComparison.Ordinal);
+            bool selected = string.Equals(NativeDashboardPage, page, StringComparison.Ordinal);
             button.Background = Brushes.Transparent;
             button.BorderBrush = Brushes.Transparent;
             button.Foreground = selected ? PrimaryText : MutedText;
@@ -683,11 +689,11 @@ namespace ResticBackuper.Dashboard
             {
                 return;
             }
-            Button selected = string.Equals(selectedDashboardPage, "Activity", StringComparison.Ordinal)
+            Button selected = string.Equals(NativeDashboardPage, "Activity", StringComparison.Ordinal)
                 ? activityNavButton
-                : string.Equals(selectedDashboardPage, "Restore", StringComparison.Ordinal)
+                : string.Equals(NativeDashboardPage, "Restore", StringComparison.Ordinal)
                     ? restoreNavButton
-                    : string.Equals(selectedDashboardPage, "Settings", StringComparison.Ordinal)
+                    : string.Equals(NativeDashboardPage, "Settings", StringComparison.Ordinal)
                         ? settingsNavButton
                         : protectionNavButton;
             if (selected == null)

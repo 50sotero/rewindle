@@ -185,7 +185,7 @@ namespace ResticBackuper.Dashboard
             {
                 details.Remediation = "The files and folders listed below are not in this backup: their names end in a dot or a space, which can't be backed up. " +
                     "Rename them, or leave out the folder they are in with Leave something out\u2026 on Protection. " +
-                    "If File Explorer won't rename one, see Names that end in a dot or a space in README.md on Rewindle's GitHub page.";
+                    "If File Explorer won't rename one, see Names that end in a dot or a space in the Rewindle guide, under Guides.";
             }
             // A backup the person stopped did not go wrong; Restic's "context canceled" is only how it stopped.
             if (!run.Success && run.StateKey != "cancelled" && details.ResticReason.Length > 0 &&

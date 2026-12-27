@@ -1,9 +1,10 @@
 import { defineConfig } from 'vite';
 import tailwindcss from '@tailwindcss/vite';
 import { fileURLToPath, URL } from 'node:url';
+import { guides } from './guides.plugin';
 
 export default defineConfig({
-  plugins: [tailwindcss()],
+  plugins: [tailwindcss(), guides()],
   resolve: { alias: { '@': fileURLToPath(new URL('.', import.meta.url)) } },
   base: './',
   build: {

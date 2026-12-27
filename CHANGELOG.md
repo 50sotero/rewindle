@@ -9,6 +9,11 @@ labels. Releases before 0.2.0 were published under the name ResticBackuper.
 
 ### Added
 
+- **Guides in the app.** A new Guides page (`Ctrl+5`) holds Rewindle's guides and
+  readmes, the recovery guide among them, in the version you have installed.
+  They open without an internet connection, link to each other, and can be
+  searched by title and heading. A link to a website is copied for you to paste
+  into your browser.
 - **Backup alerts.** When backups are overdue, paused or have failed three
   times in a row, when no backup has been verified although two scheduled times
   have passed, or when a running backup has made no progress for hours or is

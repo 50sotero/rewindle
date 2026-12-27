@@ -18,7 +18,7 @@ const READ_ONLY = 'Sample data is read-only.';
 const HEARTBEAT_MS = 1000;
 // How long one pass of the animation preview takes.
 const PREVIEW_SECONDS = 26;
-const PAGES = ['Protection', 'Activity', 'Restore', 'Settings'];
+const PAGES = ['Protection', 'Activity', 'Restore', 'Settings', 'Guides'];
 const THEMES = ['System', 'Midnight', 'Daylight'];
 const MOTIONS = ['System', 'Full', 'Reduced'];
 const PREVIEW_PHASES = [0.9, 0.94, 0.97];

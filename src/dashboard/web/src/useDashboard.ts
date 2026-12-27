@@ -129,5 +129,5 @@ export function useDashboard() {
   }, [notice, noticeHeld]);
   const holdNotice = useCallback<NoticeHold>(held => setNoticeHeld(held), []);
   const dismissNotice = useCallback(() => setNotice(null), []);
-  return { state, connected, lostAt, send, notice, dismissNotice, holdNotice };
+  return { state, connected, lostAt, send, say, notice, dismissNotice, holdNotice };
 }

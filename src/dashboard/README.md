@@ -254,7 +254,8 @@ The build:
 1. Copies the version from the repository's `VERSION` file into
    `web/package.json` and its lockfile if they differ (commit them together).
 2. Installs the locked web dependencies with `npm ci --ignore-scripts`, checks
-   TypeScript and bundles the interface into `dist/web`.
+   TypeScript and bundles the interface into `dist/web`, with the repository's
+   guides and readmes and their pictures for the Guides page.
 3. Downloads the pinned WebView2 SDK and refuses it if its SHA-256 differs.
 4. Compiles `dist/ResticBackuperDashboard.exe` with version resources from
    `VERSION`.
@@ -437,7 +438,7 @@ these user-facing rules when you change the dashboard:
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl+1` / `Ctrl+2` / `Ctrl+3` / `Ctrl+4` | Open Protection / Activity / Restore / Settings. |
+| `Ctrl+1` / `Ctrl+2` / `Ctrl+3` / `Ctrl+4` / `Ctrl+5` | Open Protection / Activity / Restore / Settings / Guides. |
 | `/` | Focus search on Activity, or on Protection once it lists more than eight folders. |
 | `F5` | Refresh dashboard state. |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / zoom out / back to 100% (80% to 200%). Works in dialogs too. The size is kept in `zoom.json` beside the theme and motion files. Settings > Text size does the same. |
@@ -497,6 +498,7 @@ the shortcut, and leaves that folder in place. A launch with
 | `web/src/` | Application shell (`App.tsx`), bridge types, state hook, `project.ts` (the project address, written once), and `fileSearch.ts` (Find a file's words, text rules and result lines, run by Node in `tests/test_dashboard_file_search.py`). |
 | `web/src/demo/` | Sample data and a stand-in bridge. Dev server and demo build only. |
 | `web/src/setup/`, `web/setup.html` | The setup wizard's pages (its own Vite entry, built by `installer/setup/build.ps1` and never part of this app's bundle) and their sample-data bridge. See [installer/setup](../../installer/setup/README.md). |
+| `web/guides.plugin.ts` | The Guides page's text: turns the repository's `.md` files into HTML during the build. A new `.md` file is added to its list; release notes are found by name. It warns about links that lead nowhere. |
 | `web/components/` | Beautiful UI components and Rewindle's folder, health, run-details and restore views. |
 | `web/styles/` | Shared appearance, layout and motion. |
 | `web/vendor/` | Beautiful UI provenance and license. |

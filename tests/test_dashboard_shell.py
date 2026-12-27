@@ -30,7 +30,7 @@ class ShellTests(unittest.TestCase):
         self.css = read(WEB / "styles" / "app.css")
 
     def test_sidebar_has_no_recent_backups_block(self) -> None:
-        # Activity is a page of its own: the sidebar is the four pages and nothing that repeats them.
+        # Activity is a page of its own: the sidebar is the pages and nothing that repeats them.
         shell = self.app[self.app.index("<SidebarNav"):]
         shell = shell[:shell.index("/>")]
         for gone in ("recents", "onViewAll", "onPick", "Recent backups", "View all activity"):

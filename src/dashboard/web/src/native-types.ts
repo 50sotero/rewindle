@@ -1,4 +1,4 @@
-export type DashboardPage = 'Protection' | 'Activity' | 'Restore' | 'Settings';
+export type DashboardPage = 'Protection' | 'Activity' | 'Restore' | 'Settings' | 'Guides';
 export type ThemePreference = 'System' | 'Midnight' | 'Daylight';
 export type MotionPreference = 'System' | 'Full' | 'Reduced';
 export type CommandName = 'ready' | 'refresh' | 'navigate' | 'setTheme' | 'togglePreview'

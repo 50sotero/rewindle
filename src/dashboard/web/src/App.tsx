@@ -5,7 +5,7 @@ import {
   HardDrive, Clock3, LockKeyhole, LockKeyholeOpen, Check, X, Play, Pause,
   Search, Sun, Moon, Monitor, CloudCheck, ArchiveRestore,
   Files, Gauge, Database, CircleAlert, CircleCheck, Activity, ListChecks, TriangleAlert, Info, OctagonAlert, Copy,
-  Type as TextSize, Keyboard, Bell, KeyRound,
+  Type as TextSize, Keyboard, Bell, KeyRound, BookOpen,
 } from 'lucide-react';
 import SidebarNav from '@/components/primitives/SidebarNav';
 import TaskRows, { type TaskRow } from '@/components/primitives/TaskRows';
@@ -17,6 +17,7 @@ import FolderPickerModal from '@/components/primitives/FolderPickerModal';
 import RestoreFlowModal from '@/components/primitives/RestoreFlowModal';
 import RunDetailsModal from '@/components/primitives/RunDetailsModal';
 import RetentionCard from '@/components/primitives/RetentionCard';
+import Guides, { emptyGuidesView, type GuidesView } from '@/components/primitives/Guides';
 import OldBackupsDialogs, { type CleanUpDialog } from '@/components/primitives/RetentionDialogs';
 import { retentionBusyNote } from './retention';
 import { Button } from '@/components/atoms/Button';
@@ -149,11 +150,14 @@ export class ErrorBoundary extends Component<{
 export function AppErrorBoundary({ children }: { children?: ReactNode }) {
   return <ErrorBoundary scope="app" label="dashboard">{children}</ErrorBoundary>;
 }
-// Ctrl+1 to Ctrl+4 open the pages in this order (Settings is the fourth, in the sidebar's footer); the key handler in App does it.
+// Ctrl+1 to Ctrl+5 open the pages in the order of PAGE_KEYS; the key handler in App does it. Settings, in the sidebar's footer, kept
+// Ctrl+4 when Guides came, so Guides is Ctrl+5.
+const PAGE_KEYS: DashboardPage[] = ['Protection', 'Activity', 'Restore', 'Settings', 'Guides'];
 const navItems = [
   { key: 'Protection', label: 'Protection', icon: <ShieldCheck size={18} />, shortcut: 'Control+1' },
   { key: 'Activity', label: 'Activity', icon: <History size={18} />, shortcut: 'Control+2' },
   { key: 'Restore', label: 'Restore', icon: <ArchiveRestore size={18} />, shortcut: 'Control+3' },
+  { key: 'Guides', label: 'Guides', icon: <BookOpen size={18} />, shortcut: 'Control+5' },
 ];
 // These two mirror TelemetryFormat.FormatBytes and FormatDuration in the host (Telemetry.cs), so a figure the page
 // formats itself reads like the strings the host sends: whole numbers for bytes, then 2, 1 or 0 decimals as the
@@ -1039,7 +1043,8 @@ function AlertsSetting({ alerts, send }: { alerts: NonNullable<DashboardState['a
 // first four itself and the desktop app handles zoom; Escape is each window's and each search field's own.
 const SHORTCUTS: { keys: React.ReactNode; does: string }[] = [
   { keys: <><kbd>Ctrl+1</kbd> to <kbd>Ctrl+4</kbd></>, does: 'Open Protection, Activity, Restore or Settings' },
-  { keys: <kbd>/</kbd>, does: 'Search the page (Activity, and Protection when it has a search box)' },
+  { keys: <kbd>Ctrl+5</kbd>, does: 'Open Guides' },
+  { keys: <kbd>/</kbd>, does: 'Search the page (Activity, the list of guides, and Protection when it has a search box)' },
   { keys: <kbd>F5</kbd>, does: 'Refresh' },
   { keys: <><kbd>Ctrl+=</kbd> and <kbd>Ctrl+-</kbd></>, does: 'Make text larger or smaller' },
   { keys: <kbd>Ctrl+0</kbd>, does: 'Return text to normal size' },
@@ -1152,7 +1157,7 @@ function ProtectionNote({ access, preview }: { access: RepositoryAccess | null; 
 }
 
 export default function App() {
-  const { state: rawState, connected, lostAt, send: post, notice, dismissNotice, holdNotice } = useDashboard();
+  const { state: rawState, connected, lostAt, send: post, say, notice, dismissNotice, holdNotice } = useDashboard();
   // Every button sends through this: a command it sends once per press is not sent again while its first press waits for the host's
   // answer, and its button stays off meanwhile (see oneShot.ts). An answer lost with the link would leave a button off, so whatever is
   // waiting is forgotten when the link comes back.
@@ -1186,6 +1191,11 @@ export default function App() {
   const [page, setPage] = useState<DashboardPage>('Protection');
   const [historyView, setHistoryView] = useState<HistoryView & ActivityDateFilter>(emptyHistoryView());
   const [folderView, setFolderView] = useState<FolderView>({ query: '', unavailable: false });
+  const [guidesView, setGuidesView] = useState<GuidesView>(emptyGuidesView);
+  // A guide's link to a website is copied, like the ones in Settings: the host refuses every navigation away from the app.
+  const copyGuideLink = useCallback(async (url: string) => {
+    if (await copyText(url)) say(`Link copied. Paste it into your browser: ${url}`, false); else say(`The link couldn't be copied. It is ${url}`, true);
+  }, [say]);
   const [dismissedRunDetailsId, setDismissedRunDetailsId] = useState<string | null>(null);
   // The Old backups counts and Turn off dialogs are the page's own; the list of old backups is open when the host says so.
   const [cleanUpDialog, setCleanUpDialog] = useState<CleanUpDialog | null>(null);
@@ -1292,10 +1302,10 @@ export default function App() {
       if (state?.sourcePicker?.open || state?.restoreFlow?.open || cleanUpDialog || state?.retention?.review || (state?.runDetails && dismissedRunDetailsId !== state.runDetails.id)) return;
       const target = event.target;
       if (target instanceof HTMLElement && (target.matches('input, textarea, select') || target.isContentEditable)) return;
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && ['1', '2', '3', '4'].includes(event.key)) {
-        event.preventDefault(); navigate((['Protection', 'Activity', 'Restore', 'Settings'] as DashboardPage[])[Number(event.key) - 1]);
-      } else if (event.key === '/' && (page === 'Activity' || page === 'Protection')) {
-        // Protection only has a search field once it lists enough folders to need one, so without a field the key is left alone.
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && ['1', '2', '3', '4', '5'].includes(event.key)) {
+        event.preventDefault(); navigate(PAGE_KEYS[Number(event.key) - 1]);
+      } else if (event.key === '/' && (page === 'Activity' || page === 'Protection' || page === 'Guides')) {
+        // A guide that is open has no search field, and Protection only has a search field once it lists enough folders to need one, so without a field the key is left alone.
         const search = pageRef.current?.querySelector<HTMLInputElement>('.search-field input');
         if (search) { event.preventDefault(); search.focus(); }
       }
@@ -1351,7 +1361,7 @@ export default function App() {
       transition={{ duration: state.reducedMotion ? 0 : .22, ease: [.16, 1, .3, 1] }}>
       {/* A page that fails to draw is replaced by a notice, with the sidebar and the other pages still working, and is drawn again with the next state. */}
       <ErrorBoundary scope="page" label={`${page} page`} resetKey={state} onRetry={() => send('refresh')}>
-        {page === 'Protection' ? <Protection state={state} send={send} folders={folderView} setFolders={setFolderView} stale={!connected} staleSince={lostAt} openRunDetails={openRunDetails} /> : page === 'Activity' ? <ActivityPage state={state} send={send} view={historyView} setView={setHistoryView} openRunDetails={openRunDetails} openRestore={() => navigate('Restore')} interactive={connected} /> : page === 'Restore' ? <RestorePage state={state} send={send} /> : <SettingsPage state={state} send={send} openCleanUpDialog={setCleanUpDialog} stale={!connected} />}
+        {page === 'Protection' ? <Protection state={state} send={send} folders={folderView} setFolders={setFolderView} stale={!connected} staleSince={lostAt} openRunDetails={openRunDetails} /> : page === 'Activity' ? <ActivityPage state={state} send={send} view={historyView} setView={setHistoryView} openRunDetails={openRunDetails} openRestore={() => navigate('Restore')} interactive={connected} /> : page === 'Restore' ? <RestorePage state={state} send={send} /> : page === 'Guides' ? <Guides view={guidesView} setView={setGuidesView} copyLink={copyGuideLink} /> : <SettingsPage state={state} send={send} openCleanUpDialog={setCleanUpDialog} stale={!connected} />}
       </ErrorBoundary>
       <footer className="app-footnote"><ProtectionNote access={repositoryAccessOf(state.repository.repositoryAccess)} preview={!!state.preview} /><span>{state.status.active ? <Shimmer>{state.preview ? 'Preview running' : 'Backup is running'}</Shimmer> : updatedText}</span></footer>
     </motion.main></AnimatePresence></div></div>

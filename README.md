@@ -71,7 +71,7 @@ and asks Windows for approval before anything changes.
 
 ## Features
 
-Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
+Rewindle runs on Windows 10 and 11 (x64). The dashboard has five pages.
 
 ### Protection
 
@@ -212,9 +212,17 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
 - Under **Help and about**: **Save problem report** (a redacted support bundle) and
   **About Rewindle**: version, backup service, MIT License, **Open licenses folder** and the keyboard shortcuts.
 
+### Guides
+
+This guide, the [recovery guide](src/RECOVERY.md) and the project's other guides
+and readmes, in the version you have installed. They open without an internet
+connection, and you can search their titles and headings. Rewindle doesn't open
+websites, so choosing a link to one copies it. Keep the recovery guide that is
+next to your backups too: this copy is gone if the PC is.
+
 Rewindle lives in the notification area. Closing the window never stops a
 running backup, and a sign-out or shutdown that is cancelled leaves Rewindle
-running there. `Ctrl+1` to `Ctrl+4` switch pages, `F5` refreshes, and
+running there. `Ctrl+1` to `Ctrl+5` switch pages, `F5` refreshes, and
 `Ctrl+=` / `Ctrl+-` / `Ctrl+0` change the text size between 80% and 200% (Settings has buttons for it, and Rewindle remembers the size). Status is never shown
 by color alone, and a screen reader is told when a backup starts, finishes,
 fails or is cancelled.

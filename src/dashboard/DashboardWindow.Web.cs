@@ -1074,7 +1074,7 @@ namespace ResticBackuper.Dashboard
             {
                 string page = WebReadString(payload, "page", 32);
                 if (page != "Protection" && page != "Activity" &&
-                    page != "Restore" && page != "Settings")
+                    page != "Restore" && page != "Settings" && page != "Guides")
                 {
                     error = "The requested dashboard page is invalid.";
                     return false;

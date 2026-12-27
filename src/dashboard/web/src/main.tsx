@@ -6,6 +6,7 @@ import App, { AppErrorBoundary } from './App';
 import '../styles/beautifului.css';
 import '../styles/app.css';
 import '../styles/restore-flow.css';
+import '../styles/guides.css';
 
 // Failures outside a render (an event handler, a promise nobody awaited) are not caught by a boundary and would pass without a
 // trace. They are logged, so anyone who attaches the browser's tools to the page can see them; nothing is sent to the host.
