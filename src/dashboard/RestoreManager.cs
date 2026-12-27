@@ -1053,7 +1053,9 @@ namespace ResticBackuper.Dashboard
             }
             if (!ok && exitCode != 0)
             {
-                return RestoreManagerResult.Failure(Sanitize(error), exitCode);
+                // A search's refusals keep the service's words, which the window reads (see SanitizeAnswer).
+                return RestoreManagerResult.Failure(
+                    action == "find_files" ? SanitizeAnswer(error, action) : Sanitize(error), exitCode);
             }
             return RestoreManagerResult.Failure(
                 "Rewindle could not confirm the result of this step. Try again.",
