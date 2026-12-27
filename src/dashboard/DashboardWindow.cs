@@ -4650,7 +4650,9 @@ namespace ResticBackuper.Dashboard
                     "recovery_health.py"));
             bool blocked = BackupBlocksSourceChanges() || repositoryOperationInProgress ||
                 repositoryRecoveryInProgress || repositoryRecoveryStatus.Exists;
-            bool ready = managerAvailable && hasCanary && !blocked;
+            // The restore tool refuses while a key change is unfinished; the readiness check is how it gets finished.
+            bool keysUnfinished = pendingChange == PendingChangeKind.Keys;
+            bool ready = managerAvailable && hasCanary && !blocked && !keysUnfinished;
             openRestoreCenterButton.IsEnabled = ready;
             checkRecoveryReadinessButton.IsEnabled = healthAvailable && !blocked;
             // What the Restore page offers besides the text (`recovery.next` in native-types.ts).
@@ -4700,6 +4702,12 @@ namespace ResticBackuper.Dashboard
                 restoreReadinessDetail.Text = "A backup or settings change is running. Restore unlocks when it finishes.";
                 restoreReadinessTitle.Foreground = Amber;
                 restoreReadinessNext = "wait";
+            }
+            else if (keysUnfinished)
+            {
+                restoreReadinessTitle.Text = "Finish the key change first";
+                restoreReadinessDetail.Text = PendingChangeDetail(pendingChange);
+                restoreReadinessTitle.Foreground = Amber;
             }
             else
             {
@@ -5033,7 +5041,12 @@ namespace ResticBackuper.Dashboard
         {
             backupNotStartedText = text;
             backupNotStartedBaselineRunId = baselineRunId;
-            ShowTrayMessage("Backup has not started", text, Forms.ToolTipIcon.Warning);
+            // Windows did start this one and it is only slow to report, so nothing is wrong yet.
+            bool starting = text == BackupRequestOutcome.StillStarting;
+            ShowTrayMessage(
+                starting ? "Backup is still starting" : "Backup has not started",
+                text,
+                starting ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
         }
 
         // Reads what Task Scheduler recorded before saying why no run appeared. A newer request, or a run that turned up
@@ -5731,6 +5744,10 @@ namespace ResticBackuper.Dashboard
             {
                 helpText = "Finish or close the location change dialog before changing the schedule.";
             }
+            else if (pendingChange == PendingChangeKind.Keys)
+            {
+                helpText = PendingChangeBlockedReason();
+            }
             else if (currentTaskSchedule == null)
             {
                 // What Windows reported stays available to the web page (schedule.error) and to assistive
@@ -5753,6 +5770,7 @@ namespace ResticBackuper.Dashboard
                 !sourceOperationInProgress &&
                 !repositoryOperationInProgress &&
                 !RepositoryRecoveryBlocksMutations() &&
+                pendingChange != PendingChangeKind.Keys &&
                 currentTaskSchedule != null;
             editScheduleButton.ToolTip = helpText;
             AutomationProperties.SetHelpText(editScheduleButton, helpText);
@@ -6369,7 +6387,27 @@ namespace ResticBackuper.Dashboard
             {
                 return "A backup is starting or already running.";
             }
-            return PendingChangeBlockedReason();
+            string pending = PendingChangeBlockedReason();
+            return pending.Length > 0 ? pending : BackupDriveBlockedReason();
+        }
+
+        // The folder tool reads the backup folder before it changes anything, so without it the Windows prompt would only end
+        // in an error. The drive is looked at once a minute, so a refusal has it looked at again at the next refresh.
+        private string BackupDriveBlockedReason()
+        {
+            // Nothing is held back before the first look at the drive has answered.
+            if (!repositoryVolumeRead || (repositoryVolumeReady && repositoryFolderPresent))
+            {
+                return string.Empty;
+            }
+            ProbeRepositorySpaceSooner();
+            if (!string.IsNullOrEmpty(repositoryOldDriveLetter))
+            {
+                return "Your backup drive has a new letter. Choose Change location and pick your backup folder on it first.";
+            }
+            return currentSourceConfiguration != null && IsGoogleDriveStorage(currentSourceConfiguration.RepositoryStorageMode)
+                ? "Rewindle can\u2019t find your backup folder. Check that Google Drive is running and signed in first."
+                : "Rewindle can\u2019t find your backup folder. Check that its drive is connected first.";
         }
 
         private async void OnBackupNowClick(object sender, RoutedEventArgs args)
@@ -6579,8 +6617,15 @@ namespace ResticBackuper.Dashboard
         // so the question names them all.
         private async void OnAcceptNewDrive(string sourcePath)
         {
-            if (currentSourceConfiguration == null || SourceChangeBlockedReason().Length > 0)
+            if (currentSourceConfiguration == null)
             {
+                return;
+            }
+            string unavailable = SourceChangeBlockedReason();
+            if (unavailable.Length > 0)
+            {
+                SetSourceNotice(unavailable, Amber, 10);
+                PublishWebPresentationState();
                 return;
             }
             BackupSourceView selected = currentSourceConfiguration.Sources.FirstOrDefault(
@@ -6837,6 +6882,8 @@ namespace ResticBackuper.Dashboard
                 {
                     sourceOperationInProgress = false;
                 }
+                // A tick during the change may have seen the tool's own journal, which is gone again when the change went through.
+                RefreshPendingChange();
             }
             // An answer that couldn't be used says nothing either way. The settings the tool writes do, when they show the change.
             bool madeAnyway = !result.Succeeded && result.OutcomeUnknown &&
@@ -7946,6 +7993,10 @@ namespace ResticBackuper.Dashboard
                 return prefix + "backup running " +
                     Math.Round(percent, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.CurrentCulture) + "%" +
                     DescribeRunAlert();
+            }
+            if (BackupsPausedForRepair())
+            {
+                return prefix + "backups paused, open to repair";
             }
             string failingStreak = DescribeFailingStreak();
             if (failingStreak.Length > 0)

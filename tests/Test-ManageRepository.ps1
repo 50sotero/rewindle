@@ -266,7 +266,7 @@ public static class FakeRestic {
         if (a == "--retry-lock" && value != "0s") return Refuse("unexpected --retry-lock " + value);
         continue;
       }
-      if (a == "--json") continue;
+      if (a == "--json" || a == "--no-lock") continue;
       if (a.StartsWith("-")) return Refuse("unknown flag " + a);
       words.Add(a);
     }

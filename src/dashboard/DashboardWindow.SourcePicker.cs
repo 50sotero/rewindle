@@ -333,6 +333,12 @@ namespace ResticBackuper.Dashboard
                                 "This folder is inside \"" + source.DisplayName + "\", but some things in it are left out " +
                                     "of your backup. You don't need to add it. To back those up again, " + includeAgain);
                         }
+                        // Being inside a protected folder doesn't help what is always left out, such as its node_modules.
+                        SourcePickerValidation neverBackedUp = RefuseAlwaysLeftOut(configuration, normalized);
+                        if (neverBackedUp != null)
+                        {
+                            return neverBackedUp;
+                        }
                         return new SourcePickerValidation
                         {
                             Status = "covered",
@@ -371,14 +377,10 @@ namespace ResticBackuper.Dashboard
                 }
             }
 
-            string leftOut = FindExclusionRule(normalized, ReadExclusionLines(configuration));
-            if (leftOut != null)
+            SourcePickerValidation alwaysLeftOut = RefuseAlwaysLeftOut(configuration, normalized);
+            if (alwaysLeftOut != null)
             {
-                return InvalidSourcePickerPath(
-                    normalized,
-                    "Nothing in this folder would be backed up: Rewindle always leaves out \"" +
-                    (leftOut.StartsWith("**/", StringComparison.Ordinal) ? leftOut.Substring(3) : leftOut) +
-                    "\", and this folder is one, or is inside one. Choose a folder outside it.");
+                return alwaysLeftOut;
             }
 
             // Under the plan's "strict" cloud placeholder policy the backup refuses a folder that holds files kept only in the cloud, so say
@@ -412,6 +414,19 @@ namespace ResticBackuper.Dashboard
                 Message = "Ready to add. After you choose Add folder, Windows asks for your permission (\"Do you want to allow this app to make changes to your device?\"). " +
                     "It may say \"Windows PowerShell\": that is Rewindle's helper, so choose Yes. No backup starts now."
             };
+        }
+
+        // The refusal of a folder the exclusion list leaves out entirely, or null.
+        private static SourcePickerValidation RefuseAlwaysLeftOut(SourceConfiguration configuration, string normalized)
+        {
+            string rule = FindExclusionRule(normalized, ReadExclusionLines(configuration));
+            return rule == null
+                ? null
+                : InvalidSourcePickerPath(
+                    normalized,
+                    "Nothing in this folder would be backed up: Rewindle always leaves out \"" +
+                    (rule.StartsWith("**/", StringComparison.Ordinal) ? rule.Substring(3) : rule) +
+                    "\", and this folder is one, or is inside one. Choose a folder outside it.");
         }
 
         // Open-file backup (Windows' Volume Shadow Copy) is only used on fixed NTFS drives.
@@ -1069,9 +1084,13 @@ namespace ResticBackuper.Dashboard
                 PublishWebPresentationState();
                 return false;
             }
-            if (BackupBlocksSourceChanges() || sourceOperationInProgress)
+            // The same check the change itself makes, so a block is said here and the prompt is never announced for nothing.
+            string blocked = BackupBlocksSourceChanges() || sourceOperationInProgress
+                ? "A backup or settings change is running. Try again when it finishes."
+                : SourceChangeBlockedReason();
+            if (blocked.Length > 0)
             {
-                error = "A backup or settings change is running. Try again when it finishes.";
+                error = blocked;
                 sourcePickerStatus = "failed";
                 sourcePickerMessage = error;
                 PublishWebPresentationState();

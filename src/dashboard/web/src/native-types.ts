@@ -309,6 +309,8 @@ export interface DashboardState {
     etaTitle: string; eta: string; etaHint: string;
     /** Why a backup that was asked for has not started (Windows accepted the request and the task did not run), or empty. Gone once a run appears. */
     backupNote?: string;
+    /** The note says Windows did start the backup and it has only not reported yet, so it is not a warning. */
+    backupStarting?: boolean;
     /** What became of the last Cancel backup, while the host still shows it. */
     cancelNotice?: { text: string; tone: 'info' | 'success' | 'warning' | 'error' } | null;
   };

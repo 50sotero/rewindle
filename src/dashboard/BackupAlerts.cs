@@ -688,6 +688,9 @@ namespace ResticBackuper.Dashboard
     // Why Back up now was accepted and no new run appeared, from what Task Scheduler recorded by the end of the wait.
     internal static class BackupRequestOutcome
     {
+        internal const string StillStarting =
+            "Windows started the backup, but it hasn’t reported any progress yet. It will show here when it does.";
+
         // Null when nothing shows Windows started the task for this request: the caller's "may be waiting" wording applies.
         internal static string Describe(
             TaskSchedule schedule,
@@ -710,7 +713,7 @@ namespace ResticBackuper.Dashboard
             if (schedule.State == BackupTaskState.Running)
             {
                 return startedForThis
-                    ? "Windows started the backup, but it hasn’t reported any progress yet. It will show here when it does."
+                    ? StillStarting
                     : "A backup that started earlier is still running, so Windows didn’t start another.";
             }
             if (!startedForThis || !result.HasValue ||

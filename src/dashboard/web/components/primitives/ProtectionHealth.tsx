@@ -3,7 +3,7 @@ import { motion } from 'motion/react';
 import { ArchiveRestore, ArrowUpRight, Check, ChevronDown, Clock3, Cloud, HardDrive, LoaderCircle, OctagonAlert, Play, RefreshCw, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/atoms/Button';
 import { usableLocale, type CommandName, type DashboardState } from '@/src/native-types';
-import { heroOffersRunDetails, offsiteOverdueWords, offsiteTone } from '@/src/protectionTone';
+import { heroConcern, heroOffersRunDetails, offsiteOverdueWords, offsiteTone } from '@/src/protectionTone';
 import { formatClock, formatWhen, formatWhenAgo } from '@/src/when';
 import { usePendingCommand } from '@/src/pendingCommands';
 import './protection-health.css';
@@ -95,12 +95,15 @@ export function protectionHealthItems(state: DashboardState, context: HealthCont
   // old restore test is not a second problem: the next backup runs it again.
   const behind = freshness.state === 'Overdue' || freshness.state === 'ClockAnomaly';
   const calmStop = s.cancelled && !s.failure && freshness.state === 'Healthy';
+  // A backup that is on time says nothing about the next one, which a stopped change or a missing drive or folder holds up.
+  const nextBlocked = !unavailable && !s.active && !s.failure && freshness.state === 'Healthy'
+    && (state.recovery.repairNeeded || !!state.recovery.pendingChange || heroConcern(state)?.tone === 'danger');
   const restoreTone: Tone = restoreFailed ? 'danger' : restoreRunning ? 'active'
     : hasTest ? (freshness.state === 'Healthy' ? 'success' : 'neutral')
     : unavailable || freshness.state === 'ClockAnomaly' ? 'warning' : 'neutral';
   // A backup missed while the PC was off or asleep, which Windows is about to start, asks for nothing (see heroTone).
   const localTone: Tone = unavailable ? 'warning' : s.active ? 'active'
-    : s.failure || behind ? 'danger' : calmStop ? 'neutral' : s.cancelled ? 'warning' : freshness.state === 'Healthy' ? 'success'
+    : s.failure || behind ? 'danger' : nextBlocked ? 'warning' : calmStop ? 'neutral' : s.cancelled ? 'warning' : freshness.state === 'Healthy' ? 'success'
     : freshness.state === 'CatchingUp' ? 'neutral' : 'warning';
   // An off-site copy waiting for its next check is neutral: Rewindle does the check by itself, so nothing is asked of the person. Once no
   // check has worked for two days it is a warning with its own words and a next step (see offsiteTone and offsiteOverdueWords).
@@ -156,6 +159,7 @@ export function protectionHealthItems(state: DashboardState, context: HealthCont
       detail: unavailable ? (!state.dataError && s.detail) || 'Rewindle could not read the backup status just now. It tries again on its own.'
         : s.active ? (here ? 'A backup is running now. Progress is shown above.' : s.detail)
         : s.failure ? (here ? 'This run is not counted as a backup.' : s.detail)
+        : nextBlocked ? 'Your last backup is on time, but the next one can’t run. See above.'
         : s.cancelled ? (calmStop ? 'You stopped the latest backup before it finished. Your earlier backups are not affected.' : here ? 'The latest backup was stopped before it finished.' : s.detail)
         : freshness.state === 'Healthy' ? 'Nothing needs your attention.'
         : (here && FRESHNESS_CAUSE[freshness.state]) || freshness.detail,
@@ -167,6 +171,7 @@ export function protectionHealthItems(state: DashboardState, context: HealthCont
         : freshness.state === 'ClockAnomaly' ? 'Set the date and time in Windows Settings, then choose Try again.'
         : s.failure ? (heroOffersRun ? '' : 'Open the latest run in Activity to see what happened.')
         : needsBackup ? (here ? 'Choose Back up now at the top of this page.' : 'Choose Back up now below.')
+        : nextBlocked ? ''
         : s.cancelled ? (calmStop ? '' : here ? 'Choose Back up now at the top of this page to run it again.' : 'Start a backup from Protection to run it again.')
         : freshness.state === 'Unavailable' ? (here ? 'Open Settings to check the schedule under Automatic backups.' : 'Check the schedule under Automatic backups, above.')
         : '',
