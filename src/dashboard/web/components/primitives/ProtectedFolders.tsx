@@ -61,6 +61,7 @@ export default function ProtectedFolders({ state, send, view, setView, lockReaso
   // Folders on a drive other than the one they were protected on (replaced or reformatted), which backups refuse.
   const moved = state.sources.filter(source => source.driveChanged);
   const legacy = state.setup?.engineProfile === 'legacy';
+  const leftOutNames = state.namesLeftOut;
   // The last folder of the person's own can't be removed: a different one has to be added first.
   const userFolders = state.sources.filter(source => !source.isCanary);
   const onlyFolder = userFolders.length === 1;
@@ -123,6 +124,11 @@ export default function ProtectedFolders({ state, send, view, setView, lockReaso
         : 'Choose Add folder to back up the new place too.'}</p>
       {folder.place === 'local' && <Button size="xs" disabled={!addEnabled || pending('addSource')} aria-describedby={lockText ? noteId : undefined} onClick={() => send('addSource')}><FolderPlus size={13} />Add folder</Button>}
     </div>)}</div>
+    {/* The latest verified backup lacks these. Each is quoted, so that a space at the end of a name shows. */}
+    <div role="status">{!!leftOutNames?.count && <div className="attention-note missing-folders">
+      <strong><TriangleAlert size={14} className="inline mr-2" aria-hidden="true" />{leftOutNames.count === 1 ? 'A file or folder isn’t in your latest backup' : `${leftOutNames.count} files or folders aren’t in your latest backup`}</strong>
+      <p>A name that ends in a dot or a space can’t be backed up: {leftOutNames.paths.map(path => `“${path}”`).join(', ')}{leftOutNames.count > leftOutNames.paths.length ? ` and ${leftOutNames.count - leftOutNames.paths.length} more` : ''}. Rename {leftOutNames.count === 1 ? 'it' : 'them'}, or leave out the folder {leftOutNames.count === 1 ? 'it is' : 'they are'} in with Leave something out…, then choose Back up now. If File Explorer won’t rename {leftOutNames.count === 1 ? 'it' : 'one'}, see Names that end in a dot or a space in README.md on Rewindle’s GitHub page.</p>
+    </div>}</div>
     {state.sourceStatus && state.sourceStatus !== notice?.text && /missing|unavailable|cannot|failed/i.test(state.sourceStatus) && <p className="source-warning" role="alert">{state.sourceStatus}</p>}
     {!state.sourcePicker?.open && (stagedOperation || waitingOnRemoval) && <div className={operation.active ? 'operation-note' : 'attention-note'} role={operation.stage === 'Failed' ? 'alert' : 'status'}>
       <div>{operation.active ? <LoadingState label={(stagedOperation ? operation.message : notice?.text) || 'Updating protected folders'} variant="Orbit" /> : <><strong>{operation.stage === 'Cancelled' ? 'Folder change cancelled' : 'Adding the folder didn’t finish'}</strong><p>{operation.message}</p></>}

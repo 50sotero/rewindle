@@ -333,15 +333,14 @@ still exits 0 (only a run that scans first names some of them), or, where an
 item of the same name without them is beside it, saves that one's contents
 under both names. The source check's walk therefore counts such names (not
 inside excluded or left-out folders, and without walking into them), and a run
-that found any ends as incomplete (`partial`, `failure_code`
-`source_name_unreadable`). Unlike after Restic's exit 3, it first goes through
-the structure check, the restore test and any due data-sample check, so that a
-name nobody renames does not end those checks; a failed one is what the run
-then reports. The data-sample check needs an earlier backup of the generation
-here, not a verified one. The run is still not verified: `last-success.json`
-stays as it was, clean-up of old backups is refused, and its changes are not
-checked for unusual ones. A later verified run compares itself with the last
-verified backup, as always.
+that found any records them: `unreadable_names` in `status.json` and
+`last-success.json`, its `errors` and `affected_paths`, and a log event. It
+does not fail the run, which is checked and verified like any other. Such a
+name can stay for good, and a run that never counted as verified would end the
+unusual-change check, the Google Drive check of a new configuration generation
+and, on a full backup drive, the clean-up that makes room. Instead the
+dashboard warns on Protection for as long as the latest verified backup records
+any.
 
 ### With a password or without one
 

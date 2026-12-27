@@ -231,6 +231,9 @@ namespace ResticBackuper.Dashboard
         public bool IsStatusUnavailable { get; set; }
         public bool IsSuccess { get; set; }
         public bool IsCancelled { get; set; }
+        // What the latest verified backup lacks because the names end in a dot or a space: how many, and the first paths.
+        public long NamesLeftOutCount { get; set; }
+        public IList<string> NamesLeftOut { get; set; }
         public bool HasMaintenanceHold { get; set; }
         public bool AnomalyReviewAcknowledged { get; set; }
         public bool NeedsAnomalyReview
@@ -321,6 +324,7 @@ namespace ResticBackuper.Dashboard
             ReviewSnapshotId = string.Empty;
             BackupsBytes = -1;
             FailureCode = string.Empty;
+            NamesLeftOut = new List<string>();
             OffsiteStatus = new OffsiteStatusView();
             History = new List<RunMetricView>();
             HistoryTruncated = false;
@@ -660,6 +664,9 @@ namespace ResticBackuper.Dashboard
                 snapshot.BackupsBytes = ReadBackupsBytes(lastSuccessRead.Document, out backupsBytesEstimated);
                 snapshot.BackupsBytesEstimated = backupsBytesEstimated;
                 snapshot.EngineBackupRange = TryReadEngineBackupRange(lastSuccessRead.Document);
+                IList<string> namesLeftOut;
+                snapshot.NamesLeftOutCount = ReadNamesLeftOut(lastSuccessRead.Document, out namesLeftOut);
+                snapshot.NamesLeftOut = namesLeftOut;
                 snapshot.History = BuildHistoryViews();
                 snapshot.HistoryTruncated = historyTruncated;
 
@@ -2706,9 +2713,6 @@ namespace ResticBackuper.Dashboard
                         (EngineProfile.Current.LeavesItemsOut
                             ? " If a file can never be read, you can leave it out with Leave something out\u2026 on Protection."
                             : string.Empty);
-                case "source_name_unreadable":
-                    return "Some files or folders have names ending in a dot or a space, which can\u2019t be backed up, so this backup is incomplete. " +
-                        "Rename them, or leave out the folder they are in with Leave something out\u2026 on Protection.";
                 case "repository_low_space":
                     return offersCleanUp
                         ? "The backup drive doesn\u2019t have enough free space. Free up some space on it by removing other files (never anything inside the backup folder), or remove old backups under Old backups in Settings, then try again."
@@ -4236,6 +4240,24 @@ namespace ResticBackuper.Dashboard
                 return false;
             }
             return TryGetUtc(document, "finished_utc", out finishedUtc);
+        }
+
+        // Restic can't read a name that ends in a dot or a space. A verified backup records what it lacks for that reason
+        // (unreadable_names in last-success.json, written by backup.py): the count, zero when none, and the first paths.
+        private static long ReadNamesLeftOut(IDictionary<string, object> lastSuccess, out IList<string> paths)
+        {
+            paths = new List<string>();
+            DateTime verifiedUtc;
+            if (!TryReadLastVerifiedFinishedUtc(lastSuccess, out verifiedUtc))
+            {
+                return 0;
+            }
+            IDictionary<string, object> record = GetDictionary(lastSuccess, "unreadable_names");
+            foreach (string path in GetCollection(record, "samples").OfType<string>().Take(20))
+            {
+                paths.Add(path);
+            }
+            return Math.Max(0, GetLong(record, "count", 0));
         }
 
         // How far back the backups go, as the backup service counted them during the last verified backup (snapshot_inventory in

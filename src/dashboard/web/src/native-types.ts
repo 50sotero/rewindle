@@ -320,6 +320,8 @@ export interface DashboardState {
   sources: SourceState[]; sourceStatus: string;
   /** Usual folders (Documents, Pictures…) Windows now keeps somewhere not backed up, while the one in the user's profile still is. Additive. */
   movedFolders?: { name: string; oldPath: string; path: string; place: 'oneDrive' | 'network' | 'leftOut' | 'local' }[];
+  /** Files and folders the latest verified backup lacks because their names end in a dot or a space: how many, and the first paths. Null when none. Additive. */
+  namesLeftOut?: { count: number; paths: string[] } | null;
   /** A short-lived outcome of a folder change ("Folder removed…", "Windows approval was cancelled…"); null once it expires. */
   sourceNotice?: { text: string; tone: 'info' | 'success' | 'warning' | 'error' } | null;
   sourcePicker?: SourcePickerState | null;

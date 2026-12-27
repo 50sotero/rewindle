@@ -98,12 +98,14 @@ export function protectionHealthItems(state: DashboardState, context: HealthCont
   // A backup that is on time says nothing about the next one, which a stopped change or a missing drive or folder holds up.
   const nextBlocked = !unavailable && !s.active && !s.failure && freshness.state === 'Healthy'
     && (state.recovery.repairNeeded || !!state.recovery.pendingChange || heroConcern(state)?.tone === 'danger');
+  // On time is not the same as complete: a usual folder Windows has moved, or names that can't be read, are not in the backup.
+  const uncovered = !!state.movedFolders?.length || !!state.namesLeftOut?.count;
   const restoreTone: Tone = restoreFailed ? 'danger' : restoreRunning ? 'active'
     : hasTest ? (freshness.state === 'Healthy' ? 'success' : 'neutral')
     : unavailable || freshness.state === 'ClockAnomaly' ? 'warning' : 'neutral';
   // A backup missed while the PC was off or asleep, which Windows is about to start, asks for nothing (see heroTone).
   const localTone: Tone = unavailable ? 'warning' : s.active ? 'active'
-    : s.failure || behind ? 'danger' : nextBlocked ? 'warning' : calmStop ? 'neutral' : s.cancelled ? 'warning' : freshness.state === 'Healthy' ? 'success'
+    : s.failure || behind ? 'danger' : nextBlocked ? 'warning' : calmStop ? 'neutral' : s.cancelled ? 'warning' : freshness.state === 'Healthy' ? (uncovered ? 'warning' : 'success')
     : freshness.state === 'CatchingUp' ? 'neutral' : 'warning';
   // An off-site copy waiting for its next check is neutral: Rewindle does the check by itself, so nothing is asked of the person. Once no
   // check has worked for two days it is a warning with its own words and a next step (see offsiteTone and offsiteOverdueWords).
@@ -161,7 +163,7 @@ export function protectionHealthItems(state: DashboardState, context: HealthCont
         : s.failure ? (here ? 'This run is not counted as a backup.' : s.detail)
         : nextBlocked ? 'Your last backup is on time, but the next one can’t run. See above.'
         : s.cancelled ? (calmStop ? 'You stopped the latest backup before it finished. Your earlier backups are not affected.' : here ? 'The latest backup was stopped before it finished.' : s.detail)
-        : freshness.state === 'Healthy' ? 'Nothing needs your attention.'
+        : freshness.state === 'Healthy' ? (uncovered ? `Your last backup is on time, but it doesn’t cover everything. See Protected folders ${here ? 'below' : 'on Protection'}.` : 'Nothing needs your attention.')
         : (here && FRESHNESS_CAUSE[freshness.state]) || freshness.detail,
       // The hero already says when the last verified backup finished.
       timestamp: unavailable || here ? '' : freshness.verifiedAt, timestampLabel: 'Last verified',

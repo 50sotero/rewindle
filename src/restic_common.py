@@ -251,12 +251,6 @@ class SourceOnlineOnly(SourcePreflightFailed):
     failure_code = "source_online_only"
 
 
-class SourceNamesUnreadable(EngineFailure):
-    """Protected files or folders have names ending in a dot or a space, which Restic cannot read: the backup lacks them."""
-
-    failure_code = "source_name_unreadable"
-
-
 class RepositoryAccessMismatch(EngineFailure):
     """Backups set up without a password now ask for one (changed outside Rewindle, or replaced by other backups)."""
 

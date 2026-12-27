@@ -636,14 +636,16 @@ key.
 
 Restic can't read a file or folder whose name ends in a dot or a space (some
 Linux tools, zip programs and network shares make them). Rewindle backs up
-everything else, lists those names in the run's details (the first ones, if
-there are many) and does not count the backup as finished. If there is also an
+everything else and warns on **Protection** that these are not in your backup,
+naming the first of them; the run's details list them too. If there is also an
 item with the same name without the dot or space, the backup holds a copy of
 that one under both names.
 
-The saved backup is still checked, but until the names are dealt with no backup
-counts as verified: backups show as overdue, **Old backups** removes nothing,
-and unusual changes are not looked for.
+The backup is still checked and counts as verified, so backups stay on
+schedule, unusual changes are still looked for and **Old backups** still makes
+room. That includes removing, in time, an older backup made before a file got
+such a name. The warning stays until a backup finds no such name, and Windows
+shows no notification for it.
 
 Rename them, or leave out the folder they are in with **Leave something out…**.
 File Explorer often can't rename such a name; in Windows PowerShell this does,

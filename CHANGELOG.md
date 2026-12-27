@@ -786,12 +786,10 @@ ones a home user reads without a glossary.
   over while it measures.
 - **Names that end in a dot or a space are no longer lost without a word.** The
   backup service can't read a file or folder with such a name. It left it out
-  while the backup still showed as verified, or, where an item of the same name
-  without the dot or space was beside it, saved that one's contents instead.
-  Such a backup is now shown as incomplete and lists the names, so that you can
-  rename them. Everything else is still backed up and checked, but until the
-  names are dealt with no backup counts as verified, so old backups are not
-  cleaned up.
+  without saying so, or, where an item of the same name without the dot or space
+  was beside it, saved that one's contents instead. Protection and the run's
+  details now say which names are not in the backup, so that you can rename
+  them. Everything else is backed up, checked and counted as verified as before.
 - **Google Drive's cache is no longer backed up.** Protecting your home folder
   or AppData also backed up the cache that Google Drive for desktop keeps on
   this PC, which with backups in Google Drive holds copies of the backup's own

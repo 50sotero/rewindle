@@ -37,6 +37,8 @@ namespace ResticBackuper.Dashboard
         // Figures the engine recorded with the failure (status.json "failure_details"), or null.
         public IDictionary<string, object> FailureDetails { get; set; }
         public string Remediation { get; set; }
+        // The log says names ending in a dot or a space were left out of this run.
+        public bool NamesLeftOut { get; set; }
         // Something worth knowing about a run that did not fail: it changed far more than usual.
         public string Note { get; set; }
         // Restic's own reason for stopping, as it logged it, or empty.
@@ -178,6 +180,13 @@ namespace ResticBackuper.Dashboard
             }
             details.Remediation = Remediation(details.FailureCode, details.Phase, configuration.RepositoryAccess,
                 EngineProfile.Current.OffersCleanUp(configuration.RepositoryStorageMode), details.FailureDetails);
+            // A verified run can still lack names Restic can't read. Nothing failed, so there is no failure code to advise on.
+            if (run.Success && details.NamesLeftOut)
+            {
+                details.Remediation = "The files and folders listed below are not in this backup: their names end in a dot or a space, which can't be backed up. " +
+                    "Rename them, or leave out the folder they are in with Leave something out\u2026 on Protection. " +
+                    "If File Explorer won't rename one, see Names that end in a dot or a space in README.md on Rewindle's GitHub page.";
+            }
             // A backup the person stopped did not go wrong; Restic's "context canceled" is only how it stopped.
             if (!run.Success && run.StateKey != "cancelled" && details.ResticReason.Length > 0 &&
                 details.Failure.IndexOf(details.ResticReason, StringComparison.Ordinal) < 0)
@@ -353,6 +362,12 @@ namespace ResticBackuper.Dashboard
                 details.Failure = FirstNonEmpty(
                     CleanDetail(ReadString(document, "error")), details.Failure);
                 foreach (string path in ReadStringCollection(document, "affected_paths"))
+                    AddAffectedPath(details, path);
+            }
+            if (wrapperEvent == "names_ending_in_a_dot_or_space_not_backed_up")
+            {
+                details.NamesLeftOut = true;
+                foreach (string path in ReadStringCollection(document, "samples"))
                     AddAffectedPath(details, path);
             }
             if (wrapperEvent == "backup_verified")
@@ -545,10 +560,6 @@ namespace ResticBackuper.Dashboard
                     return "Open the affected paths listed below and check that you can read them" +
                         (EngineProfile.Current.LeavesItemsOut ? ", or leave them out with Leave something out\u2026 on Protection" : string.Empty) +
                         ". This run isn't counted as a finished backup.";
-                case "source_name_unreadable":
-                    return "Rename the files and folders listed below so that no name ends in a dot or a space, then choose Back up now. " +
-                        "If File Explorer won't rename one, see Names that end in a dot or a space in README.md on Rewindle's GitHub page. " +
-                        "This run isn't counted as a finished backup.";
                 case "repository_structure_check_failed":
                 case "repository_data_check_failed":
                     return "Don't delete or move anything in the backup folder. Choose Back up now to check again. If it stops the same way, the saved data is probably damaged, which Rewindle can't repair, so start new backups. " +

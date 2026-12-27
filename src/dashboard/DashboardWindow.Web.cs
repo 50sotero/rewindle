@@ -1924,6 +1924,10 @@ namespace ResticBackuper.Dashboard
             state["movedFolders"] = currentSourceConfiguration == null || currentSourceConfiguration.Sources == null
                 ? new List<Dictionary<string, object>>()
                 : FindMovedKnownFolders(currentSourceConfiguration.Sources);
+            // Names the latest verified backup lacks (see TelemetrySnapshot.NamesLeftOut); null when there are none.
+            state["namesLeftOut"] = snapshot == null || snapshot.NamesLeftOutCount <= 0
+                ? null
+                : new Dictionary<string, object> { { "count", snapshot.NamesLeftOutCount }, { "paths", snapshot.NamesLeftOut } };
             state["sourceStatus"] = sourceStatus == null ? string.Empty : sourceStatus.Text ?? string.Empty;
             state["sourceNotice"] = BuildWebSourceNoticeState();
             state["sourceOperation"] = BuildWebSourceOperationState();
