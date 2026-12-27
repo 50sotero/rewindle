@@ -149,7 +149,8 @@ export interface RestoreFlowState {
    * entries it holds and `truncated` says `entries` is not all of them (folders come first, so every subfolder can still be opened).
    * The page cannot filter what it was not sent, so for a cut-short folder it sends the text with `restoreFlowFilterFolder`:
    * `filter` is the text `entries` were then picked with, and `matched` how many of the folder's entries match it.
-   * `error` is set when a folder could not be read; the previous listing stays and `errorPath` is the folder to retry.
+   * `error` is set when a folder could not be read; the previous listing stays and `errorPath` is the folder to retry,
+   * or empty when trying again would not help.
    */
   tree: { path: string; entries: RestoreEntry[]; total?: number; truncated?: boolean; filter?: string; matched?: number; loading: boolean; error?: string; errorPath?: string; loaded?: boolean };
   selectedPaths: string[];

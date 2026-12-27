@@ -590,6 +590,29 @@ separate system you have tested.
 5. Restore a few real files to a new folder and open them (see below). Repeat
    this from time to time and after changing your setup.
 
+### If a check finds damaged saved data
+
+A backup run fails when the check of the backup location, or of a sample of the
+saved data, finds a problem; a failed sample is read again by each later run
+until it passes, and recovery readiness reports it. If it keeps failing, the
+saved data is probably damaged (a failing drive, for one). Rewindle cannot
+repair it, and **Change location** would copy the damage with it. Start new
+backups instead:
+
+1. Run Rewindle Setup again and choose **Reinstall or repair**.
+2. Under **Backup location**, choose a new, empty folder on a drive in this PC or
+   a USB drive: another drive under **Drives on this PC** if you have one, or
+   else **Choose a different folder…**. Don't pick one in Google Drive, or next
+   to the old backup folder (in the same parent folder). The old backups'
+   recovery tools are in the way there: Setup refuses a folder next to the old
+   one, and after Google Drive backups any other Google Drive folder.
+3. Finish Setup and run the first backup, which copies all your folders again.
+
+Keep the old backup folder. The dashboard no longer lists its backups, but what
+is not damaged can still be restored from it with
+[`RECOVERY.md`](src/RECOVERY.md) and, if it has a password, the same recovery
+key.
+
 ## Restore files
 
 **In the dashboard.** Go to **Restore > Open Restore Center**:
@@ -614,9 +637,11 @@ separate system you have tested.
 
 A backup that holds a link and another item with the same name apart from
 capital letters (possible in a folder Windows treats as case sensitive, such as
-one made by WSL) is not restored as a whole, because the two would collide and
-write outside the folder you chose; Rewindle says which item, and you can choose
-files or folders without it.
+one made by WSL), or apart from periods or spaces at the end, is not restored as
+a whole, because the two would collide and write outside the folder you chose;
+Rewindle says which item, and you can choose files or folders without it. If
+part of a backup is damaged, the rest is still restored and the result says what
+was left out.
 
 Your original files are never touched. While a restore runs, the page shows how
 much has been copied and then that the copies are being checked. The result

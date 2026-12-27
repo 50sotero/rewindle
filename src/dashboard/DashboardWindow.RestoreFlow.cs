@@ -714,8 +714,9 @@ namespace ResticBackuper.Dashboard
             }
             if (!result.Succeeded)
             {
+                // No folder to try again when the backup does not hold this one: it would answer the same.
                 FailRestoreFlowTreeRead(
-                    path,
+                    result.NotInBackup ? string.Empty : path,
                     string.IsNullOrWhiteSpace(result.ErrorMessage)
                         ? "That folder in your backup could not be opened."
                         : result.ErrorMessage,
@@ -2283,11 +2284,11 @@ namespace ResticBackuper.Dashboard
             return true;
         }
 
-        // As the page matches a row: the text anywhere in the name and path, whatever its case.
+        // As the page matches a row: the text anywhere in its name, whatever its case. Not in its path, whose folders
+        // every row of a listing shares.
         private static bool MatchesRestoreFlowFolderFilter(RestoreTreeEntry entry, string filter)
         {
-            return string.Concat(entry.Name, " ", entry.EntryPath)
-                .IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0;
+            return (entry.Name ?? string.Empty).IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static bool TryNormalizeRestoreFlowTreePath(
@@ -2552,7 +2553,9 @@ namespace ResticBackuper.Dashboard
             restoreFlowStatus = "ready";
             SetRestoreFlowMessage(
                 "Folder unavailable",
-                "That folder was not opened. Try again, or choose another folder.");
+                restoreFlowTreeErrorPath.Length == 0
+                    ? "That folder was not opened. Choose another folder."
+                    : "That folder was not opened. Try again, or choose another folder.");
             PublishWebPresentationState();
         }
 

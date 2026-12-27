@@ -17,9 +17,10 @@ CurrentUser DPAPI alone will not survive loss of the Windows profile.
 
 ## A new or replaced PC
 
-Rewindle Setup can carry on with these backups on another PC: choose this backup
-folder as the backup location and give Setup the recovery key. The steps, and
-how to restore without installing anything, are at
+Rewindle Setup can carry on with these backups on another PC: choose the backup
+folder itself as the backup location (on a drive usually `Rewindle\Backups`,
+beside this `RecoveryTools` folder, not this one) and give Setup the recovery
+key. The steps, and how to restore without installing anything, are at
 <https://github.com/50sotero/rewindle#if-this-pc-is-lost-or-replaced>.
 
 To use the commands below on another PC, open PowerShell as administrator (see
@@ -102,6 +103,19 @@ location in the dashboard. Never delete, move or edit anything inside the
 repository folder to make room: every file in it can be part of every
 backup. The next scheduled backup runs once there is room.
 
+## If Rewindle reports damaged data
+
+When backups keep failing because a check of the backup location or of the saved
+data finds a problem, the drive or the folder that holds the backups has
+probably lost or changed some of them. Rewindle cannot repair that, and its
+Change location would copy the damage. Start new backups: run Rewindle Setup,
+choose Reinstall or repair, and under Backup location choose a new, empty folder
+on a drive in this PC or a USB drive, another drive if you can. Don't pick one in
+Google Drive, or next to the old backup folder (in the same parent folder): Setup
+refuses a folder where the old backups' recovery tools are in the way. Keep the
+old folder: what is not damaged in it can still be restored with the commands in
+this file.
+
 ## Recovery-key restore
 
 For backups with a password. When only this bundle, the repository, and the
@@ -131,7 +145,14 @@ and at `latest`, but the other backups are still there. `list snapshots` prints
 the ID of every backup, and `snapshots`, `find --snapshot` and `restore` work
 with the ID of any other one, for example
 `restore '<ID>:/C/Users/you/Documents'`. The message names the damaged one.
-`restore.py --list` leaves it out by itself.
+`restore.py --list` leaves it out by itself when it does not have to ask for the
+password: with this PC's saved password, or with `--recovery-key-file` followed
+by the path of your recovery-key file.
+
+If the damage is in the record of a folder, Restic's `restore` names that folder
+and still restores the rest. `restore.py` does too; to check the rest it may
+need `--recovery-key-file` as above, so as not to ask for the password at every
+folder.
 
 ## Finding a file
 

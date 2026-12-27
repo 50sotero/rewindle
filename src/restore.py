@@ -145,7 +145,13 @@ RESTORE_FAILURE_REASONS = (
     ),
     ("antivirus", ("contains a virus", "potentially unwanted software", *system_error_texts(225))),
     # Before the rest: a failure to read the backup says why in the same words as a failure to write.
-    ("backup_unreadable", ("ciphertext verification failed", "not found in index", "load(<", "streampack")),
+    (
+        "backup_unreadable",
+        (
+            "ciphertext verification failed", "not found in index", "not found in repository", "load(<", "readfull(<",
+            "streampack",
+        ),
+    ),
     ("access_denied", ("access is denied", *system_error_texts(5))),
     ("in_use", ("being used by another process", *system_error_texts(32, 33))),
     (
@@ -165,7 +171,10 @@ class ResticReadError(RuntimeError):
     `command` is the Restic command that failed. One opened without a password (NO_PASSWORD_FLAG) that Restic answered
     with exit code 12 says that its backups now ask for one, in NOW_ASKS_FOR_A_PASSWORD_MESSAGE, and exit code 11 says
     that they are locked, in LOCKED_MESSAGE; any other failure says only which operation failed and with which exit code.
+    `said` is what Restic wrote to its error output, when run_restic_capture read it; it is never part of the message.
     """
+
+    said = ""
 
     def __init__(self, operation: str, returncode: int, command: list[str] | None = None):
         self.operation = operation
@@ -1360,7 +1369,9 @@ def run_restic_capture(
         check=False,
     )
     if completed.returncode != 0:
-        raise ResticReadError(operation, completed.returncode, base_command)
+        error = ResticReadError(operation, completed.returncode, base_command)
+        error.said = completed.stderr or ""
+        raise error
     return completed.stdout
 
 
@@ -3023,7 +3034,10 @@ def also_not_restored_message(missing: int, chosen: int) -> str:
 
 
 def _ntfs_name_key(path: str) -> str:
-    """The spelling Windows compares names by: every character in upper case, one for one."""
+    """The spelling Windows compares names by: every character in upper case, one for one, and no period or space at the
+    end of a name, which Windows drops."""
+    if "." in path or " " in path:
+        path = "/".join(part.rstrip(" .") for part in path.split("/"))
     if path.isascii():
         return path.upper()
     return "".join(upper if len(upper := character.upper()) == 1 else character for character in path)
@@ -3034,9 +3048,10 @@ def unsafe_name_in_restore(entries: Any, chosen: list[str]) -> str | None:
 
     `entries` are the nodes `restic ls --json` lists for what is about to be restored, and `chosen` the chosen items
     (empty for a whole backup); the folders above a chosen item are made too. Restic writes files first and then
-    links, so a link and a folder whose paths differ only in capital letters (which Windows takes for one name, though
-    Restic does not) send what belongs in the folder through the link. A folder Windows treats as case sensitive can
-    hold both, and so can a backup somebody changed. A colon in a name would write into another file's stream.
+    links, so a link and a folder whose paths differ only in capital letters, or in periods or spaces at the end of a
+    name (which Windows takes for one name, though Restic does not), send what belongs in the folder through the link.
+    A folder Windows treats as case sensitive can hold both, and so can a backup somebody changed. A colon in a name
+    would write into another file's stream.
     """
     seen: set[int] = set()
     links: set[int] = set()
@@ -3058,9 +3073,9 @@ def unsafe_name_in_restore(entries: Any, chosen: list[str]) -> str | None:
         is_link = kind not in ("file", "dir")
         if key in links or (is_link and key in seen):
             return (
-                "Nothing was restored. In this backup a link and another item have the same name apart from capital "
-                "letters, so restoring both could write outside the folder you chose. Choose files or folders that "
-                f"leave one of them out. The item is {path}"
+                "Nothing was restored. In this backup a link and another item have names that Windows takes for one "
+                "(they differ only in capital letters, or in periods or spaces at the end), so restoring both could write "
+                f"outside the folder you chose. Choose files or folders that leave one of them out. The item is {path}"
             )
         if is_link:
             links.add(key)
@@ -3068,18 +3083,13 @@ def unsafe_name_in_restore(entries: Any, chosen: list[str]) -> str | None:
     return None
 
 
-def check_restore_names(
-    base_command: list[str],
-    environment: dict[str, str],
-    interactive_password: bool,
-    exact_selector: str,
-    includes: list[str],
-) -> None:
-    """Refuse, before anything is written, a restore that unsafe_name_in_restore finds unsafe.
+def listed_for_name_check(
+    base_command: list[str], environment: dict[str, str], interactive_password: bool, arguments: list[str]
+) -> Any:
+    """What `restic ls --json` prints, record by record as it is read, so its size is not limited by memory.
 
-    The listing is read line by line, so its size is not limited by memory. Only what is to be restored is listed.
+    Raises ResticReadError after the last record when Restic failed.
     """
-    arguments = ["ls", "--json", *(["--recursive"] if includes else []), "--", exact_selector, *includes]
     assert_no_password_source_with_flag([*base_command, *arguments], environment)
     process = subprocess.Popen(
         [*base_command, *arguments],
@@ -3093,12 +3103,9 @@ def check_restore_names(
         creationflags=0 if interactive_password else CREATE_NO_WINDOW,
     )
     try:
-        refusal = unsafe_name_in_restore(
-            (json.loads(line.decode("utf-8", errors="replace")) for line in process.stdout if line.strip()),
-            includes,
-        )
-        if refusal is not None:
-            raise ValueError(refusal)
+        for line in process.stdout:
+            if line.strip():
+                yield json.loads(line.decode("utf-8", errors="replace"))
         returncode = process.wait()
         if returncode != 0:
             raise ResticReadError("restore check", returncode, base_command)
@@ -3107,6 +3114,188 @@ def check_restore_names(
             process.kill()
             process.wait()
         process.stdout.close()
+
+
+# What Restic says when it cannot load a folder's record: the pack that holds it is missing, short or unreadable, the record
+# does not decrypt or unpack to what it should, or the index no longer has it.
+UNREADABLE_FOLDER_RECORD = ("readfull(<data/", "blob <tree/", "not found in repository")
+UNREADABLE_NAME_MESSAGE = (
+    "Nothing was restored. This backup is damaged and holds a name that cannot be read, so its names could not be checked"
+)
+# One part of a name as Go quotes it: an escape, or a character as it is.
+GO_QUOTED_PART = re.compile(
+    r'\\(?:([abfnrtv\\"])|x([0-9a-fA-F]{2})|([0-7]{3})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8}))|([^\\"\n])'
+)
+GO_ESCAPES = {"a": b"\a", "b": b"\b", "f": b"\f", "n": b"\n", "r": b"\r", "t": b"\t", "v": b"\v", "\\": b"\\", '"': b'"'}
+
+
+def folder_record_unreadable(said: str) -> bool:
+    """Whether Restic said that it could not load a folder's record, rather than that it found no folder by that name or
+    failed some other way, after which `restic restore` might still write what is in the folder."""
+    said = said.strip().casefold()
+    # The message for a path that is not found quotes the path, which may hold any words, so its ending is looked at first.
+    if said.endswith((": not found", ": not a directory")):
+        return False
+    return any(text in said for text in UNREADABLE_FOLDER_RECORD)
+
+
+def tree_node_name(quoted: str) -> str:
+    """A name out of `restic cat tree`, which shows it quoted as Go quotes text (a non-breaking space comes as the six
+    characters \\u00a0), read back as Restic reads it.
+
+    \\xNN is one byte, not one character: Restic keeps an unpaired surrogate, which a Windows name can hold, as three bytes
+    that are not UTF-8, and only the name put together from them finds the folder. Raises ValueError for what cannot be
+    one name.
+    """
+    name = bytearray()
+    position = 0
+    try:
+        while position < len(quoted):
+            part = GO_QUOTED_PART.match(quoted, position)
+            if part is None:
+                raise ValueError(quoted)
+            escape, hexadecimal, octal, short, long, plain = part.groups()
+            if plain is not None:
+                name += plain.encode("utf-8", "surrogatepass")
+            elif escape is not None:
+                name += GO_ESCAPES[escape]
+            elif hexadecimal is not None or octal is not None:
+                name.append(int(hexadecimal, 16) if hexadecimal is not None else int(octal, 8))
+            else:
+                name += chr(int(short or long, 16)).encode("utf-8")
+            position = part.end()
+        text = name.decode("utf-8", "surrogatepass")
+    except ValueError as error:
+        raise ValueError(UNREADABLE_NAME_MESSAGE) from error
+    if text in ("", ".", "..") or "/" in text:
+        raise ValueError(UNREADABLE_NAME_MESSAGE)
+    return text
+
+
+def tree_nodes(text: str) -> list[tuple[str, str]]:
+    """The name and type of each item in what `restic cat tree` printed."""
+
+    def each_once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        # Restic takes "Name" for "name", and the later of the two: such a record is refused, not read some other way.
+        if len({key.casefold() for key, _ in pairs}) != len(pairs):
+            raise ValueError(UNREADABLE_NAME_MESSAGE)
+        return dict(pairs)
+
+    nodes = json.loads(text, object_pairs_hook=each_once)["nodes"] or []
+    return [(tree_node_name(node["name"]), node["type"]) for node in nodes]
+
+
+def as_listed(path: str) -> str:
+    """A path as `restic ls` prints it, which shows each of the three bytes of an unpaired surrogate as U+FFFD."""
+    return re.sub(r"[\ud800-\udfff]", "\ufffd\ufffd\ufffd", path)
+
+
+def names_around_damage(
+    base_command: list[str], environment: dict[str, str], exact_selector: str, includes: list[str]
+) -> Any:
+    """What check_restore_names looks at when a folder record that cannot be loaded stops `restic ls`.
+
+    `restic restore` reports such a folder and restores the rest, so the rest is listed folder by folder: a folder `ls`
+    can list is done with everything below it, and of one it cannot, `cat tree` gives the items directly in it. A folder
+    whose own record cannot be loaded counts by its name alone, as Restic finds nothing to write in it. Any other failure
+    is raised, so that nothing is restored unchecked, and so is one at the top of what is restored, which is not one
+    damaged folder. Restic is asked for a folder by its name as it is; what is checked is the name as `ls` prints it.
+    """
+    snapshot_id, _, base = exact_selector.partition(":")
+    base = base.rstrip("/")
+
+    def at(folder: str) -> str:
+        return f"{snapshot_id}:{base}{folder}" if base or folder else snapshot_id
+
+    def directly_in(folder: str) -> list[tuple[str, str]]:
+        try:
+            text = run_restic_capture(base_command, ["cat", "tree", at(folder)], environment, False, "restore check")
+        except ResticReadError as error:
+            if not folder or error.returncode != 1 or not folder_record_unreadable(error.said):
+                raise
+            return []
+        return tree_nodes(text)
+
+    trees = {"": directly_in("")}
+    pending: list[str] = []
+    if includes:
+        # A chosen item inside another chosen folder is listed with that folder.
+        for item in dict.fromkeys(includes):
+            if any(item.startswith(other + "/") for other in includes):
+                continue
+            parent, _, name = item.rpartition("/")
+            if parent not in trees:
+                trees[parent] = directly_in(parent)
+            for found, kind in trees[parent]:
+                if found == name:
+                    yield {"path": as_listed(item), "type": kind}
+                    if kind == "dir":
+                        pending.append(item)
+    else:
+        for name, kind in trees[""]:
+            yield {"path": as_listed(f"/{name}"), "type": kind}
+            if kind == "dir":
+                pending.append(f"/{name}")
+    while pending:
+        folder = pending.pop()
+        listing = listed_for_name_check(base_command, environment, False, ["ls", "--json", "--", at(folder)])
+        try:
+            # Only a listing that ends well is used, so that nothing is counted twice.
+            below = [(record["path"], record["type"]) for record in listing if "path" in record and "type" in record]
+        except ResticReadError as error:
+            if error.returncode != 1:
+                raise
+        else:
+            for path, kind in below:
+                yield {"path": as_listed(folder) + path, "type": kind}
+            continue
+        for name, kind in directly_in(folder):
+            yield {"path": as_listed(f"{folder}/{name}"), "type": kind}
+            if kind == "dir":
+                pending.append(f"{folder}/{name}")
+
+
+def check_restore_names(
+    base_command: list[str],
+    environment: dict[str, str],
+    interactive_password: bool,
+    exact_selector: str,
+    includes: list[str],
+) -> None:
+    """Refuse, before anything is written, a restore that unsafe_name_in_restore finds unsafe.
+
+    Only what is to be restored is checked.
+    """
+
+    def refuse_unsafe(entries: Any) -> None:
+        try:
+            refusal = unsafe_name_in_restore(entries, includes)
+        finally:
+            entries.close()  # Ends a Restic that is still listing.
+        if refusal is not None:
+            raise ValueError(refusal)
+
+    arguments = ["ls", "--json", *(["--recursive"] if includes else []), "--", exact_selector, *includes]
+    try:
+        refuse_unsafe(listed_for_name_check(base_command, environment, interactive_password, arguments))
+    except ResticReadError as failure:
+        # `ls` stops at the first folder record it cannot load (with items chosen, even one outside them), where
+        # `restore` reports that folder and carries on.
+        if failure.returncode != 1:
+            raise
+        if interactive_password:
+            # Restic would ask for the password again for every folder.
+            raise RuntimeError(
+                "Restic could not list what was to be restored, so nothing was restored. If part of the backup is "
+                "damaged, run this again with --recovery-key-file, so that the rest can be checked folder by folder"
+            ) from failure
+        print(
+            "Warning: not all of this backup can be listed, so the names are checked folder by folder, which can take "
+            "a while.",
+            file=sys.stderr,
+            flush=True,
+        )
+        refuse_unsafe(names_around_damage(base_command, environment, exact_selector, includes))
 
 
 def validate_report_path(

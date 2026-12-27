@@ -397,7 +397,12 @@ also requires:
    full, is not recorded, so the next run tries again. A failed one writes its
    part to `data-check-pending.json`; each scheduled run (which the dashboard's
    Back up now is) reads that part again until it passes, and recovery readiness
-   reports the check as failed until then.
+   reports the check as failed until then. Nothing repairs damaged saved data:
+   the run details and readiness say to start new backups through Setup, keeping
+   the old folder (Change location would copy the damage), in a new, empty folder
+   on a local drive that is not in Google Drive or next to the old one. Setup
+   keeps one recovery-tools folder for Google Drive and one beside a local backup
+   folder, shared with its neighbours, and refuses one with another backup's tools.
    The older `read_data_subset_weekday` setting is still accepted but unused.
 
 Only after these checks does the wrapper atomically update the last-successful
@@ -892,8 +897,11 @@ links afterwards, and takes two names that differ only in capital letters for tw
 items, while Windows takes them for one; a folder Windows treats as case
 sensitive can hold both. So before anything is written, `restore.py` lists what
 is about to be restored and refuses it when a link and another item share a path
-apart from capital letters, or a name holds a colon. Restic refuses a folder
-listing with two identical names itself (from 0.20.0).
+as Windows reads it (capital letters, and periods or spaces at the end of a name,
+make no difference), or a name holds a colon. Restic refuses a folder listing
+with two identical names itself (from 0.20.0). Where a damaged folder record
+stops the listing, it goes folder by folder, so that the rest can still be
+restored.
 
 Recovery Readiness authenticates the active DPAPI credential and separately
 parses and authenticates the configured recovery key (a backup without a

@@ -544,7 +544,9 @@ namespace ResticBackuper.Dashboard
                     return "Open the affected paths listed below and check that you can read them. This run isn't counted as a finished backup.";
                 case "repository_structure_check_failed":
                 case "repository_data_check_failed":
-                    return "Don't delete or move anything in the backup folder. Open the Restore page, choose Check recovery readiness, and if it reports a problem use Save problem report in Settings.";
+                    return "Don't delete or move anything in the backup folder. Choose Back up now to check again. If it stops the same way, the saved data is probably damaged, which Rewindle can't repair, so start new backups. " +
+                        EngineProfile.Current.NewBackupsAdvice() +
+                        " Keep the old folder: it holds your earlier backups. Save problem report in Settings records what happened.";
                 case "restore_canary_failed":
                     return "Open the Restore page and choose Check recovery readiness to find out why the restore test failed.";
                 case "repository_missing":

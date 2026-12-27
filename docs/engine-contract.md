@@ -189,9 +189,15 @@ the chosen items came back.
 
 **Names that would write through a link (Rewindle `restore.py`).** Before a restore (not a recovery drill), `restore.py`
 lists what is about to be restored (`restic ls --json`, with `--recursive` and the chosen items when there are any) and
-compares each path the way Windows does, ignoring capital letters. A link and any other item (or a folder above a chosen
-item) with the same path, or a name with a colon, refuse the restore before anything is written, with an error that
-starts `Nothing was restored.` and names the item. The dashboard shows it as it is.
+compares each path the way Windows does, ignoring capital letters and periods or spaces at the end of a name. A link and
+any other item (or a folder above a chosen item) with the same path, or a name with a colon, refuse the restore before
+anything is written, with an error that starts `Nothing was restored.` and names the item. The dashboard shows it as it
+is. `ls` stops at the first folder record it cannot load, which `restic restore` only reports, so when it exits 1
+`restore.py` lists what is to be restored folder by folder (`ls <id>:<folder>`, and `cat tree` for a folder that cannot
+be listed) and skips only what is inside a folder whose own record Restic says it cannot load; the restore then ends
+`partial` for it. This takes one Restic start for each folder it has to ask about. The restore is refused when the top
+folder cannot be listed, when a folder fails in any other way (Restic finding none by that name, for one, which includes
+an item chosen by a path the backup does not hold), when a name cannot be read, or when the password is typed at a prompt.
 
 **Damaged backup records (Rewindle `restore.py`).** Restic 0.20.0 fails `snapshots` as a whole when one record cannot be
 loaded. A named backup is therefore read by itself (`snapshots --json -- <id>`, no filters). When a listing fails with
