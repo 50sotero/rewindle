@@ -353,20 +353,23 @@ def backups_now_open_without_password(
         return False
 
 
-def recovery_key_problem(recovery_key: Path, error: Exception) -> str:
+def recovery_key_problem(recovery_key: Path, error: Exception, saved_password_opens: bool) -> str:
     """What a failed recovery key check says, with the next step where the key itself is what is wrong.
 
     A read that failed (a timeout, Restic ending with something other than "wrong password") gives no next step: a good
-    key must not be moved aside for it.
+    key must not be moved aside for it. Setup writes a key only from a saved password that opens the backups; when that
+    one fails too, the folder may hold other or damaged backups and the key may well be good, so it has to be kept.
     """
     if not recovery_key.exists():
-        return "Your recovery key is missing. Open Rewindle Setup and choose Reinstall or repair, which writes it again."
-    if getattr(error, "exit_code", RESTIC_NO_MATCHING_KEY_EXIT) == RESTIC_NO_MATCHING_KEY_EXIT and not isinstance(
+        if saved_password_opens:
+            return "Your recovery key is missing. Open Rewindle Setup and choose Reinstall or repair, which writes it again."
+    elif getattr(error, "exit_code", RESTIC_NO_MATCHING_KEY_EXIT) == RESTIC_NO_MATCHING_KEY_EXIT and not isinstance(
         error, (OSError, subprocess.SubprocessError)
     ):
-        return (
-            "Your recovery key is unsafe to use or doesn't open your backups. Move it somewhere else, then open Rewindle "
-            "Setup and choose Reinstall or repair, which writes a new one."
+        return "Your recovery key is unsafe to use or doesn't open your backups. " + (
+            "Move it somewhere else, then open Rewindle Setup and choose Reinstall or repair, which writes a new one."
+            if saved_password_opens
+            else "Keep it where it is, and check that this is the right backup folder."
         )
     return "Your recovery key is missing, unsafe to use, or doesn't open your backups."
 
@@ -564,12 +567,14 @@ def inspect(
         )
 
     active_auth: list[str] | None = None
+    saved_password_opens = False
     keys_differ = False
     try:
         active_auth = credential_arguments(config, script_directory)
         repository_id, repository_format = authenticate(
             restic, repository, active_auth, runner=runner
         )
+        saved_password_opens = True
         report["repository_id"] = repository_id
         report["repository_format"] = repository_format
         add_check(
@@ -631,7 +636,8 @@ def inspect(
                     f"It names {recorded}.",
                 )
         except Exception as error:
-            add_check(checks, "recovery_key", "fail", recovery_key_problem(recovery_key, error), str(error))
+            problem = recovery_key_problem(recovery_key, error, saved_password_opens)
+            add_check(checks, "recovery_key", "fail", problem, str(error))
         # Both can open the backups and still differ (an earlier recovery key put back by hand). Rotate keys refuses that, so
         # it has to show here, with the repair that puts it right.
         passed = {check["id"]: check for check in checks if check["status"] == "pass"}

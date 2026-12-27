@@ -64,6 +64,7 @@ from secret_store import (
 
 
 SCHEMA = "ResticBackuper.KeyRotation.v1"
+RESTIC_GENERAL_ERROR_EXIT = 1
 RESTIC_WRONG_PASSWORD_EXIT = 12
 JOURNAL_NAME = "credential-rotation.journal.json"
 LATEST_NAME = "key-rotation-latest.json"
@@ -280,6 +281,24 @@ def _authenticate_plaintext(
         environment.pop("RESTIC_PASSWORD", None)
 
 
+def _password_opens(
+    restic: Path,
+    repository: Path,
+    value: str,
+    *,
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+) -> bool:
+    environment = restic_child_environment()
+    environment["RESTIC_PASSWORD"] = value
+    try:
+        authenticate(restic, repository, [], environment=environment, runner=runner)
+    except Exception:
+        return False
+    finally:
+        environment.pop("RESTIC_PASSWORD", None)
+    return True
+
+
 def _append_history(state: Path, record: dict[str, Any]) -> None:
     path = state / HISTORY_NAME
     rows: list[Any] = []
@@ -334,9 +353,15 @@ def _finish_rotation(
             restic, repository, new_password, runner=runner
         )
     except RepositoryAuthenticationFailed as error:
-        # Only Restic's "wrong password" says the new key doesn't open the backups. Anything else (a drive or Google Drive
-        # that stopped answering, a damaged file, a time limit) says nothing about it, so the change stays to be resumed.
-        if error.exit_code != RESTIC_WRONG_PASSWORD_EXIT:
+        # Restic's "wrong password" says the new key doesn't open the backups. Its general error is what a damaged new key
+        # file gives, but also a read that failed just now, so it counts only while the old password opens them: kept for
+        # a damaged file, the change would pause backups for good, and giving it up costs only an unused key. After
+        # anything else (a time limit, a drive that isn't there) the change stays to be resumed.
+        if error.exit_code != RESTIC_WRONG_PASSWORD_EXIT and not (
+            error.exit_code == RESTIC_GENERAL_ERROR_EXIT
+            and secrets.compare_digest(load_secret(secret), old_password)
+            and _password_opens(restic, repository, old_password, runner=runner)
+        ):
             raise
         active_password = load_secret(secret)
         if not secrets.compare_digest(active_password, old_password):

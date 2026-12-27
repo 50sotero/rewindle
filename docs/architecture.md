@@ -919,9 +919,11 @@ stale. Key rotation adds and proves a new repository key before switching the
 DPAPI envelope and recovery document; the prior key and document remain
 available for rollback, and an interrupted local publication is resumed from a
 protected journal. Resuming gives up the new key only when Restic says that it
-does not open the backups (exit 12); after any other failure the journal stays, to
-be resumed again. A key change that fails before the new key has been added and
-checked removes that journal again, so backups are not paused over it. Resuming
+does not open the backups (exit 12), or fails on it with its general error (exit
+1, as for a damaged key file) while the saved password is still the old one and
+opens them; after any other failure the journal stays, to be resumed again. A key
+change that fails before the new key has been added and checked removes that
+journal again, so backups are not paused over it. Resuming
 does not depend on the other checks, and stale-lock cleanup runs beside the
 pending journal. A journal stays valid when the configuration has since moved to
 a newer generation of the same plan and repository. When Setup finds one in kept
