@@ -601,6 +601,10 @@ everything else, lists those names in the run's details (the first ones, if
 there are many) and does not count the backup as finished. If there is also an item with the same name without the dot
 or space, the backup holds a copy of that one under both names.
 
+The saved backup is still checked, but until the names are dealt with no backup
+counts as verified: backups show as overdue, **Old backups** removes nothing,
+and unusual changes are not looked for.
+
 Rename them, or leave out the folder they are in with **Leave something out…**.
 File Explorer often can't rename such a name; in Windows PowerShell this does,
 with `\\?\` in front of the full path:

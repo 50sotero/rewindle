@@ -1795,13 +1795,6 @@ def _run_locked(
                     "a WSL link left out of this backup was replaced by a file or "
                     "folder while it ran, so the backup may be missing it"
                 )
-            if unread_count:
-                status["state"] = "partial"
-                status["exit_code"] = 3
-                raise SourceNamesUnreadable(
-                    f"Restic created an incomplete snapshot: {unread_count} names end in a dot or a space, "
-                    "which it cannot read"
-                )
             cancellation_checkpoint(cancellation, on_cancellation)
 
             status["state"] = "verifying_snapshot"
@@ -1929,7 +1922,8 @@ def _run_locked(
             )
             if (
                 args.scheduled
-                and prior_success_exists
+                # A run with unreadable names is never verified, so here its earlier backups stand in for a verified one.
+                and (prior_success_exists or (unread_count and prior_matching_snapshot_ids))
                 and subset_parts > 0
                 and (
                     pending_subset is not None
@@ -2016,6 +2010,16 @@ def _run_locked(
                     pending_path.unlink(missing_ok=True)
                 except OSError:
                     pass  # Left behind, it only has the same part read once more.
+
+            # Incomplete, and never on record as verified: the backup lacks what those names hold. The checks above ran all
+            # the same, so that a name nobody renames does not end them for good.
+            if unread_count:
+                status["state"] = "partial"
+                status["exit_code"] = 3
+                raise SourceNamesUnreadable(
+                    f"Restic created an incomplete snapshot: {unread_count} names end in a dot or a space, "
+                    "which it cannot read"
+                )
 
             cancellation_checkpoint(cancellation, on_cancellation)
             status["change_anomaly"] = evaluate_change_anomaly(

@@ -334,7 +334,14 @@ item of the same name without them is beside it, saves that one's contents
 under both names. The source check's walk therefore counts such names (not
 inside excluded or left-out folders, and without walking into them), and a run
 that found any ends as incomplete (`partial`, `failure_code`
-`source_name_unreadable`) once Restic has saved the rest.
+`source_name_unreadable`). Unlike after Restic's exit 3, it first goes through
+the structure check, the restore test and any due data-sample check, so that a
+name nobody renames does not end those checks; a failed one is what the run
+then reports. The data-sample check needs an earlier backup of the generation
+here, not a verified one. The run is still not verified: `last-success.json`
+stays as it was, clean-up of old backups is refused, and its changes are not
+checked for unusual ones. A later verified run compares itself with the last
+verified backup, as always.
 
 ### With a password or without one
 
