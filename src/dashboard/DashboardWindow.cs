@@ -6401,9 +6401,13 @@ namespace ResticBackuper.Dashboard
                 return string.Empty;
             }
             ProbeRepositorySpaceSooner();
-            return string.IsNullOrEmpty(repositoryOldDriveLetter)
-                ? "Rewindle can\u2019t reach your backups. Check that their drive is connected first."
-                : "Your backup drive has a new letter. Choose Change location and pick your backup folder on it first.";
+            if (!string.IsNullOrEmpty(repositoryOldDriveLetter))
+            {
+                return "Your backup drive has a new letter. Choose Change location and pick your backup folder on it first.";
+            }
+            return currentSourceConfiguration != null && IsGoogleDriveStorage(currentSourceConfiguration.RepositoryStorageMode)
+                ? "Rewindle can\u2019t find your backup folder. Check that Google Drive is running and signed in first."
+                : "Rewindle can\u2019t find your backup folder. Check that its drive is connected first.";
         }
 
         private async void OnBackupNowClick(object sender, RoutedEventArgs args)
