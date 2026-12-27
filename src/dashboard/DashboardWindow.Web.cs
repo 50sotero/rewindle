@@ -2035,6 +2035,8 @@ namespace ResticBackuper.Dashboard
             // Set once a requested backup never started (see UpdateBackupButton); the page shows it beside the Back up now button and
             // clears it with the next run. Empty otherwise.
             status["backupNote"] = backupNotStartedText ?? string.Empty;
+            // Windows did start this one and is only slow to report, which is news and not a warning (see ShowBackupNotStarted).
+            status["backupStarting"] = backupNotStartedText == BackupRequestOutcome.StillStarting;
             // What became of the last Cancel backup, shown beside the button (see SetCancellationStatus).
             status["cancelNotice"] = BuildWebCancelNoticeState();
             if (!string.IsNullOrEmpty(webTelemetryError))

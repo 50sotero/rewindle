@@ -435,7 +435,8 @@ function Protection({ state, send, folders, setFolders, stale, staleSince, openR
       <Action state={state} send={send} command="backupNow" primary size="md" icon={<Play size={13} fill="currentColor" />} quiet={quiet} />
     </Heading>
     {/* A backup that was asked for and did not start: the host's explanation used to be a tooltip on a button that was already back to normal. */}
-    <div className="live-slot" role="status">{s.backupNote && !s.active && <p className="source-notice warning"><TriangleAlert size={14} aria-hidden="true" />{s.backupNote}</p>}</div>
+    <div className="live-slot" role="status">{s.backupNote && !s.active && <p className={`source-notice ${s.backupStarting ? 'info' : 'warning'}`}>
+      {s.backupStarting ? <Info size={14} aria-hidden="true" /> : <TriangleAlert size={14} aria-hidden="true" />}{s.backupNote}</p>}</div>
     {/* What became of the last Cancel backup: nothing to cancel, approval refused, or how the run ended. */}
     <ScheduleNotice notice={s.cancelNotice ?? null} className="live-slot" />
     <Repairs state={state} send={send} />
@@ -917,7 +918,8 @@ function RestorePage({ state: shown, send }: { state: DashboardState; send: Send
   return <><Heading title="Restore" description={description} note={note} />
     <Repairs state={state} send={send} />
     <div className="restore-layout"><section className="surface"><div className={`status-emblem ${tone}`}><ArchiveRestore size={24} aria-hidden="true" /></div>
-      <h2>{recovery.title}</h2><p className="muted-copy">{recovery.repairNeeded ? 'Restore opens once the repair above is finished.' : recovery.detail}</p>
+      <h2>{recovery.title}</h2><p className="muted-copy">{recovery.repairNeeded ? 'Restore opens once the repair above is finished.'
+        : recovery.pendingChange && recovery.detail === recovery.pendingChange.detail ? 'Restore opens once the key change is finished.' : recovery.detail}</p>
       {range && <p className="muted-copy restore-range"><History size={13} aria-hidden="true" />{range}</p>}
       <div className="actions" style={{ marginTop: 22 }}><Action state={state} send={send} command="openRestore" primary size="md" icon={<ArrowUpRight size={14} />} quiet />
         {next === 'refresh' && <Button size="md" variant="secondary" onClick={() => send('refresh')}><RefreshCw size={14} aria-hidden="true" />Try again</Button>}</div>
