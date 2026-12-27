@@ -14,6 +14,7 @@ SOURCE = PROJECT / "src"
 sys.path.insert(0, str(SOURCE))
 
 import anomaly_review  # noqa: E402
+import secret_store  # noqa: E402
 from restic_common import RunLock, atomic_write_json  # noqa: E402
 from secret_store import restrict_acl  # noqa: E402
 
@@ -131,6 +132,11 @@ class AnomalyReviewTests(unittest.TestCase):
             fixture = ReviewFixture(Path(root_text))
             evidence_before = fixture.evidence_path.read_bytes()
             repository_before = (fixture.repository / "config").read_bytes()
+            # The records as an unelevated run writes them: an elevated one (CI) would leave the fixture's user only able
+            # to read them, in a state folder that user can change, which the second approval rightly refuses.
+            unelevated = mock.patch.object(secret_store, "is_administrator", return_value=False)
+            unelevated.start()
+            self.addCleanup(unelevated.stop)
             result = fixture.approve()
             self.assertEqual("approved", result["state"])
             self.assertEqual(

@@ -966,7 +966,7 @@ class RetentionWordingTests(unittest.TestCase):
                              "right before you continue.")
         # A backup whose changes held clean-up back is named with its own date, on the card and in the list.
         self.assertRegex(checks["hold"]["card"], r"^A backup on 20 Sept? 2026 changed far more files than usual\. Before anything")
-        self.assertRegex(checks["hold"]["list"], r"^A backup on 20 Sept? 2026 changed far more files than usual, and those changes weren’t confirmed\.")
+        self.assertRegex(checks["hold"]["list"], r"^A backup on 20 Sept? 2026 changed far more files than usual\. If you didn’t expect those changes")
         self.assertTrue(checks["hold_no_date"]["card"].startswith("A recent backup changed far more files than usual."))
         self.assertRegex(checks["mixed"]["card"], r"^A backup on 21 Sept? 2026 changed far more files than usual\.")
         # One that could not be compared, or whose record does not say (an older backup service), is never called unusual.

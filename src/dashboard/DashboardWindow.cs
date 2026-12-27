@@ -5287,7 +5287,8 @@ namespace ResticBackuper.Dashboard
                 this,
                 wording.ConfirmQuestion + "\n\n" +
                     detail + "\n\n" +
-                    wording.ConfirmEffects + "\n\n" +
+                    (snapshot.ReviewIsEarlierRun ? wording.EarlierConfirmEffects ?? wording.ConfirmEffects : wording.ConfirmEffects) +
+                    "\n\n" +
                     "Windows will ask for your permission.",
                 snapshot.ReviewIsEarlierRun
                     ? "Unusual changes in an earlier backup"

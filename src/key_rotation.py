@@ -5,8 +5,8 @@ envelope and configured recovery-key document are then switched under the
 global operation lock, while the previous recovery document and repository key
 remain available for rollback.  A durable journal makes an interrupted local
 publish resumable and blocks normal backups until recovery completes.  A change
-that fails before the saved password or the recovery key was touched removes its
-journal again, so backups carry on.
+that fails before the new key was added and checked removes its journal again, so
+backups carry on.
 
 Backups set up without a password have no keys to rotate: this is refused at
 once, before any key, secret or journal (an unfinished rotation's included) is
@@ -40,6 +40,7 @@ from credential_repair import (
     validate_runtime_manifest,
 )
 from recovery_health import (
+    RepositoryAuthenticationFailed,
     authenticate,
     parse_recovery_key,
     password_command,
@@ -63,6 +64,8 @@ from secret_store import (
 
 
 SCHEMA = "ResticBackuper.KeyRotation.v1"
+RESTIC_GENERAL_ERROR_EXIT = 1
+RESTIC_WRONG_PASSWORD_EXIT = 12
 JOURNAL_NAME = "credential-rotation.journal.json"
 LATEST_NAME = "key-rotation-latest.json"
 HISTORY_NAME = "key-rotation-history.json"
@@ -278,6 +281,24 @@ def _authenticate_plaintext(
         environment.pop("RESTIC_PASSWORD", None)
 
 
+def _password_opens(
+    restic: Path,
+    repository: Path,
+    value: str,
+    *,
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+) -> bool:
+    environment = restic_child_environment()
+    environment["RESTIC_PASSWORD"] = value
+    try:
+        authenticate(restic, repository, [], environment=environment, runner=runner)
+    except Exception:
+        return False
+    finally:
+        environment.pop("RESTIC_PASSWORD", None)
+    return True
+
+
 def _append_history(state: Path, record: dict[str, Any]) -> None:
     path = state / HISTORY_NAME
     rows: list[Any] = []
@@ -331,7 +352,17 @@ def _finish_rotation(
         repository_id, repository_format, keys, new_key_id = _authenticate_plaintext(
             restic, repository, new_password, runner=runner
         )
-    except Exception:
+    except RepositoryAuthenticationFailed as error:
+        # Restic's "wrong password" says the new key doesn't open the backups. Its general error is what a damaged new key
+        # file gives, but also a read that failed just now, so it counts only while the old password opens them: kept for
+        # a damaged file, the change would pause backups for good, and giving it up costs only an unused key. After
+        # anything else (a time limit, a drive that isn't there) the change stays to be resumed.
+        if error.exit_code != RESTIC_WRONG_PASSWORD_EXIT and not (
+            error.exit_code == RESTIC_GENERAL_ERROR_EXIT
+            and secrets.compare_digest(load_secret(secret), old_password)
+            and _password_opens(restic, repository, old_password, runner=runner)
+        ):
+            raise
         active_password = load_secret(secret)
         if not secrets.compare_digest(active_password, old_password):
             raise RuntimeError("The interrupted rotation cannot safely restore the prior credential.")

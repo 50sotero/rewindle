@@ -113,7 +113,7 @@ namespace ResticBackuper.Dashboard
                     return "Windows approved this with a different account from the one you\u2019re signed in with. These " +
                         "repairs only run as your own account, which needs to be an administrator.";
                 case 6:
-                    return "The password Rewindle saved and your recovery key don\u2019t match. Choose Repair credential first.";
+                    return "The password Rewindle saved and your recovery key don\u2019t match. Choose Repair active credential first.";
                 case 7:
                     return "Rewindle\u2019s program files aren\u2019t as they were installed. " +
                         EngineProfile.Current.ReinstallAdvice();
@@ -237,12 +237,41 @@ namespace ResticBackuper.Dashboard
                 }
                 IDictionary<string, object> document =
                     new JavaScriptSerializer().DeserializeObject(output.Value) as IDictionary<string, object>;
-                return ParseBoundReport(document, configuration);
+                RecoveryHealthReport report = ParseBoundReport(document, configuration);
+                NameNewDriveLetter(report, configuration);
+                return report;
             }
             catch (Exception error)
             {
                 return RecoveryHealthReport.Failure(Sanitize(error.Message));
             }
+        }
+
+        // The backups can't be found because Windows gave their drive another letter: say that, not "connect the drive". An
+        // unfinished change recorded its paths under the old letter, so only there can it be finished.
+        private static void NameNewDriveLetter(RecoveryHealthReport report, SourceConfiguration configuration)
+        {
+            if (!report.Loaded) return;
+            int location = -1;
+            bool unfinished = false;
+            for (int index = 0; index < report.Checks.Count; index++)
+            {
+                RecoveryHealthCheck check = report.Checks[index];
+                if (check.Id == "repository_storage" && check.Status == "fail") location = index;
+                if (check.Id == "pending_transaction" && check.Status != "pass") unfinished = true;
+            }
+            if (location < 0) return;
+            string oldLetter = configuration.ReletteredBackupDrive();
+            if (oldLetter.Length == 0) return;
+            // The earlier personal edition can't follow a new letter (no advice for it), so it needs the old one back too.
+            string advice = unfinished || EngineProfile.Current.NewDriveLetterAdvice().Length == 0
+                ? "In Windows Disk Management, give it the letter " + oldLetter + " again, then run the checks again."
+                : "Close this window, choose Change location and pick your backup folder on it.";
+            report.Checks[location] = new RecoveryHealthCheck(
+                "repository_storage",
+                "fail",
+                "Your backup drive has a new letter, so Rewindle can\u2019t find your backups. " + advice,
+                report.Checks[location].Detail);
         }
 
         private static void JoinCaptures(BoundedUtf8Capture output, BoundedUtf8Capture error)
@@ -1181,7 +1210,7 @@ namespace ResticBackuper.Dashboard
                         ? "Your backup drive has a new letter. In Windows Disk Management, give it the letter " + oldLetter +
                             " again, then choose Resume key rotation."
                         : exitCode == 3
-                            ? "The new key never reached your backups, so Rewindle kept your current keys."
+                            ? "The new key doesn\u2019t open your backups, so Rewindle kept your current keys."
                             : HelperStop.Sentence(exitCode,
                                 "Key rotation stopped safely. If a protected transaction is pending, run rotation again to recover it."),
                     health);

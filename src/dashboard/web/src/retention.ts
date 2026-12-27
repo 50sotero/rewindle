@@ -98,11 +98,15 @@ export function countError(kind: CountKind, limits: RetentionState['limits']): s
 // Said instead of "Back up now" while the drive is too full for a backup, which is then the first thing to put right.
 const ROOM_FIRST = 'The backup drive is too full for that backup, so first free up space on it by removing other files (never anything inside the backup folder), or choose Change location to move your backups to a bigger drive.';
 
+// An unplugged or cancelled run closes the gate, and on a full drive one more attempt can open it again: a run that stops only for
+// lack of space is let through, because clean-up is how the drive gets room. A list refused before then is made again with Check now.
+const TRY_WHILE_FULL = 'The last backup didn’t finish, so clean-up waits. The backup drive is too full for another one, but still choose Back up now on Protection: if that run stops only for lack of space, choose Check now and clean-up can go ahead. If it still waits, free up space on the drive by removing other files (never anything inside the backup folder), or choose Change location to move your backups to a bigger drive.';
+
 /** Why clean-up has to wait, with what to do about it. `driveFull`: the backup drive has too little room for a backup now. */
 export function blockedSentence(code: RetentionBlocked | string, futureDatedAt = '', locale?: string, driveFull = false): string {
   switch (code) {
     case 'no_verified_backup': return 'Clean-up starts after your first backup has been made and checked.';
-    case 'last_backup_not_verified': return `The last backup didn’t finish, so nothing is removed until a backup finishes and is checked. ${driveFull ? ROOM_FIRST : 'Choose Back up now on Protection.'}`;
+    case 'last_backup_not_verified': return driveFull ? TRY_WHILE_FULL : 'The last backup didn’t finish, so nothing is removed until a backup finishes and is checked. Choose Back up now on Protection.';
     case 'folders_changed': return `Your backed-up folders changed since the last backup, so clean-up waits for the next one. ${driveFull ? ROOM_FIRST : 'Choose Back up now on Protection, or wait for the next scheduled backup.'}`;
     case 'change_review_open': return `Your latest backup changed far more files than usual, so clean-up waits. Look at it on Protection. Clean-up can continue after the next backup that looks normal.${driveFull ? ` ${ROOM_FIRST}` : ''}`;
     case 'pending_change': return 'Clean-up waits until an unfinished change to your backups is completed. Protection shows what to do.';
@@ -221,13 +225,14 @@ export function filesCheckSentence(changes: RetentionEarlierChange[] | null | un
   const list = changes ?? [];
   const holds = list.filter(change => change.kind === 'hold');
   const ask = 'Before anything is removed, you’ll be asked to check that your files look right.';
-  const risk = 'If you didn’t expect them, some files may be missing or damaged, and these old backups may hold the only good copies. Open your folders and check them before you continue.';
+  // Clean-up asks with its own tick. Confirming the changes on Protection isn't recorded for it, so it never says they weren't.
+  const risk = 'If you didn’t expect those changes, some files may be missing or damaged, and these old backups may hold the only good copies. Open your folders and check them before you continue, even if you have confirmed the changes before.';
   if (holds.length === 1) {
     const day = formatDay(holds[0].at, locale);
     const which = day ? `A backup on ${day}` : 'A recent backup';
     return place === 'card'
       ? `${which} changed far more files than usual. ${ask}`
-      : `${which} changed far more files than usual, and those changes weren’t confirmed. ${risk}`;
+      : `${which} changed far more files than usual. ${risk}`;
   }
   if (holds.length > 1) {
     const count = holds.length >= NAMED_CHANGES ? `${NAMED_CHANGES} or more` : String(holds.length);
@@ -236,7 +241,7 @@ export function filesCheckSentence(changes: RetentionEarlierChange[] | null | un
     const oldest = days[days.length - 1];
     return place === 'card'
       ? `${count} backups changed far more files than usual${oldest ? `, the oldest on ${oldest}` : ''}. ${ask}`
-      : `${count} backups changed far more files than usual, and those changes weren’t confirmed${days.length ? `: ${listed(days)}` : ''}. ${risk}`;
+      : `${count} backups changed far more files than usual${days.length ? `: ${listed(days)}` : ''}. ${risk}`;
   }
   if (list.length > 0) {
     return place === 'card'
@@ -308,6 +313,7 @@ export function cardModel(state: RetentionState, locale?: string, driveFull = fa
   } else if (preview.status === 'blocked') {
     model.lines.push(blockedSentence(preview.blocked, preview.futureDatedAt, locale, driveFull));
     model.tone = preview.blocked === 'no_verified_backup' ? 'neutral' : 'warning';
+    checkButton = driveFull && preview.blocked === 'last_backup_not_verified';
   } else if (preview.removeCount > 0) {
     const oldest = formatDay(preview.oldestRemoveAt, locale), newest = formatDay(preview.newestRemoveAt, locale);
     const span = oldest && newest ? (oldest === newest ? `, from ${oldest}` : `, from ${oldest} to ${newest}`) : '';

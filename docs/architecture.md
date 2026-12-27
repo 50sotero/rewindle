@@ -360,9 +360,10 @@ password: `--insecure-no-password` on every Restic command, and never next to a
 password source, which Restic refuses only after it has run a password command.
 `restic_common.restic_base` builds the command line from the setting (with a
 password, the DPAPI password command; without one, the option alone), and
-`restic_child_environment` refuses a command that has both. `restore.py` and
-`refresh_recovery_tools.py` carry their own copy of the rule because they also
-run from the standalone recovery folder. `recovery_health.py` and
+`restic_child_environment` refuses a command that has both. `restore.py` carries
+its own copy of the rule because it also runs from the standalone recovery
+folder, and `refresh_recovery_tools.py`, whose checks of that folder
+`recovery_health.py` uses, has one too. `recovery_health.py` and
 `stale_lock_repair.py` follow it too, and `credential_repair.py` and
 `key_rotation.py` refuse a backup without a password at once, since it has no
 key to repair or rotate. The PowerShell side reads the field through
@@ -924,8 +925,11 @@ restored.
 Recovery Readiness authenticates the active DPAPI credential and separately
 parses and authenticates the configured recovery key (a backup without a
 password has neither: it is opened with `--insecure-no-password`, and the
-`recovery_key` and `rotation_rollback_key` checks are left out). It also checks the
-portable bundle, repository capacity/identity, Restic locks, the age of the
+`recovery_key` and `rotation_rollback_key` checks are left out). When both open
+the backups but differ, the saved password is marked for review, key rotation
+waits, and credential repair replaces it with the key's. It also checks the
+portable bundle, repository capacity/identity (for a local backup, that the drive
+that answers is the one it was set up with), Restic locks, the age of the
 last passed data-subset check, and protected restore-drill evidence. The
 normal-user dashboard can request a representative drill but never invokes
 Restic or reads either credential. A same-user
@@ -945,8 +949,12 @@ delegates classification to Restic and removes only locks Restic confirms are
 stale. Key rotation adds and proves a new repository key before switching the
 DPAPI envelope and recovery document; the prior key and document remain
 available for rollback, and an interrupted local publication is resumed from a
-protected journal. A key change that fails before anything on the computer has
-changed removes that journal again, so backups are not paused over it. Resuming
+protected journal. Resuming gives up the new key only when Restic says that it
+does not open the backups (exit 12), or fails on it with its general error (exit
+1, as for a damaged key file) while the saved password is still the old one and
+opens them; after any other failure the journal stays, to be resumed again. A key
+change that fails before the new key has been added and checked removes that
+journal again, so backups are not paused over it. Resuming
 does not depend on the other checks, and stale-lock cleanup runs beside the
 pending journal. A journal stays valid when the configuration has since moved to
 a newer generation of the same plan and repository. When Setup finds one in kept
@@ -973,7 +981,9 @@ A repair or key helper's exit code says why it stopped (another job running, a
 different Windows account, keys that differ, changed program files, an
 unreachable location and so on), and the dashboard turns it into one sentence.
 When the backup folder cannot be reached, readiness says so as its own failed
-check, leaves out the checks that need it, and still runs the rest.
+check, leaves out the checks that need it, and still runs the rest. If that is
+because Windows gave the backup drive another letter, the dashboard says that
+instead of asking for the drive to be connected.
 
 Each launcher run creates a cryptographically random manual-reset cancellation
 event whose DACL permits only SYSTEM and Administrators to signal it. The event

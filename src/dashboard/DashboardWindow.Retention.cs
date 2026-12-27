@@ -769,7 +769,9 @@ namespace ResticBackuper.Dashboard
                 return;
             }
             bool ready = view != null && view.Mode == "on" && view.PreviewStatus == "ready";
-            if (result.State == "configured")
+            // Run details opened while the list was being made stay in front: with both dialogs up, each would wait for the
+            // other to close. The notice further down then says where the list is.
+            if (result.State == "configured" && (webRunDetails == null || !ready || view.RemoveCount == 0))
             {
                 if (ready && view.RemoveCount > 0)
                 {

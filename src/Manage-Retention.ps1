@@ -1058,6 +1058,7 @@ function Invoke-RetentionApply {
     $needsPrune = -not $unverified -and ($removedCount -gt 0 -or ($forget.State -ceq 'nothing_to_remove' -and $prunePending))
     $finalState = $forget.State
     $failure = $null
+    $checkFoundProblem = $false
     try {
         if ($unverified) {
             # The backups could not be listed again after removing: nothing more runs; the next clean-up frees the space.
@@ -1076,14 +1077,16 @@ function Invoke-RetentionApply {
                 Write-ProgressResult -Stage 'verifying' -Message 'Checking the remaining backups.' -Percent 90 -Count $removedCount
                 $check = Invoke-RetentionStep -Step 'apply-check'
                 $values.check_completed = [bool](Get-StepValue -Step $check -Name 'check_completed')
-                # Restic exit code 11: the backups were locked, so the check never ran and found nothing wrong. A partial
-                # removal ends as 'partial' whatever the check did, and the dashboard takes this mark on 'check_failed' only.
-                if (-not $values.check_completed -and $forget.State -cne 'partial' -and
-                    (Get-StepValue -Step $check -Name 'restic_exit_code') -eq 11) {
-                    $values.check_unfinished = $true
+                # Restic exit code 11: the backups were locked, so the check never ran and found nothing wrong. After a
+                # partial removal that stays 'partial' (the dashboard takes this mark on 'check_failed' only). A check that
+                # found a problem is said whatever the removal did.
+                if (-not $values.check_completed) {
+                    $locked = (Get-StepValue -Step $check -Name 'restic_exit_code') -eq 11
+                    $checkFoundProblem = -not $locked
+                    if ($locked -and $forget.State -cne 'partial') { $values.check_unfinished = $true }
                 }
             }
-            if ($forget.State -ceq 'partial') { $finalState = 'partial' }
+            if ($forget.State -ceq 'partial' -and -not $checkFoundProblem) { $finalState = 'partial' }
             elseif (-not $values.prune_completed) { $finalState = 'space_pending' }
             elseif (-not $values.check_completed) { $finalState = 'check_failed' }
             elseif ($forget.State -ceq 'nothing_to_remove') { $finalState = 'nothing_to_remove' }

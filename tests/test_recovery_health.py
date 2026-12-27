@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from recovery_health import inspect  # noqa: E402
 from restic_access import restic_access_result  # noqa: E402
+from restic_common import volume_serial  # noqa: E402
 from refresh_recovery_tools import MANIFEST_NAME, PAYLOAD_NAMES, json_bytes, sha256_file  # noqa: E402
 
 
@@ -38,7 +39,8 @@ def config_for(root: Path, generation: int = 3, access: str | None = None) -> di
         "plan_id": PLAN_ID,
         "config_generation": generation,
         "repository": str(repository),
-        "repository_volume_serial": "A1B2C3D4",
+        # Readiness compares it with the drive that holds the fixture.
+        "repository_volume_serial": volume_serial(root),
         "restic_executable": str(install / "restic.exe"),
         "recovery_tools_directory": str(recovery),
         "python_executable": str(install / "python.exe"),
