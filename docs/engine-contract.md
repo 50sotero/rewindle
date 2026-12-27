@@ -809,8 +809,11 @@ locked, so they could not be checked. ..." instead of Restic's text. An older re
 **Listing locks.** `restic list locks` has no JSON form, even with `--json`: it prints one 64-hex ID per line and nothing when
 there is none. `recovery_health.py` and `stale_lock_repair.py` count those lines and fail on any other line.
 
-**Staying awake.** `SetThreadExecutionState` with `ES_CONTINUOUS | ES_SYSTEM_REQUIRED` is held by the task launcher while its
-program runs (the backup and the Google Drive check), by `restore.py` for a restore or restore drill, by `Manage-Repository.ps1`
+**Staying awake.** `SetThreadExecutionState` with `ES_CONTINUOUS | ES_SYSTEM_REQUIRED` is held by the task launcher while the
+backup runs, by the Google Drive check itself (below), by `restore.py` for a restore or restore drill, by `Manage-Repository.ps1`
 from the run lock on, and by `Manage-Retention.ps1` while it holds the run lock. It keeps the idle timer from putting the PC to
 sleep and nothing more: it wakes nothing, lets the screen turn off, and does not stop a sleep the person asks for. On a
-Modern Standby PC on battery, Windows ends such a request 5 minutes after the sleep timeout.
+Modern Standby PC on battery, Windows ends such a request 5 minutes after the sleep timeout. The Google Drive check holds it
+while it works. While it waits (for Google Drive for desktop, the network, a backup, the run lock or an upload) it looks at
+the power source every time it sleeps, at most 30 seconds apart, and holds the request only on mains power
+(`GetSystemPowerStatus` `ACLineStatus` 1).

@@ -426,7 +426,7 @@ branded Rewindle release.
 
 | Component | Responsibility | Write scope |
 | --- | --- | --- |
-| `ResticBackuperTaskLauncher.exe` | Supervises the scheduled Python/Restic process, and the nightly Google Drive check's Windows PowerShell, without a window, ties descendants to a kill-on-close job object, and keeps the PC from sleeping on its own while they run | None directly |
+| `ResticBackuperTaskLauncher.exe` | Supervises the scheduled Python/Restic process, and the nightly Google Drive check's Windows PowerShell, without a window, ties descendants to a kill-on-close job object, and keeps the PC from sleeping on its own while a backup runs (the check asks for itself) | None directly |
 | Embedded Python and `backup.py` | Validates configuration, drives Restic, verifies results, records status | Repository through Restic; protected state |
 | `restic.exe` | Creates encrypted snapshots, checks the repository, and restores data | Repository and explicit restore target |
 | `ResticBackuperDashboard.exe` | Selects the engine profile; reads status, logs, history, and configured sources; requests every protected change through UAC and checks each result; validates and requests the fixed backup task after confirmation | Its own per-user presentation store and user-selected diagnostic ZIPs; no configuration or repository writes |
@@ -1045,7 +1045,8 @@ engine profile have no clean-up. The requests, records and checks are in
   backups (`repository_locked`), not as a password, drive or damage problem.
 - While a backup, Google Drive check, restore, location move or clean-up runs,
   Windows is asked not to sleep on its own. A sleep the person asks for still
-  happens, and the screen is left alone.
+  happens, and the screen is left alone. While the Google Drive check only waits,
+  it asks that on mains power alone, so a PC on battery sleeps as usual.
 - State JSON is replaced atomically so the dashboard does not consume a
   partially written file.
 - A failed backup or verification leaves an error status and does not replace

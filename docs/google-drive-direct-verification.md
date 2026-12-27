@@ -159,6 +159,12 @@ limits, for what it needs:
    comparisons in a row without progress, and stops waiting an hour before its
    own time ends. A backup made during a wait is what the check then verifies.
 
+The check asks Windows not to sleep on its own while it works. While it only
+waits, as in the five cases above, it asks that only on mains power, and looks
+again during the wait: on battery the PC sleeps as it normally would, and the
+check goes on when it wakes. Time asleep still counts towards the check's own
+11 hours.
+
 Each Restic, rclone and Python step then has a deadline sized from the
 repository, measured from its folder listing alone: a fixed allowance plus one
 second per file for the Google Drive listing and for the inventory helper (which

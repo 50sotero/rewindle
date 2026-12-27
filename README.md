@@ -80,7 +80,9 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
   **Catching up** while Windows starts it, and becomes **Backup overdue** only
   if it has not started 45 minutes after you sign in or wake the PC.
 - While a backup, Google Drive check, restore, move or clean-up runs, Rewindle
-  asks Windows not to sleep on its own. You can still put the PC to sleep.
+  asks Windows not to sleep on its own. You can still put the PC to sleep. While
+  the Google Drive check only waits (for Google Drive or its uploads, the network
+  or a backup), it asks that only on mains power.
 - A lock that a cut-off backup left in the backup location (a power cut, an
   unplugged drive) is removed by the next run.
 - **Backup alerts.** When backups are overdue, paused or have failed three
