@@ -797,6 +797,31 @@ function Get-RemainingMilliseconds {
     return [int][Math]::Max(0, [Math]::Min([double][int]::MaxValue, $milliseconds))
 }
 
+function Get-DeadlineAfterSleep {
+    # A wait's deadline, moved on by the time the PC slept since the last look. On battery a waiting check lets the PC
+    # sleep, and that time is not the wait's: without this, the one look after waking would be the last. A round that took
+    # a minute longer than its pause counts as sleep. Never moved past the check's own deadline.
+    param(
+        [Parameter(Mandatory)] [DateTime]$DeadlineUtc,
+        [Parameter(Mandatory)] [DateTime]$LastLookUtc,
+        [Parameter(Mandatory)] [double]$PauseMilliseconds
+    )
+
+    $slept = ([DateTime]::UtcNow - $LastLookUtc).TotalMilliseconds - $PauseMilliseconds
+    if ($slept -lt 60000) {
+        return $DeadlineUtc
+    }
+    $later = $DeadlineUtc.AddMilliseconds($slept)
+    $checkDeadline = Get-Variable -Name 'checkDeadlineUtc' -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+    if ($checkDeadline -is [DateTime] -and $later -gt $checkDeadline) {
+        $later = $checkDeadline
+    }
+    if ($later -lt $DeadlineUtc) {
+        return $DeadlineUtc
+    }
+    return $later
+}
+
 function Get-NativeProcessTree {
     # The processes that this one started, and the ones they started, as exact process IDs with their start times.
     # Windows gives the ID of a process that has exited to new processes, so a process counts as a child only when it
@@ -1048,6 +1073,49 @@ function Invoke-RequiredNative {
     }
 }
 
+$script:powerNative = $null
+
+function Get-PowerNativeMethods {
+    # SetThreadExecutionState and GetSystemPowerStatus, emitted in memory (Reflection.Emit, run only) and never compiled:
+    # csc.exe would work through files in a temporary folder, while this check runs elevated.
+    if ($null -ne $script:powerNative) { return $script:powerNative }
+    $assemblyName = [Reflection.AssemblyName]::new('ResticBackuper.CloudVerifier.Native.' + [Guid]::NewGuid().ToString('N'))
+    $assembly = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly($assemblyName, [Reflection.Emit.AssemblyBuilderAccess]::Run)
+    $module = $assembly.DefineDynamicModule($assemblyName.Name)
+    $type = $module.DefineType('ResticBackuper.CloudVerifier.NativeMethods', [Reflection.TypeAttributes]'Public, Class, Sealed, Abstract')
+    foreach ($entry in @(
+        @('SetThreadExecutionState', [uint32], [Type[]]@([uint32])),
+        @('GetSystemPowerStatus', [bool], [Type[]]@([byte[]]))
+    )) {
+        $method = $type.DefinePInvokeMethod([string]$entry[0], 'kernel32.dll',
+            [Reflection.MethodAttributes]'Public, Static, PinvokeImpl', [Reflection.CallingConventions]::Standard,
+            [Type]$entry[1], [Type[]]$entry[2], [Runtime.InteropServices.CallingConvention]::Winapi,
+            [Runtime.InteropServices.CharSet]::Unicode)
+        $method.SetImplementationFlags([Reflection.MethodImplAttributes]::PreserveSig)
+    }
+    $script:powerNative = $type.CreateType()
+    return $script:powerNative
+}
+
+function Set-CheckAwake {
+    # Asks Windows not to sleep on its own, or lets go of that. While the check works it asks. While it only waits
+    # (-Waiting) it asks on mains power alone, so a PC on battery sleeps as it normally would. A sleep the person asks for
+    # still happens, and the request ends with the check. Best effort: it never stops a check.
+    param([switch]$Waiting)
+    try {
+        $native = Get-PowerNativeMethods
+        $awake = $true
+        if ($Waiting) {
+            # SYSTEM_POWER_STATUS begins with ACLineStatus: 1 on mains power, 0 on battery, 255 unknown.
+            $status = [byte[]]::new(12)
+            $awake = $native::GetSystemPowerStatus($status) -and $status[0] -eq 1
+        }
+        [uint32]$flags = if ($awake) { 2147483649 } else { 2147483648 }  # ES_CONTINUOUS, with ES_SYSTEM_REQUIRED to hold
+        [void]$native::SetThreadExecutionState($flags)
+    }
+    catch { }
+}
+
 function Enter-ProtectedRunLock {
     # The run lock, or $null while a backup or a protected change holds it.
     param([Parameter(Mandatory)] [string]$Path)
@@ -1098,11 +1166,15 @@ function Enter-ProtectedRunLockWhenFree {
     )
 
     $waitStartedUtc = [DateTime]::UtcNow
+    $lookedUtc = $waitStartedUtc
+    $pause = 0
     while ($true) {
         $stream = Enter-ProtectedRunLock -Path $Path
         if ($null -ne $stream) {
             return $stream
         }
+        $DeadlineUtc = Get-DeadlineAfterSleep -DeadlineUtc $DeadlineUtc -LastLookUtc $lookedUtc -PauseMilliseconds $pause
+        $lookedUtc = [DateTime]::UtcNow
         $remaining = Get-RemainingMilliseconds -DeadlineUtc $DeadlineUtc
         if ($remaining -le 0) {
             Stop-Check `
@@ -1115,9 +1187,9 @@ function Enter-ProtectedRunLockWhenFree {
                 ) `
                 -NextStep 'Open Activity to see whether a backup is stuck. Rewindle checks again tonight.'
         }
-        [System.Threading.Thread]::Sleep(
-            [int][Math]::Min([double]$remaining, $PollSeconds * 1000)
-        )
+        Set-CheckAwake -Waiting
+        $pause = [int][Math]::Min([double]$remaining, $PollSeconds * 1000)
+        [System.Threading.Thread]::Sleep($pause)
     }
 }
 
@@ -1498,24 +1570,32 @@ function Assert-RecordableEvidenceFolder {
 }
 
 function Wait-Until {
-    # Polls the condition until it holds ($true) or the deadline passes ($false).
+    # Polls the condition until it holds ($true) or the deadline passes ($false). Time the PC slept doesn't count towards
+    # it (see Get-DeadlineAfterSleep), unless the deadline is a time of day (-ByClock).
     param(
         [Parameter(Mandatory)] [scriptblock]$Condition,
         [Parameter(Mandatory)] [DateTime]$DeadlineUtc,
-        [Parameter(Mandatory)] [double]$PollSeconds
+        [Parameter(Mandatory)] [double]$PollSeconds,
+        [switch]$ByClock
     )
 
+    $lookedUtc = [DateTime]::UtcNow
+    $pause = 0
     while ($true) {
         if ([bool](& $Condition)) {
             return $true
         }
+        if (-not $ByClock) {
+            $DeadlineUtc = Get-DeadlineAfterSleep -DeadlineUtc $DeadlineUtc -LastLookUtc $lookedUtc -PauseMilliseconds $pause
+        }
+        $lookedUtc = [DateTime]::UtcNow
         $remaining = Get-RemainingMilliseconds -DeadlineUtc $DeadlineUtc
         if ($remaining -le 0) {
             return $false
         }
-        [System.Threading.Thread]::Sleep(
-            [int][Math]::Min([double]$remaining, $PollSeconds * 1000)
-        )
+        Set-CheckAwake -Waiting
+        $pause = [int][Math]::Min([double]$remaining, $PollSeconds * 1000)
+        [System.Threading.Thread]::Sleep($pause)
     }
 }
 
@@ -1674,15 +1754,19 @@ function Wait-ForBackupHeadStart {
         ($CheckStartedUtc - $latestStartUtc) -lt [TimeSpan]::FromHours($recentHours)) {
         return $false
     }
-    $from = if ($null -ne $DueBackupUtc) { $DueBackupUtc } else { [DateTime]::UtcNow }
+    $backupStarted = {
+        $currentStartUtc = Get-LatestBackupStartUtc -StatusPath $StatusPath
+        $null -ne $currentStartUtc -and
+            ($null -eq $latestStartUtc -or $currentStartUtc -gt $latestStartUtc)
+    }
+    if ($null -ne $DueBackupUtc) {
+        # Its time is a time of day, which the PC's sleep doesn't move. The head start after it is counted as any other.
+        [void](Wait-Until -DeadlineUtc $DueBackupUtc -PollSeconds $PollSeconds -Condition $backupStarted -ByClock)
+    }
     [void](Wait-Until `
-        -DeadlineUtc ($from.Add($HeadStart)) `
+        -DeadlineUtc ([DateTime]::UtcNow.Add($HeadStart)) `
         -PollSeconds $PollSeconds `
-        -Condition {
-            $currentStartUtc = Get-LatestBackupStartUtc -StatusPath $StatusPath
-            $null -ne $currentStartUtc -and
-                ($null -eq $latestStartUtc -or $currentStartUtc -gt $latestStartUtc)
-        })
+        -Condition $backupStarted)
     return $true
 }
 
@@ -1837,6 +1921,10 @@ trap {
     break
 }
 
+if (-not $ValidateOnly) {
+    # Here rather than in the task launcher: the check waits for hours at times, and then asks on mains power alone.
+    Set-CheckAwake
+}
 $checkStartedUtc = [DateTime]::UtcNow
 $checkDeadlineUtc = $checkStartedUtc.Add($checkTimeBudget)
 $runId = $checkStartedUtc.ToString('yyyyMMddTHHmmssfffZ') + '-' +
@@ -1948,6 +2036,7 @@ if (-not $ValidateOnly) {
         -MyDriveRoot $myDriveRootFull `
         -Repository $localRepositoryFull `
         -DeadlineUtc ([DateTime]::UtcNow.Add($googleDriveWait))
+    Set-CheckAwake
     Set-CheckStep 'checking_setup'
 }
 Assert-NormalDirectory -Path $myDriveRootFull | Out-Null
@@ -2239,6 +2328,8 @@ try {
     $runLock = Enter-ProtectedRunLockWhenFree `
         -Path $runLockPath `
         -DeadlineUtc $backupWaitDeadlineUtc
+    # The waits are over: from here the check works.
+    Set-CheckAwake
 
     Set-CheckStep 'checking_latest_backup'
     $configSha256 = Get-Sha256Hex -Path $configPathFull
@@ -2480,7 +2571,13 @@ try {
         Set-CheckStep 'waiting_for_upload'
         Exit-ProtectedRunLock -Stream $runLock
         $runLock = $null
-        [System.Threading.Thread]::Sleep([int]$uploadLookInterval.TotalMilliseconds)
+        # In short pieces, each looking at the power source again. Time the PC spends asleep doesn't count, so Google
+        # Drive gets the whole interval to upload.
+        $pieces = [Math]::Ceiling($uploadLookInterval.TotalSeconds / 30)
+        for ($piece = 0; $piece -lt $pieces; $piece++) {
+            Set-CheckAwake -Waiting
+            [System.Threading.Thread]::Sleep(30000)
+        }
 
         Set-CheckStep 'waiting_for_network'
         Wait-ForNetwork -DeadlineUtc ([DateTime]::UtcNow.Add($networkWait))
@@ -2502,6 +2599,7 @@ try {
         $runLock = Enter-ProtectedRunLockWhenFree `
             -Path $runLockPath `
             -DeadlineUtc $backupWaitDeadlineUtc
+        Set-CheckAwake
 
         Set-CheckStep 'checking_latest_backup'
         if ((Get-Sha256Hex -Path $configPathFull) -cne $configSha256) {

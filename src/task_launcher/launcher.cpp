@@ -45,9 +45,9 @@ struct OwnedHandle
     }
 };
 
-// While this lives, Windows is asked not to sleep on its own: a backup or a Google Drive check can take hours with
-// nobody at the PC. It wakes nothing, leaves the screen alone, and a sleep the person asks for still happens. The request
-// belongs to the thread that made it.
+// While this lives, Windows is asked not to sleep on its own: a backup can take hours with nobody at the PC. It wakes
+// nothing, leaves the screen alone, and a sleep the person asks for still happens. The request belongs to the thread that
+// made it. The Google Drive check asks for itself instead: it waits for hours at times, and then asks on mains power alone.
 struct StayAwake
 {
     StayAwake() { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED); }
@@ -263,13 +263,11 @@ static bool WaitForProcessWithMessages(HANDLE process)
     }
 }
 
-// Starts the program suspended and without a window, puts it in a job that ends with this launcher, and waits for it,
-// keeping the PC awake meanwhile. Returns its exit code, or one of this launcher's own (67 to 73).
+// Starts the program suspended and without a window, puts it in a job that ends with this launcher, and waits for it.
+// Returns its exit code, or one of this launcher's own (67 to 73).
 static int RunInKillOnCloseJob(const std::wstring &application, std::wstring commandLine, std::wstring environment,
     const std::wstring &currentDirectory)
 {
-    // Declared first, so let go last: after the job has ended.
-    const StayAwake awake;
     // Declared before the program's handles, so closed after them: closing this non-inherited handle kills any descendant
     // that survived its direct supervisor.
     OwnedHandle job(CreateJobObjectW(nullptr, nullptr));
@@ -515,6 +513,8 @@ int wmain(int argc, wchar_t **argv)
             + L" -I -S -B -u " + Quote(backup)
             + L" --config " + Quote(config)
             + L" --scheduled";
+        // Let go only once the job that runs the backup has ended.
+        const StayAwake awake;
         // The window, its class and the event go with this process.
         return RunInKillOnCloseJob(python, commandLine, environment, runtime);
     }

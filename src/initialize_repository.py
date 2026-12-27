@@ -94,6 +94,8 @@ REFUSAL_MESSAGES = {
 MAX_RECOVERY_KEY_BYTES = 64 * 1024
 # Reading the backups' list; a large one in Google Drive downloads a file for each backup.
 INSPECT_TIMEOUT_SECONDS = 900
+# Setup's plan reads it too, to say whose backups they are, and gives up sooner: it only loses a warning.
+PLAN_INSPECT_TIMEOUT_SECONDS = 45
 NO_PASSWORD_NOTE = (
     "These backups have no password: anyone who can read the backup folder can restore them."
 )
@@ -117,8 +119,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--inspect-backups",
         action="store_true",
-        help="write the backup plans found in --repository to --report, opening it with --recovery-key-file, the password in "
-        "--secret-file, or without a password",
+        help="write the backup plans found in --repository to --report (printed, and nothing written, without it), opening "
+        "it with --recovery-key-file, the password in --secret-file, or without a password",
     )
     parser.add_argument(
         "--recovery-key-file",
@@ -141,8 +143,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         if args.detect_access and (args.recovery_key_file is not None or any(value is not None for value in inspect_only)):
             parser.error("--detect-access takes only --repository and --restic")
         if args.inspect_backups:
-            if args.report is None:
-                parser.error("--inspect-backups needs --report")
             if args.recovery_key_file is not None and (args.secret_file is None or args.profile_key is None):
                 parser.error("--recovery-key-file needs --secret-file and --profile-key")
     else:
@@ -287,7 +287,12 @@ def holds_another_password(recovery_file: Path, password: str) -> bool:
 
 
 def run_with_password(
-    restic_executable: str | Path, repository: str | Path, password: str | None, arguments: list[str], cache: Path | None = None
+    restic_executable: str | Path,
+    repository: str | Path,
+    password: str | None,
+    arguments: list[str],
+    cache: Path | None = None,
+    timeout: int = INSPECT_TIMEOUT_SECONDS,
 ) -> tuple[int | None, str]:
     """Runs a reading Restic command on the backups with a password given in its environment (None: backups without one),
     taking no lock. Returns Restic's exit code (None when it did not finish) and its output; nothing of it is logged."""
@@ -306,7 +311,7 @@ def run_with_password(
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=INSPECT_TIMEOUT_SECONDS,
+            timeout=timeout,
             env=restic_child_environment(command, password=password),
             shell=False,
             creationflags=CREATE_NO_WINDOW,
@@ -361,9 +366,14 @@ def backup_plans(snapshots: object) -> list[dict]:
         plan_id, generation = identity
         plan = plans.setdefault(plan_id, {"plan_id": plan_id, "highest_generation": generation, "latest": moment})
         plan["highest_generation"] = max(plan["highest_generation"], generation)
-        plan["latest"] = max(plan["latest"], moment)
+        if moment >= plan["latest"]:
+            # Which PC made the newest backup, and when: Setup warns before it takes over another PC's plan.
+            host = snapshot.get("hostname")
+            plan["latest"] = moment
+            plan["latest_host"] = host if isinstance(host, str) and host.isprintable() else None
+            plan["latest_time"] = snapshot.get("time") if isinstance(snapshot.get("time"), str) else None
     newest = sorted(plans.values(), key=lambda plan: plan["latest"], reverse=True)
-    return [{"plan_id": plan["plan_id"], "highest_generation": plan["highest_generation"]} for plan in newest]
+    return [{key: value for key, value in plan.items() if key != "latest"} for plan in newest]
 
 
 def readable_backups(
@@ -395,7 +405,8 @@ def readable_backups(
 
 
 def inspect_backups(args: argparse.Namespace) -> int:
-    """--inspect-backups: reads the plans of the backups at --repository into --report. The backups are only read."""
+    """--inspect-backups: reads the plans of the backups at --repository into --report, or prints them. The backups are only
+    read."""
     password: str | None = None
     if args.recovery_key_file is not None:
         password = supplied_password(args.recovery_key_file)
@@ -413,18 +424,24 @@ def inspect_backups(args: argparse.Namespace) -> int:
                 password = load_secret(args.secret_file)
         except (OSError, ValueError, KeyError):
             return refuse(EXIT_ACCESS_UNREADABLE)
-    # The report's folder is the installer's own protected one, so Restic may cache what it reads there.
-    cache = args.report.parent / "inspect-cache"
-    exit_code, output = run_with_password(args.restic, args.repository, password, ["--json", "snapshots"], cache)
+    # The report's folder is the installer's own protected one, so Restic may cache what it reads there. Setup's plan gives
+    # none: it writes nothing and waits less.
+    planning = args.report is None
+    cache = None if planning else args.report.parent / "inspect-cache"
+    exit_code, output = run_with_password(
+        args.restic, args.repository, password, ["--json", "snapshots"], cache,
+        PLAN_INSPECT_TIMEOUT_SECONDS if planning else INSPECT_TIMEOUT_SECONDS,
+    )
     snapshots: object = None
     if exit_code == 0:
         snapshots = json.loads(output)
-    elif exit_code == 1:
+    elif exit_code == 1 and not planning:
         snapshots = readable_backups(args.restic, args.repository, password, cache)
     if exit_code != 0 and snapshots is None:
         return refuse(EXIT_ACCESS_UNREADABLE if args.recovery_key_file is None else refused_key(exit_code, args.repository))
     if (
         args.recovery_key_file is not None
+        and not planning
         and args.secret_file.is_file()
         and not saved_password_unreadable(args.secret_file)
     ):
@@ -434,7 +451,11 @@ def inspect_backups(args: argparse.Namespace) -> int:
             saved_exit, _ = run_with_password(args.restic, args.repository, saved, ["cat", "config"])
             if saved_exit != 0:
                 return refuse(EXIT_OTHER_PASSWORD_HERE)
-    atomic_write_json(args.report, {"schema_version": 1, "plans": backup_plans(snapshots)})
+    report = {"schema_version": 1, "plans": backup_plans(snapshots)}
+    if planning:
+        print(json.dumps(report))
+    else:
+        atomic_write_json(args.report, report)
     return 0
 
 

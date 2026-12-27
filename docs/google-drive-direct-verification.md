@@ -165,6 +165,13 @@ limits, for what it needs:
    comparisons in a row without progress, and stops waiting an hour before its
    own time ends. A backup made during a wait is what the check then verifies.
 
+The check asks Windows not to sleep on its own while it works. While it only
+waits, as in the five cases above, it asks that only on mains power, and looks
+again during the wait: on battery the PC sleeps as it normally would, and the
+check goes on when it wakes. Time asleep doesn't count against how long it waits
+for any one of them (the time until a backup set for soon after is the one
+reckoned by the clock), but it still counts towards the check's own 11 hours.
+
 Each Restic, rclone and Python step then has a deadline sized from the
 repository, measured from its folder listing alone: a fixed allowance plus one
 second per file for the Google Drive listing and for the inventory helper (which
@@ -280,12 +287,6 @@ $credentialSource = Join-Path $env:TEMP 'rclone-config-password.clixml'
 $rcloneExeHash = (
   Get-FileHash $rcloneExe -Algorithm SHA256
 ).Hash.ToLowerInvariant()
-$rcloneConfigHash = (
-  Get-FileHash $rcloneConfig -Algorithm SHA256
-).Hash.ToLowerInvariant()
-$credentialHash = (
-  Get-FileHash $credentialSource -Algorithm SHA256
-).Hash.ToLowerInvariant()
 
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 & $powershell -NoProfile -ExecutionPolicy Bypass `
@@ -294,10 +295,13 @@ $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powersh
   -RcloneExecutableSource $rcloneExe `
   -RcloneConfigSource $rcloneConfig `
   -RcloneCredentialSource $credentialSource `
-  -ExpectedRcloneExecutableSha256 $rcloneExeHash `
-  -ExpectedRcloneConfigSha256 $rcloneConfigHash `
-  -ExpectedRcloneCredentialSha256 $credentialHash
+  -ExpectedRcloneExecutableSha256 $rcloneExeHash
 ```
+
+`-ExpectedRcloneConfigSha256` and `-ExpectedRcloneCredentialSha256` are
+optional and are checked when given. The SHA-256 of `rclone.exe` is required:
+independently compare it with the checksum published for the build you reviewed
+before running the command.
 
 The task installer runs in a new Windows PowerShell process, without your
 profile or the modules this session loaded, and loads modules only from
@@ -306,9 +310,7 @@ Windows' own folder.
 The password helper is `reveal-rclone-config-password.ps1`, which hands rclone
 its configuration password; the check needs it whether or not the backups have
 a password. The helper is always copied from the manifest-authorized Program
-Files runtime; an arbitrary helper is rejected. Independently compare the
-rclone executable hash with the checksum published for the build you reviewed
-before running the command.
+Files runtime; an arbitrary helper is rejected.
 
 Before the assets are put in place, the installer proves that the saved password
 opens the configuration and that its sign-in reaches the backup: it lists the top
@@ -323,11 +325,22 @@ Until the first check has run, the dashboard's **Off-site copy** card says that
 the copy is waiting for its first check. If no check has worked two days after
 this setup, it says so.
 
+Once the installer has finished without an error, delete the two temporary files:
+the saved password and the configuration you made for this check. The check uses
+its own protected copies. Keep `$rcloneConfig` if it is the configuration file
+you use for other things.
+
+```powershell
+Remove-Item -LiteralPath $credentialSource
+Remove-Item -LiteralPath $rcloneConfig
+```
+
 ### Set up the check again
 
 To replace the assets (a new rclone, a new or renewed sign-in, a new
-configuration password, another Google account), run the command above with
-`-ReplaceAssets` added after `-ProvisionAssets`. The new assets are copied and
+configuration password, another Google account), make the two temporary files
+again as above, run the command above with `-ReplaceAssets` added after
+`-ProvisionAssets`, and delete the temporary files once it has succeeded. The new assets are copied and
 tested first. The installer then renames the folder that was there to
 `ResticBackuperCloudVerification.replaced-<UTC time>-<id>` beside it, puts the
 new one in its place and registers the task. It refuses while the check, a

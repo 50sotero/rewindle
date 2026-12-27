@@ -174,6 +174,84 @@ or backup repository.
   Standard users approving with another administrator's credentials are
   refused, as for every elevated request.
 
+## Retiring an old or leaked recovery key
+
+This is for backups with a password. **Rotate keys** gives Rewindle a new key
+and leaves the earlier one working, so that you can go back. If an earlier
+recovery key was seen, copied or lost, changing keys is therefore not enough:
+its password keeps opening the backups until its key is removed from them.
+Rewindle never removes a key. You can, with Restic. Read this whole section
+before you start.
+
+**What removing a key cannot do.** Every key of a backup unlocks the same
+master key, which never changes. So every copy of the backup folder made while
+the old key was in it (on another drive, in Google Drive's trash or version
+history, taken by someone else) stays readable with the old password, for good.
+Whoever has the old password and that earlier copy of its key file can also
+read what is backed up later, if they can get the new files. If whoever may
+have the password could also reach your backup folder, do step 1, then set
+Rewindle up again with a new, empty backup location (Change location is not
+enough: it copies the same backups and keys), and delete the old backups once
+you no longer need them. Setup keeps using this PC's current password, which is
+why step 1 comes first.
+
+1. **Change keys**, if you haven't since the old one got out: on the Protection
+   page choose **Check recovery readiness**, then **Rotate keys**.
+2. **If you have changed keys only once since it got out, choose Rotate keys
+   again.** Rewindle keeps the key from before your latest change so that you
+   can go back, and the readiness check tests it, so that must not be the key
+   you are about to remove. Afterwards, replace the copy of the recovery key
+   you keep away from this PC.
+3. Pick a time when no backup or Google Drive check is running or about to
+   start, and finish any change the Protection page shows as unfinished.
+4. Open PowerShell in the recovery-tools folder (for backups on a drive in this
+   PC or a USB drive, with **Run as administrator**). Clear these three
+   settings in the window, so that Restic asks for the password at every
+   command:
+
+   ```powershell
+   $env:RESTIC_PASSWORD = $null
+   $env:RESTIC_PASSWORD_FILE = $null
+   $env:RESTIC_PASSWORD_COMMAND = $null
+   ```
+
+5. **Prove that the current key opens the backups.** Run this and, when asked,
+   paste the value on the `Password:` line of the current
+   `ResticBackuper-RecoveryKey.txt` in your user folder:
+
+   ```powershell
+   .\restic.exe --repo 'X:\Path\To\Repository' key list --no-lock
+   ```
+
+   The line marked `*` is the key you just used. Note its ID: this is the
+   current key. If Restic says "wrong password or no key found", stop and
+   remove nothing.
+6. **Find the old key.** Run the same command again and paste the old password,
+   from the copy that got out or from one of the
+   `ResticBackuper-RecoveryKey.previous-<date>-<id>.txt` files beside the
+   current one. `*` now marks the old key. Note its ID, which must not be the
+   current one. If you no longer have that password anywhere, remove every key
+   except the current one and the one Rewindle keeps for going back (the newest
+   `.previous-` file opens it, so this command marks it), unless you added a key
+   yourself. **Created** says when each was made: the first one when the backups
+   were started, and one for the user `ResticBackuper rotation` at each change.
+7. **Remove the old key, opening the backups with the current one:**
+
+   ```powershell
+   .\restic.exe --repo 'X:\Path\To\Repository' key remove <ID of the old key>
+   ```
+
+   Paste the **current** password. Restic refuses to remove the key it was
+   opened with, so done this way the current key can't be removed by mistake.
+8. **Check.** Run the command of step 5 again: the old ID is gone and `*` still
+   marks the current key. Then choose **Check recovery readiness** in Rewindle.
+   The `.previous-` file that holds the removed password no longer opens these
+   backups; delete it, unless you want it for earlier copies of the folder.
+
+For backups kept in Google Drive, the removed key file (a file in the `keys`
+folder, named after the key's full ID) goes to Google Drive's trash once it has
+synced, and stays there for 30 days unless you delete it from the trash.
+
 ## Backups without a password
 
 A password is the recommended default. Setup's Password page, and

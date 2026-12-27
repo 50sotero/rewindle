@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
-import { BookOpen, Check, CalendarClock, CloudOff, KeyRound, LayoutDashboard, PlayCircle } from 'lucide-react';
+import { BookOpen, Check, CalendarClock, CloudOff, KeyRound, Laptop, LayoutDashboard, PlayCircle } from 'lucide-react';
 import { messageOf } from '../bridge';
 import { keptSchedule, lowOnSpace } from '../contract';
 import { driveRoot, formatBytes, formatTime, nextRunDay, plural } from '../format';
@@ -20,6 +20,9 @@ export function Done({ wizard, recovery }: { wizard: Wizard; recovery: RecoveryS
   const noAutostart = !!result?.warnings.some(warning => warning.code === 'dashboard_autostart_failed');
   // An update removes the nightly Google Drive check, and Setup schedules it again; when it couldn't, its own words say so.
   const driveCheck = result?.warnings.find(warning => warning.code === 'google_drive_check_not_scheduled');
+  // The installer's own words name the PC whose backups this one took over. Review couldn't name it where the backup folder was
+  // closed to this account.
+  const otherPc = result?.warnings.find(warning => warning.code === 'backups_from_another_pc');
   // "Skip for now", or a copy that went to this PC's own drive or the backup drive, leaves the key where a lost PC or drive takes
   // it; this page is the last place to say so. Only backups that have a key can have one left unsaved: without a password there
   // is no key, the Recovery page was never shown, and an alarm about a key that doesn't exist would have no next step.
@@ -64,6 +67,12 @@ export function Done({ wizard, recovery }: { wizard: Wizard; recovery: RecoveryS
         )}
         {noPassword && (
           <li className="is-quiet"><span>Your backups have no password, so there is no recovery key to keep.</span></li>
+        )}
+        {otherPc && (
+          <li>
+            <span className="point-icon is-warning"><Laptop size={18} aria-hidden="true" /></span>
+            <span>{otherPc.message}</span>
+          </li>
         )}
         {driveCheck && (
           <li>

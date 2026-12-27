@@ -763,6 +763,31 @@ function Move-AssetsFolder {
     }
 }
 
+function Get-CloudAssetSourceSha256 {
+    # The SHA-256 of one source of the protected assets, checked against the one given for it. Only the configuration and
+    # the saved password, which are this account's own files, may be given without one.
+    param(
+        [AllowEmptyString()] [string]$Source,
+        [AllowEmptyString()] [string]$ExpectedSha256,
+        [switch]$Optional
+    )
+    if ([string]::IsNullOrWhiteSpace($Source) -or
+        (($ExpectedSha256 -or -not $Optional) -and $ExpectedSha256 -cnotmatch '^[0-9a-f]{64}$')) {
+        throw (
+            'ProvisionAssets requires the sources of rclone.exe, its configuration and its saved password, and the ' +
+            'lowercase SHA-256 of rclone.exe (the other two SHA-256 values are optional).'
+        )
+    }
+    $sourcePath = [System.IO.Path]::GetFullPath($Source)
+    Assert-NormalFile -Path $sourcePath |
+        Out-Null
+    $sha256 = Get-Sha256Hex -Path $sourcePath
+    if ($ExpectedSha256 -and $sha256 -cne $ExpectedSha256) {
+        throw 'A cloud-verification asset source does not match its expected SHA-256.'
+    }
+    return $sha256
+}
+
 function Install-ProtectedCloudAssets {
     param(
         [Parameter(Mandatory)] [string]$Target,
@@ -801,17 +826,12 @@ function Install-ProtectedCloudAssets {
             sha256 = $ExpectedRclonePasswordHelperSha256
         }
     }
-    foreach ($source in $sources.Values) {
-        if ([string]::IsNullOrWhiteSpace([string]$source.path) -or
-            [string]$source.sha256 -cnotmatch '^[0-9a-f]{64}$') {
-            throw 'ProvisionAssets requires four explicit sources and lowercase SHA-256 values.'
-        }
-        $sourcePath = [System.IO.Path]::GetFullPath([string]$source.path)
-        Assert-NormalFile -Path $sourcePath |
-            Out-Null
-        if ((Get-Sha256Hex -Path $sourcePath) -cne [string]$source.sha256) {
-            throw 'A cloud-verification asset source does not match its expected SHA-256.'
-        }
+    foreach ($name in $sources.Keys) {
+        # Where no hash was given, the source's own is kept, so that the protected copy is still compared with it.
+        $sources[$name].sha256 = Get-CloudAssetSourceSha256 `
+            -Source $sources[$name].path `
+            -ExpectedSha256 $sources[$name].sha256 `
+            -Optional:($name -in @('rclone-readonly.conf', 'rclone-config-password.clixml'))
     }
 
     $parent = Split-Path -Parent $Target
@@ -1795,23 +1815,13 @@ if ($ReplaceAssets -and -not $ProvisionAssets) {
 $script:replacedAssetsFolder = $null
 if ($ProvisionAssets -and $ValidateOnly) {
     $validationAssets = @(
-        @($RcloneExecutableSource, $ExpectedRcloneExecutableSha256),
-        @($RcloneConfigSource, $ExpectedRcloneConfigSha256),
-        @($RcloneCredentialSource, $ExpectedRcloneCredentialSha256),
-        @($RclonePasswordHelperSource, $ExpectedRclonePasswordHelperSha256)
+        @($RcloneExecutableSource, $ExpectedRcloneExecutableSha256, $false),
+        @($RcloneConfigSource, $ExpectedRcloneConfigSha256, $true),
+        @($RcloneCredentialSource, $ExpectedRcloneCredentialSha256, $true),
+        @($RclonePasswordHelperSource, $ExpectedRclonePasswordHelperSha256, $false)
     )
     foreach ($asset in $validationAssets) {
-        $source = [string]$asset[0]
-        $expectedHash = [string]$asset[1]
-        if ([string]::IsNullOrWhiteSpace($source) -or
-            $expectedHash -cnotmatch '^[0-9a-f]{64}$') {
-            throw 'ProvisionAssets requires four explicit sources and lowercase SHA-256 values.'
-        }
-        $sourceFull = [System.IO.Path]::GetFullPath($source)
-        Assert-NormalFile -Path $sourceFull | Out-Null
-        if ((Get-Sha256Hex -Path $sourceFull) -cne $expectedHash) {
-            throw 'A cloud-verification asset source does not match its expected SHA-256.'
-        }
+        $null = Get-CloudAssetSourceSha256 -Source $asset[0] -ExpectedSha256 $asset[1] -Optional:$asset[2]
     }
     $assetManifest = $null
 }

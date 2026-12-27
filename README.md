@@ -81,7 +81,9 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
   **Catching up** while Windows starts it, and becomes **Backup overdue** only
   if it has not started 45 minutes after you sign in or wake the PC.
 - While a backup, Google Drive check, restore, move or clean-up runs, Rewindle
-  asks Windows not to sleep on its own. You can still put the PC to sleep.
+  asks Windows not to sleep on its own. You can still put the PC to sleep. While
+  the Google Drive check only waits (for Google Drive or its uploads, the network
+  or a backup), it asks that only on mains power.
 - A lock that a cut-off backup left in the backup location (a power cut, an
   unplugged drive) is removed by the next run.
 - **Backup alerts.** When backups are overdue, paused or have failed three
@@ -168,9 +170,12 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
   keys**, finish an interrupted key change, and update a recovery key that still
   names the folder your backups were moved from. After a key change, replace the
   copy of the recovery key you keep away from this PC (**Show recovery key**
-  opens the new one). Settings also shows where the key was saved. If a folder
-  change or key change stopped part-way, backups pause and Protection says what
-  to do. Backups made without a password have no credential or recovery key,
+  opens the new one). A key change leaves the earlier key working; to retire one
+  that was seen or lost, see
+  [Retiring an old or leaked recovery key](SECURITY.md#retiring-an-old-or-leaked-recovery-key).
+  Settings also shows where the key was saved. If a folder change or key change
+  stopped part-way, backups pause and Protection says what to do. Backups made
+  without a password have no credential or recovery key,
   so for them there is no key row and no credential repair or key rotation,
   and the drill restores its sample with no key (see
   [Backups without a password](#backups-without-a-password)).
@@ -724,7 +729,10 @@ You need two things:
 ### Carry on with your backups on the new PC
 
 This is for a PC that takes over from the old one. Don't point two PCs that are
-both in use at one backup folder.
+both in use at one backup folder. Setup warns when it finds that another PC may
+still back up there. It names that PC and its last backup before it installs
+where your Windows account can open the folder, and on its last page where it
+can't, as with a drive that another PC set up.
 
 1. Connect the backup drive. For Google Drive, install Google Drive for desktop,
    sign in, let it stream files to `G:`, and wait until the backup folder shows
