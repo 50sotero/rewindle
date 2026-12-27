@@ -2277,6 +2277,10 @@ ConvertTo-Json -InputObject $result -Depth 4 -Compress
         $Schedule = '02:00'
         $useVss = $true
         $SkipDashboard = $false
+        $scheduleChoices = [ordered]@{
+            days = $null; enabled = $true; start_when_available = $true; wake_to_run = $true
+            allow_start_on_batteries = $true; stop_if_going_on_batteries = $false
+        }
         $script:repositoryAccessMode = $Mode
         return (Invoke-ConsoleScript -Action { Write-InstallSummary })
     }
