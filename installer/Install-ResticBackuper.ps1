@@ -151,6 +151,8 @@ $repositoryPath = $null
 $repositoryParent = $null
 $recoveryTools = $null
 $repositoryPreviouslyInitialized = $false
+# Whether this is a plan whose account may not look into the backup folder (Resolve-RepositorySelection).
+$repositoryClosed = $false
 # Why the last run of the installed Python failed, in its own words (Invoke-ProtectedPython).
 $script:protectedPythonReason = $null
 $preservedPlan = $null
@@ -2971,7 +2973,7 @@ function Resolve-RepositorySelection {
     # folder and the recovery tools beside it name only that account and Administrators. Either may have been opened since
     # (Explorer's "Continue"), renamed or left behind. What is in a closed one is left for the install, which runs as an
     # administrator and checks it all then; a closed backup folder is taken to hold backups.
-    $repositoryClosed = $PlanOnly -and (Test-FolderClosed -Path $repositoryPath)
+    $script:repositoryClosed = $PlanOnly -and (Test-FolderClosed -Path $repositoryPath)
     $toolsClosed = $PlanOnly -and (Test-FolderClosed -Path $recoveryTools)
     $linkMessage = "The backup folder, or a folder above it, is a shortcut-like link that Rewindle won't follow. Choose a normal folder."
     Assert-NoReparsePath -Path $repositoryPath -Recurse:(-not $repositoryClosed) -Code 'repository_has_reparse_point' -Field 'repository' -Message $linkMessage
@@ -3658,14 +3660,17 @@ function Get-OtherPcMessage {
     return "The newest backup here was made by another PC, $name$when. This PC takes its place, so Rewindle on $name must no longer back up to this folder."
 }
 
-# For a plan: the look the install takes at backups it takes over, made with the bundle's own program, so that Review can
-# say whose they are before anything changes. It only reads (the initializer writes nothing without a report file). Never
-# in an elevated process, which must not run a program from the bundle's folder, and never a reason to fail a plan.
+# For a plan: what to say about backups this PC would take over, so that Review can warn before anything changes. A folder
+# closed to this account was set up by another PC or Windows account, and nothing in it can be read to name that one (the
+# install can, and names a PC in its result). Otherwise the plan takes the look the install takes, with the bundle's own
+# program. It only reads (the initializer writes nothing without a report file). The program is never run by an elevated
+# process, which must not run one from the bundle's folder, and nothing here is a reason to fail a plan.
 function Get-PlanOtherPcMessage {
-    if (-not $repositoryPreviouslyInitialized -or $null -ne $preservedPlan -or $null -eq $payloadManifest -or
-        (Test-Administrator)) {
-        return $null
+    if (-not $repositoryPreviouslyInitialized -or $null -ne $preservedPlan) { return $null }
+    if ($repositoryClosed) {
+        return 'Another PC or Windows account set up these backups. This PC takes its place, so Rewindle there must no longer back up to this folder.'
     }
+    if ($null -eq $payloadManifest -or (Test-Administrator)) { return $null }
     try {
         $arguments = Get-BackupInspectionArguments -ProgramRoot $payloadRoot
         if ($null -eq $arguments) { return $null }
@@ -4613,6 +4618,10 @@ function Invoke-InstallPreflight {
         }
     }
     if (-not $Unattended) {
+        # Which PC made these backups is known only once the program that reads them is installed, after this question.
+        if ($repositoryPreviouslyInitialized -and $null -eq $preservedPlan) {
+            Write-Warning 'This PC has no record of the backups in this folder and takes them over. If another PC still backs up to it, stop Rewindle on that PC.'
+        }
         $confirmation = Read-Host 'Install this configuration? [y/N]'
         if ($confirmation -notmatch '^(?i)y(?:es)?$') {
             throw 'Installation cancelled before any product files were created.'

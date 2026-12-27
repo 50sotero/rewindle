@@ -668,8 +668,10 @@ You need two things:
 ### Carry on with your backups on the new PC
 
 This is for a PC that takes over from the old one. Don't point two PCs that are
-both in use at one backup folder. When the newest backup there was made by a PC
-with another name, Setup says which PC and when before it installs.
+both in use at one backup folder. Setup warns when it finds that another PC may
+still back up there. It names that PC and its last backup before it installs
+where your Windows account can open the folder, and on its last page where it
+can't, as with a drive that another PC set up.
 
 1. Connect the backup drive. For Google Drive, install Google Drive for desktop,
    sign in, let it stream files to `G:`, and wait until the backup folder shows
