@@ -326,6 +326,23 @@ not count. `status.json` records what was left out and what was kept in, and why
 (`unarchivable_links`); the change-anomaly comparison still hashes only the
 installed list. The dry run, which Rewindle itself never starts, is unchanged.
 
+Restic (0.20.0) cannot read a file or folder whose name ends in a dot or a
+space: it asks Windows for each item by its full path, which drops them, with
+or without a VSS snapshot. It leaves the item out, everything in it too, and
+still exits 0 (only a run that scans first names some of them), or, where an
+item of the same name without them is beside it, saves that one's contents
+under both names. The source check's walk therefore counts such names (not
+inside excluded or left-out folders, and without walking into them), and a run
+that found any ends as incomplete (`partial`, `failure_code`
+`source_name_unreadable`). Unlike after Restic's exit 3, it first goes through
+the structure check, the restore test and any due data-sample check, so that a
+name nobody renames does not end those checks; a failed one is what the run
+then reports. The data-sample check needs an earlier backup of the generation
+here, not a verified one. The run is still not verified: `last-success.json`
+stays as it was, clean-up of old backups is refused, and its changes are not
+checked for unusual ones. A later verified run compares itself with the last
+verified backup, as always.
+
 ### With a password or without one
 
 One setting says how Restic opens a set of backups: `repository_access` in
@@ -723,14 +740,15 @@ follow a link above a source and save whatever it points to, or save a link at
 the source itself as an empty entry, and the run would still succeed. Each
 source is then held open with list access and without delete sharing until
 Restic's backup has exited (`HeldSources` in `restic_common.py`), and the
-folder that opened is compared with the configured path. Windows refuses to
-rename or delete a held folder or any folder above it, and a folder that holds
-something cannot be turned into a junction, so the path cannot be swapped
-between the check and the read; everything inside a source stays free to
-change. A program that holds a source open with delete access makes the run
-wait a few seconds and then fail. To put a replaced folder right, the source
-manager lets the real folder be added, or the linked entry removed, while the
-linked entry is still configured.
+folder that opened is compared with the configured path (both as Windows' own
+`\Device\...` paths, which also exist for a volume that has no drive-letter
+form, such as some RAM disks). Windows refuses to rename or delete a held
+folder or any folder above it, and a folder that holds something cannot be
+turned into a junction, so the path cannot be swapped between the check and the
+read; everything inside a source stays free to change. A program that holds a
+source open with delete access makes the run wait a few seconds and then fail.
+To put a replaced folder right, the source manager lets the real folder be
+added, or the linked entry removed, while the linked entry is still configured.
 
 A folder change, a change to what is left out of one, and a move of the backup
 location start the next generation. A reinstall over the state an uninstall keeps continues the plan, and keeps its

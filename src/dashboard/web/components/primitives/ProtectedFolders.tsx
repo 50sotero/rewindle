@@ -114,6 +114,15 @@ export default function ProtectedFolders({ state, send, view, setView, lockReaso
         ? 'Plug the original drive back in, or remove the folder and add it again.'
         : 'If what is on it now is what you want backed up, choose This is the new drive. Otherwise plug the original drive back in.'}</p>
     </div>}</div>
+    <div role="status">{(state.movedFolders ?? []).map(folder => <div className="attention-note missing-folders" key={folder.name}>
+      <strong><TriangleAlert size={14} className="inline mr-2" aria-hidden="true" />Your {folder.name} folder has moved</strong>
+      <p>Windows now keeps it in {folder.path}, but your backups still cover the old place, {folder.oldPath}, so new files saved in {folder.name} aren’t backed up. {folder.place === 'oneDrive'
+        ? 'Rewindle can’t back up OneDrive folders yet. To back these files up, move the folder out of OneDrive.'
+        : folder.place === 'network' ? 'Rewindle can’t back up folders on the network.'
+        : folder.place === 'leftOut' ? 'The new place is in something you left out. To back it up, choose Include again for that under its protected folder.'
+        : 'Choose Add folder to back up the new place too.'}</p>
+      {folder.place === 'local' && <Button size="xs" disabled={!addEnabled || pending('addSource')} aria-describedby={lockText ? noteId : undefined} onClick={() => send('addSource')}><FolderPlus size={13} />Add folder</Button>}
+    </div>)}</div>
     {state.sourceStatus && state.sourceStatus !== notice?.text && /missing|unavailable|cannot|failed/i.test(state.sourceStatus) && <p className="source-warning" role="alert">{state.sourceStatus}</p>}
     {!state.sourcePicker?.open && (stagedOperation || waitingOnRemoval) && <div className={operation.active ? 'operation-note' : 'attention-note'} role={operation.stage === 'Failed' ? 'alert' : 'status'}>
       <div>{operation.active ? <LoadingState label={(stagedOperation ? operation.message : notice?.text) || 'Updating protected folders'} variant="Orbit" /> : <><strong>{operation.stage === 'Cancelled' ? 'Folder change cancelled' : 'Adding the folder didn’t finish'}</strong><p>{operation.message}</p></>}

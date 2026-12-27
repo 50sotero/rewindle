@@ -37,6 +37,7 @@ from restic_common import (
     RunLock,
     SavedPasswordFailed,
     RunLockUnavailable,
+    SourceNamesUnreadable,
     SourceUpdateJournalPresent,
     StateDriveFull,
     UNARCHIVABLE_REPARSE_TAGS,
@@ -889,7 +890,8 @@ def collect_affected_paths(status: dict[str, Any]) -> list[str]:
     for candidate in candidates:
         if not isinstance(candidate, str):
             continue
-        value = candidate.strip()
+        # Only in front: a name that ends in a space is reported as it is.
+        value = candidate.lstrip()
         if (
             not value
             or len(value) > 1024
@@ -934,7 +936,9 @@ def classify_failure(
         "restoring_canary": "restore_canary",
         "checking_data_subset": "repository_data_check",
     }.get(phase_state, "wrapper")
-    if phase_state == "partial" or exit_code == 3:
+    if isinstance(error, SourceNamesUnreadable):
+        code = error.failure_code
+    elif phase_state == "partial" or exit_code == 3:
         code = "source_data_unreadable"
     elif isinstance(error, EngineFailure):
         code = error.failure_code
@@ -1714,6 +1718,35 @@ def _run_locked(
             )
             held_sources.close()
             status["backup_exit_code"] = backup_return_code
+            # Restic leaves out names ending in a dot or a space without a word: only the source check saw them.
+            scans = [record.get("cloud_scan") or {} for record in source_preflight["sources"]]
+            unread_count = sum(int(scan.get("unreadable_name_count", 0)) for scan in scans)
+            if unread_count and backup_return_code in (0, 3):
+                unread = [path for scan in scans for path in scan.get("unreadable_names") or []]
+                # A first backup scans as it goes, and Restic then names some of them itself.
+                named = {event.get("item") for event in status["errors"]}
+                status["errors"] = (status["errors"] + [
+                    {
+                        "message_type": "error",
+                        "during": "source_check",
+                        "item": path,
+                        "error": {"message": "the name ends in a dot or a space, so Restic cannot read it"},
+                    }
+                    for path in unread
+                    if path not in named
+                ])[:100]
+                log_handle.write(
+                    json.dumps(
+                        {
+                            "wrapper_event": "names_ending_in_a_dot_or_space_not_backed_up",
+                            "run_id": run_id,
+                            "utc": utc_now(),
+                            "count": unread_count,
+                            "samples": unread[:MAX_UNARCHIVABLE_SAMPLES],
+                        }
+                    )
+                    + "\n"
+                )
             if backup_return_code == 3:
                 if (
                     status.get("cancel_outcome")
@@ -1889,7 +1922,8 @@ def _run_locked(
             )
             if (
                 args.scheduled
-                and prior_success_exists
+                # A run with unreadable names is never verified, so here its earlier backups stand in for a verified one.
+                and (prior_success_exists or (unread_count and prior_matching_snapshot_ids))
                 and subset_parts > 0
                 and (
                     pending_subset is not None
@@ -1976,6 +2010,16 @@ def _run_locked(
                     pending_path.unlink(missing_ok=True)
                 except OSError:
                     pass  # Left behind, it only has the same part read once more.
+
+            # Incomplete, and never on record as verified: the backup lacks what those names hold. The checks above ran all
+            # the same, so that a name nobody renames does not end them for good.
+            if unread_count:
+                status["state"] = "partial"
+                status["exit_code"] = 3
+                raise SourceNamesUnreadable(
+                    f"Restic created an incomplete snapshot: {unread_count} names end in a dot or a space, "
+                    "which it cannot read"
+                )
 
             cancellation_checkpoint(cancellation, on_cancellation)
             status["change_anomaly"] = evaluate_change_anomaly(

@@ -72,9 +72,13 @@ RESTORE_NOW_ASKS = (
     "next to your backups explains."
 )
 RESTORE_FOLDER_NAME = ".rewindle-restore-0123456789abcdef"
-SOURCE_UNREADABLE_DETAILS = "Open the affected paths listed below and check that you can read them. This run isn't counted as a finished backup."
+SOURCE_UNREADABLE_DETAILS = (
+    "Open the affected paths listed below and check that you can read them, or leave them out with Leave something out\u2026 on "
+    "Protection. This run isn't counted as a finished backup."
+)
 SOURCE_UNREADABLE_STATUS = (
-    "Some files couldn\u2019t be read (a program may have had them open), so this backup is incomplete. The next backup tries again."
+    "Some files couldn\u2019t be read (a program may have had them open), so this backup is incomplete. The next backup tries again. "
+    "If a file can never be read, you can leave it out with Leave something out\u2026 on Protection."
 )
 
 PASSWORD_DESCRIPTION = (

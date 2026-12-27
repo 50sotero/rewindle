@@ -59,7 +59,15 @@ export function heroConcern(state: DashboardState): HeroConcern | null {
     const which = state.status.reviewEarlier ? 'An earlier backup' : 'Your last backup';
     return { tone: 'warning', text: `${which} also found far more changes than usual. Look them over, then choose Confirm these changes.` };
   }
-  return alertConcern(state) ?? space;
+  return alertConcern(state) ?? movedFolderConcern(state) ?? space;
+}
+
+/** Documents, Desktop or another usual folder that Windows has since moved somewhere that isn’t backed up (see state.movedFolders). */
+function movedFolderConcern(state: DashboardState): HeroConcern | null {
+  const names = (state.movedFolders ?? []).map(folder => folder.name);
+  if (!names.length) return null;
+  const list = names.length === 1 ? `${names[0]} folder` : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} folders`;
+  return { tone: 'warning', text: `Windows now keeps your ${list} somewhere that isn’t backed up (see Protected folders below).` };
 }
 
 // Missed-run explanations the page already says elsewhere: the hero's own overdue words ('unknown'), its failed run with its button

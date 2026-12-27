@@ -251,6 +251,12 @@ class SourceOnlineOnly(SourcePreflightFailed):
     failure_code = "source_online_only"
 
 
+class SourceNamesUnreadable(EngineFailure):
+    """Protected files or folders have names ending in a dot or a space, which Restic cannot read: the backup lacks them."""
+
+    failure_code = "source_name_unreadable"
+
+
 class RepositoryAccessMismatch(EngineFailure):
     """Backups set up without a password now ask for one (changed outside Rewindle, or replaced by other backups)."""
 
@@ -291,18 +297,19 @@ def _is_retryable_atomic_write_error(error: OSError) -> bool:
 
 
 def atomic_write_json(path: Path, value: Any) -> None:
+    # A Windows name can hold an unpaired surrogate, which UTF-8 cannot; written as \udc80 it is still valid JSON.
     atomic_write_text(
-        path, json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+        path, json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False) + "\n", errors="backslashreplace"
     )
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+def atomic_write_text(path: Path, text: str, *, errors: str = "strict") -> None:
     """Replace a file with UTF-8 text (no BOM, LF line endings) in one step."""
     path.parent.mkdir(parents=True, exist_ok=True)
     for attempt in range(ATOMIC_WRITE_ATTEMPTS):
         temporary = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
         try:
-            with temporary.open("w", encoding="utf-8", newline="\n") as handle:
+            with temporary.open("w", encoding="utf-8", errors=errors, newline="\n") as handle:
                 handle.write(text)
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -488,6 +495,11 @@ def split_excluded_path(path: str, sources: list[str]) -> tuple[str, list[str]] 
     return None
 
 
+def _is_or_is_below(child: str, parent: str) -> bool:
+    """_is_within for two paths that are already canonical and normcased."""
+    return child == parent or child.startswith(parent.rstrip("\\") + "\\")
+
+
 def configured_exclusions(value: Any, sources: list[str], canary_file: str) -> list[str]:
     """backup-config.json "excluded_paths", checked again by the engine; absent or null is none.
 
@@ -500,7 +512,10 @@ def configured_exclusions(value: Any, sources: list[str], canary_file: str) -> l
     if not isinstance(value, list) or len(value) > MAX_EXCLUDED_PATHS:
         raise ValueError(f"excluded_paths must be a list of at most {MAX_EXCLUDED_PATHS} paths")
     canary = Path(canary_file)
+    canary_key = _normalized_windows_path(canary)
+    canary_folder_key = _normalized_windows_path(canary.parent)
     result: list[str] = []
+    keys: list[str] = []
     total = 0
     for item in value:
         if (
@@ -517,11 +532,14 @@ def configured_exclusions(value: Any, sources: list[str], canary_file: str) -> l
         path = canonical_windows_path(item)
         if split_excluded_path(path, sources) is None:
             raise ValueError(f"excluded_paths entry is not inside a protected folder: {path}")
-        if _is_within(canary, Path(path)) or _is_within(Path(path), canary.parent):
+        # Canonical already, so compared as text: asking Windows about every pair took minutes for a long list.
+        key = ntpath.normcase(path)
+        if _is_or_is_below(canary_key, key) or _is_or_is_below(key, canary_folder_key):
             raise ValueError(f"excluded_paths would leave out the restore test file: {path}")
-        if any(_paths_overlap(path, other) for other in result):
+        if any(_is_or_is_below(key, other) or _is_or_is_below(other, key) for other in keys):
             raise ValueError(f"excluded_paths entries repeat or contain one another: {path}")
         result.append(path)
+        keys.append(key)
     return result
 
 
@@ -1285,6 +1303,9 @@ def scan_cloud_placeholders(
         "excluded_directories_skipped": 0,
         "vanished_entries_skipped": 0,
         "samples": [],
+        # Files and folders whose names end in a dot or a space: not in the backup.
+        "unreadable_name_count": 0,
+        "unreadable_names": [],
     }
 
     def record_sample(path: str | Path, classification: str, **details: Any) -> None:
@@ -1397,6 +1418,17 @@ def scan_cloud_placeholders(
                                 winerror=getattr(error, "winerror", None),
                                 errno=getattr(error, "errno", None),
                             )
+                        continue
+                    # Restic asks Windows for each item by its full path, which drops dots and spaces at the end of a
+                    # name. So it never reads this one, and says nothing, or reads the item without them in its place.
+                    # (A WSL special file stays with the check below.)
+                    if entry.name.endswith((" ", ".")) and _unarchivable_reparse_tag(
+                        entry_stat, getattr(entry_stat, "st_file_attributes", None)
+                    ) is None:
+                        result["unreadable_name_count"] += 1
+                        if len(result["unreadable_names"]) < sample_limit:
+                            # As text only: canonicalizing it would drop the very characters that matter.
+                            result["unreadable_names"].append(_without_extended_prefix(entry.path))
                         continue
                     _classification, attributes = classify(entry.path, entry_stat)
                     special_tag = _unarchivable_reparse_tag(entry_stat, attributes)
@@ -1558,11 +1590,12 @@ class HeldSources(AbstractContextManager["HeldSources"]):
         import ctypes
 
         buffer = ctypes.create_unicode_buffer(32768)
-        length = api.final_path(handle, buffer, len(buffer), 0)
+        # VOLUME_NAME_NT (\Device\...): the two paths are only compared with each other, and a volume whose driver does
+        # not use Windows' mount manager (some RAM and virtual disks) has no drive-letter form to ask for.
+        length = api.final_path(handle, buffer, len(buffer), 0x2)
         if not 0 < length < len(buffer):
             raise ctypes.WinError(ctypes.get_last_error())
-        value = buffer.value
-        return ntpath.normcase(ntpath.normpath(value[4:] if value.startswith("\\\\?\\") else value))
+        return ntpath.normcase(ntpath.normpath(buffer.value))
 
     def hold(self, path: str) -> None:
         """Hold the folder at the canonical drive-letter path ``path``; anything else (never a protected folder

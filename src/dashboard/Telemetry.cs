@@ -2668,7 +2668,13 @@ namespace ResticBackuper.Dashboard
             switch ((code ?? string.Empty).Trim().ToLowerInvariant())
             {
                 case "source_data_unreadable":
-                    return "Some files couldn\u2019t be read (a program may have had them open), so this backup is incomplete. The next backup tries again.";
+                    return "Some files couldn\u2019t be read (a program may have had them open), so this backup is incomplete. The next backup tries again." +
+                        (EngineProfile.Current.LeavesItemsOut
+                            ? " If a file can never be read, you can leave it out with Leave something out\u2026 on Protection."
+                            : string.Empty);
+                case "source_name_unreadable":
+                    return "Some files or folders have names ending in a dot or a space, which can\u2019t be backed up, so this backup is incomplete. " +
+                        "Rename them, or leave out the folder they are in with Leave something out\u2026 on Protection.";
                 case "repository_low_space":
                     return offersCleanUp
                         ? "The backup drive doesn\u2019t have enough free space. Free up some space on it by removing other files (never anything inside the backup folder), or remove old backups under Old backups in Settings, then try again."

@@ -178,7 +178,8 @@ namespace ResticBackuper.Dashboard
             }
             details.Remediation = Remediation(details.FailureCode, details.Phase, configuration.RepositoryAccess,
                 EngineProfile.Current.OffersCleanUp(configuration.RepositoryStorageMode), details.FailureDetails);
-            if (!run.Success && details.ResticReason.Length > 0 &&
+            // A backup the person stopped did not go wrong; Restic's "context canceled" is only how it stopped.
+            if (!run.Success && run.StateKey != "cancelled" && details.ResticReason.Length > 0 &&
                 details.Failure.IndexOf(details.ResticReason, StringComparison.Ordinal) < 0)
             {
                 details.Failure = (details.Failure.Length == 0 ? string.Empty : details.Failure.TrimEnd('.') + ". ")
@@ -541,7 +542,13 @@ namespace ResticBackuper.Dashboard
                 case "repository_access_mismatch":
                     return "These backups now ask for a password that Rewindle doesn't have, usually because they were changed outside Rewindle. Rewindle can't carry on with them. To keep backing up, start new backups in another place.";
                 case "source_data_unreadable":
-                    return "Open the affected paths listed below and check that you can read them. This run isn't counted as a finished backup.";
+                    return "Open the affected paths listed below and check that you can read them" +
+                        (EngineProfile.Current.LeavesItemsOut ? ", or leave them out with Leave something out\u2026 on Protection" : string.Empty) +
+                        ". This run isn't counted as a finished backup.";
+                case "source_name_unreadable":
+                    return "Rename the files and folders listed below so that no name ends in a dot or a space, then choose Back up now. " +
+                        "If File Explorer won't rename one, see Names that end in a dot or a space in README.md on Rewindle's GitHub page. " +
+                        "This run isn't counted as a finished backup.";
                 case "repository_structure_check_failed":
                 case "repository_data_check_failed":
                     return "Don't delete or move anything in the backup folder. Choose Back up now to check again. If it stops the same way, the saved data is probably damaged, which Rewindle can't repair, so start new backups. " +

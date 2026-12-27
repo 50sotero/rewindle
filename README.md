@@ -121,6 +121,9 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
   drive, or a folder Rewindle always leaves out, is refused); removing one stops
   future backups of it and keeps its old snapshots. If a folder's drive is
   replaced or reformatted, **This is the new drive** lets backups use it again.
+  If Windows later moves your Documents, Desktop, Pictures, Music or Videos
+  folder somewhere that isn't backed up (another drive, or OneDrive) while the
+  old one still is, Protection says so.
 - **Leave something out…** under a protected folder stops backing up one folder
   or file inside it, such as virtual machine disks or raw recordings. What is
   left out is listed under its folder, where **Include again** brings it back.
@@ -481,7 +484,8 @@ A default exclusion list skips reproducible folders such as `node_modules`,
 Python virtual environments, test coverage reports and build-tool caches. Its
 rules name what those tools write, not bare folder names, so a personal folder
 that shares a name with one (a `Coverage` folder of insurance papers, say) is
-still backed up. The list comes with Rewindle and changes only with an update.
+still backed up. It also skips Google Drive for desktop's cache on this PC.
+The list comes with Rewindle and changes only with an update.
 Change the schedule later in **Settings > Edit schedule**. On **Protection**,
 add or remove folders, or leave out parts of them.
 
@@ -612,6 +616,27 @@ Keep the old backup folder. The dashboard no longer lists its backups, but what
 is not damaged can still be restored from it with
 [`RECOVERY.md`](src/RECOVERY.md) and, if it has a password, the same recovery
 key.
+
+### Names that end in a dot or a space
+
+Restic can't read a file or folder whose name ends in a dot or a space (some
+Linux tools, zip programs and network shares make them). Rewindle backs up
+everything else, lists those names in the run's details (the first ones, if
+there are many) and does not count the backup as finished. If there is also an
+item with the same name without the dot or space, the backup holds a copy of
+that one under both names.
+
+The saved backup is still checked, but until the names are dealt with no backup
+counts as verified: backups show as overdue, **Old backups** removes nothing,
+and unusual changes are not looked for.
+
+Rename them, or leave out the folder they are in with **Leave something out…**.
+File Explorer often can't rename such a name; in Windows PowerShell this does,
+with `\\?\` in front of the full path:
+
+```powershell
+Rename-Item -LiteralPath '\\?\C:\Users\you\Documents\report.' -NewName 'report (2)'
+```
 
 ## Restore files
 

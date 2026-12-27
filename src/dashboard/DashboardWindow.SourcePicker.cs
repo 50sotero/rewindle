@@ -570,6 +570,54 @@ namespace ResticBackuper.Dashboard
             return false;
         }
 
+        // The usual folders Windows now keeps somewhere that isn't backed up, while the one in the user's own profile still is:
+        // moved to another drive, or into OneDrive, after setup. Backups of the old place stay green, so nothing else says it.
+        private static List<Dictionary<string, object>> FindMovedKnownFolders(IList<BackupSourceView> sources)
+        {
+            List<Dictionary<string, object>> moved = new List<Dictionary<string, object>>();
+            string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (profile.Length == 0)
+            {
+                return moved;
+            }
+            foreach (KeyValuePair<string, Environment.SpecialFolder> folder in new Dictionary<string, Environment.SpecialFolder>
+            {
+                { "Desktop", Environment.SpecialFolder.DesktopDirectory },
+                { "Documents", Environment.SpecialFolder.MyDocuments },
+                { "Pictures", Environment.SpecialFolder.MyPictures },
+                { "Music", Environment.SpecialFolder.MyMusic },
+                { "Videos", Environment.SpecialFolder.MyVideos }
+            })
+            {
+                // As Windows has it on record, without looking at the disk: that drive or share may be away just now.
+                string current = Environment.GetFolderPath(folder.Value, Environment.SpecialFolderOption.DoNotVerify);
+                string original = Path.Combine(profile, folder.Key);
+                if (current.Length == 0 || !IsBackedUp(original, sources) || IsBackedUp(current, sources) ||
+                    sources.Any(source => IsWithinPath(source.SourcePath, current)))
+                {
+                    continue;
+                }
+                moved.Add(new Dictionary<string, object>
+                {
+                    { "name", folder.Key },
+                    { "oldPath", original },
+                    { "path", current },
+                    { "place", IsInsideOneDrive(current) ? "oneDrive"
+                        : current.StartsWith(@"\\", StringComparison.Ordinal) ? "network"
+                        : sources.Any(source => source.LeftOut.Any(item => IsWithinPath(current, item))) ? "leftOut"
+                        : "local" }
+                });
+            }
+            return moved;
+        }
+
+        // Inside a protected folder, and not inside anything left out of it.
+        private static bool IsBackedUp(string path, IList<BackupSourceView> sources)
+        {
+            return sources.Any(source => IsWithinPath(path, source.SourcePath) &&
+                !source.LeftOut.Any(item => IsWithinPath(path, item)));
+        }
+
         private static string[] OneDriveRoots()
         {
             return new[]
