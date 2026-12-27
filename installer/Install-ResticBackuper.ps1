@@ -1358,7 +1358,13 @@ function Assert-RecoveryToolsCompatible {
         # A plan may not look into the backup folder (another account's): it is taken to hold backups.
         [switch]$RepositoryClosed
     )
-    $friendly = 'The folder Rewindle keeps its recovery tools in (next to the backup folder) already holds files from something else. Choose a different backup folder.'
+    # Any folder beside the old backup folder shares their tools, and in Google Drive mode every folder does.
+    $advice = if ($RepositoryStorageMode -eq 'google_drivefs_stream') {
+        'To start new backups, choose a drive in this PC instead, or rename that folder and try again.'
+    } else {
+        'Choose a backup folder on another drive or inside a different folder, or rename that folder and try again.'
+    }
+    $friendly = "The folder Rewindle keeps its recovery tools in ($Path) already holds the tools of other backups, or other files. $advice"
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
         return
     }

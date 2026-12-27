@@ -598,7 +598,7 @@ export function reinstallProblem(plan: InstallPlan, keptChecked: boolean): strin
   const stops = plan.errors.filter(issue => !EXPECTED_WHILE_INSTALLED.includes(issue.code) && !chosenLater.includes(issue.field));
   if (stops.length === 0) return null;
   const startOver = stops.some(issue => issue.field === 'repository' || issue.field === 'storage_mode')
-    ? ['If that can’t be put right, you can start new backups somewhere else: choose Uninstall, then run Setup again and pick another place under Backup location.']
+    ? ['If that can’t be put right, you can start new backups somewhere else: choose Uninstall, then run Setup again and pick another drive under Backup location.']
     : [];
   return [...stops.map(issue => issue.message), ...startOver].join(' ');
 }

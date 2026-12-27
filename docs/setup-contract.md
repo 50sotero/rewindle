@@ -223,7 +223,7 @@ below, and the console shows the text the installer has always shown for it.
 | `repository_has_reparse_point` | repository | The folder or a folder above it is a link or junction. |
 | `repository_not_a_folder` | repository | The path is a file or a link. |
 | `repository_not_empty` | repository | The folder holds files but is not a Restic repository. |
-| `recovery_tools_conflict` | repository | The `RecoveryTools` folder next to the repository holds something that is not Rewindle's, or another backup folder's. Tools naming this folder under another drive letter (the same path after the letter) are its own when the folder holds backups, as on a new PC, or when the drive has the volume serial number they were made for. |
+| `recovery_tools_conflict` | repository | The recovery-tools folder (`RecoveryTools` next to the repository; `C:\ProgramData\ResticBackuperRecoveryTools` for Google Drive) holds something that is not Rewindle's, or another backup folder's. Tools naming this folder under another drive letter (the same path after the letter) are its own when the folder holds backups, as on a new PC, or when the drive has the volume serial number they were made for. |
 | `repository_not_in_drivefs` | repository | Google Drive mode, but the folder is not inside `G:\My Drive`. |
 | `repository_drive_unavailable` | repository | The drive is not ready, or is not a fixed or removable drive. |
 | `repository_not_ntfs` | repository | Local mode on a drive that is not NTFS. |

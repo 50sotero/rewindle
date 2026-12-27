@@ -737,9 +737,18 @@ start new, empty backups somewhere else instead:
 
 1. Uninstall Rewindle from **Settings > Apps > Installed apps**, or with Rewindle
    Setup's **Uninstall**.
-2. Run Setup again. Under **Backup location**, choose another drive, or **Choose
-   a different folder…** and pick an empty folder.
+2. Run Setup again. Under **Backup location**, choose another drive. To stay on
+   the same one, use **Choose a different folder…** and pick an empty folder
+   that is not next to the old one. With the old backups in
+   `D:\Rewindle\Backups`, `D:\Rewindle2\Backups` works and
+   `D:\Rewindle\Backups2` does not: the old `RecoveryTools` folder would sit
+   beside it, and Setup does not replace the tools of other backups.
 3. Finish Setup and let the first backup run.
+
+If the old backups are in Google Drive, another folder in My Drive is not enough.
+Their recovery tools are in `C:\ProgramData\ResticBackuperRecoveryTools`
+whichever folder you pick, so choose a drive in this PC. To stay in Google Drive,
+rename that folder before step 2 (Windows asks for administrator approval).
 
 The new backups start from the files as they are now. Earlier days stay in the
 old backups, which this does not touch: for backups with a password, keep your
