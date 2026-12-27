@@ -273,12 +273,6 @@ $credentialSource = Join-Path $env:TEMP 'rclone-config-password.clixml'
 $rcloneExeHash = (
   Get-FileHash $rcloneExe -Algorithm SHA256
 ).Hash.ToLowerInvariant()
-$rcloneConfigHash = (
-  Get-FileHash $rcloneConfig -Algorithm SHA256
-).Hash.ToLowerInvariant()
-$credentialHash = (
-  Get-FileHash $credentialSource -Algorithm SHA256
-).Hash.ToLowerInvariant()
 
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 & $powershell -NoProfile -ExecutionPolicy Bypass `
@@ -287,10 +281,13 @@ $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powersh
   -RcloneExecutableSource $rcloneExe `
   -RcloneConfigSource $rcloneConfig `
   -RcloneCredentialSource $credentialSource `
-  -ExpectedRcloneExecutableSha256 $rcloneExeHash `
-  -ExpectedRcloneConfigSha256 $rcloneConfigHash `
-  -ExpectedRcloneCredentialSha256 $credentialHash
+  -ExpectedRcloneExecutableSha256 $rcloneExeHash
 ```
+
+`-ExpectedRcloneConfigSha256` and `-ExpectedRcloneCredentialSha256` are
+optional and are checked when given. The SHA-256 of `rclone.exe` is required:
+independently compare it with the checksum published for the build you reviewed
+before running the command.
 
 The task installer runs in a new Windows PowerShell process, without your
 profile or the modules this session loaded, and loads modules only from
@@ -299,9 +296,7 @@ Windows' own folder.
 The password helper is `reveal-rclone-config-password.ps1`, which hands rclone
 its configuration password; the check needs it whether or not the backups have
 a password. The helper is always copied from the manifest-authorized Program
-Files runtime; an arbitrary helper is rejected. Independently compare the
-rclone executable hash with the checksum published for the build you reviewed
-before running the command.
+Files runtime; an arbitrary helper is rejected.
 
 Before the assets are put in place, the installer proves that the saved password
 opens the configuration and that its sign-in reaches the backup: it lists the top
@@ -311,11 +306,22 @@ has to have uploaded the backup. If the test fails, the installer says why
 (a wrong password, a sign-in Google no longer accepts, a folder that isn't in
 this account's Drive, or no answer) and nothing is set up.
 
+Once the installer has finished without an error, delete the two temporary files:
+the saved password and the configuration you made for this check. The check uses
+its own protected copies. Keep `$rcloneConfig` if it is the configuration file
+you use for other things.
+
+```powershell
+Remove-Item -LiteralPath $credentialSource
+Remove-Item -LiteralPath $rcloneConfig
+```
+
 ### Set up the check again
 
 To replace the assets (a new rclone, a new or renewed sign-in, a new
-configuration password, another Google account), run the command above with
-`-ReplaceAssets` added after `-ProvisionAssets`. The new assets are copied and
+configuration password, another Google account), make the two temporary files
+again as above, run the command above with `-ReplaceAssets` added after
+`-ProvisionAssets`, and delete the temporary files once it has succeeded. The new assets are copied and
 tested first. The installer then renames the folder that was there to
 `ResticBackuperCloudVerification.replaced-<UTC time>-<id>` beside it, puts the
 new one in its place and registers the task. It refuses while the check, a
