@@ -145,7 +145,13 @@ RESTORE_FAILURE_REASONS = (
     ),
     ("antivirus", ("contains a virus", "potentially unwanted software", *system_error_texts(225))),
     # Before the rest: a failure to read the backup says why in the same words as a failure to write.
-    ("backup_unreadable", ("ciphertext verification failed", "not found in index", "load(<", "readfull(<", "streampack")),
+    (
+        "backup_unreadable",
+        (
+            "ciphertext verification failed", "not found in index", "not found in repository", "load(<", "readfull(<",
+            "streampack",
+        ),
+    ),
     ("access_denied", ("access is denied", *system_error_texts(5))),
     ("in_use", ("being used by another process", *system_error_texts(32, 33))),
     (
@@ -165,7 +171,10 @@ class ResticReadError(RuntimeError):
     `command` is the Restic command that failed. One opened without a password (NO_PASSWORD_FLAG) that Restic answered
     with exit code 12 says that its backups now ask for one, in NOW_ASKS_FOR_A_PASSWORD_MESSAGE, and exit code 11 says
     that they are locked, in LOCKED_MESSAGE; any other failure says only which operation failed and with which exit code.
+    `said` is what Restic wrote to its error output, when run_restic_capture read it; it is never part of the message.
     """
+
+    said = ""
 
     def __init__(self, operation: str, returncode: int, command: list[str] | None = None):
         self.operation = operation
@@ -1360,7 +1369,9 @@ def run_restic_capture(
         check=False,
     )
     if completed.returncode != 0:
-        raise ResticReadError(operation, completed.returncode, base_command)
+        error = ResticReadError(operation, completed.returncode, base_command)
+        error.said = completed.stderr or ""
+        raise error
     return completed.stdout
 
 
@@ -3105,14 +3116,78 @@ def listed_for_name_check(
         process.stdout.close()
 
 
-def tree_node_name(name: str) -> str:
+# What Restic says when it cannot load a folder's record: the pack that holds it is missing, short or unreadable, the record
+# does not decrypt or unpack to what it should, or the index no longer has it.
+UNREADABLE_FOLDER_RECORD = ("readfull(<data/", "blob <tree/", "not found in repository")
+UNREADABLE_NAME_MESSAGE = (
+    "Nothing was restored. This backup is damaged and holds a name that cannot be read, so its names could not be checked"
+)
+# One part of a name as Go quotes it: an escape, or a character as it is.
+GO_QUOTED_PART = re.compile(
+    r'\\(?:([abfnrtv\\"])|x([0-9a-fA-F]{2})|([0-7]{3})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8}))|([^\\"\n])'
+)
+GO_ESCAPES = {"a": b"\a", "b": b"\b", "f": b"\f", "n": b"\n", "r": b"\r", "t": b"\t", "v": b"\v", "\\": b"\\", '"': b'"'}
+
+
+def folder_record_unreadable(said: str) -> bool:
+    """Whether Restic said that it could not load a folder's record, rather than that it found no folder by that name or
+    failed some other way, after which `restic restore` might still write what is in the folder."""
+    said = said.strip().casefold()
+    # The message for a path that is not found quotes the path, which may hold any words, so its ending is looked at first.
+    if said.endswith((": not found", ": not a directory")):
+        return False
+    return any(text in said for text in UNREADABLE_FOLDER_RECORD)
+
+
+def tree_node_name(quoted: str) -> str:
     """A name out of `restic cat tree`, which shows it quoted as Go quotes text (a non-breaking space comes as the six
-    characters \\u00a0), made the name itself again, as `restic ls` gives it."""
-    return re.sub(
-        r"\\(?:x([0-9a-f]{2})|u([0-9a-f]{4})|U([0-9a-f]{8})|(.))",
-        lambda found: found[4] or chr(int(found[1] or found[2] or found[3], 16)),
-        name,
-    )
+    characters \\u00a0), read back as Restic reads it.
+
+    \\xNN is one byte, not one character: Restic keeps an unpaired surrogate, which a Windows name can hold, as three bytes
+    that are not UTF-8, and only the name put together from them finds the folder. Raises ValueError for what cannot be
+    one name.
+    """
+    name = bytearray()
+    position = 0
+    try:
+        while position < len(quoted):
+            part = GO_QUOTED_PART.match(quoted, position)
+            if part is None:
+                raise ValueError(quoted)
+            escape, hexadecimal, octal, short, long, plain = part.groups()
+            if plain is not None:
+                name += plain.encode("utf-8", "surrogatepass")
+            elif escape is not None:
+                name += GO_ESCAPES[escape]
+            elif hexadecimal is not None or octal is not None:
+                name.append(int(hexadecimal, 16) if hexadecimal is not None else int(octal, 8))
+            else:
+                name += chr(int(short or long, 16)).encode("utf-8")
+            position = part.end()
+        text = name.decode("utf-8", "surrogatepass")
+    except ValueError as error:
+        raise ValueError(UNREADABLE_NAME_MESSAGE) from error
+    if text in ("", ".", "..") or "/" in text:
+        raise ValueError(UNREADABLE_NAME_MESSAGE)
+    return text
+
+
+def tree_nodes(text: str) -> list[tuple[str, str]]:
+    """The name and type of each item in what `restic cat tree` printed."""
+
+    def each_once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        # Restic takes "Name" for "name", and the later of the two: such a record is refused, not read some other way.
+        if len({key.casefold() for key, _ in pairs}) != len(pairs):
+            raise ValueError(UNREADABLE_NAME_MESSAGE)
+        return dict(pairs)
+
+    nodes = json.loads(text, object_pairs_hook=each_once)["nodes"] or []
+    return [(tree_node_name(node["name"]), node["type"]) for node in nodes]
+
+
+def as_listed(path: str) -> str:
+    """A path as `restic ls` prints it, which shows each of the three bytes of an unpaired surrogate as U+FFFD."""
+    return re.sub(r"[\ud800-\udfff]", "\ufffd\ufffd\ufffd", path)
 
 
 def names_around_damage(
@@ -3122,8 +3197,9 @@ def names_around_damage(
 
     `restic restore` reports such a folder and restores the rest, so the rest is listed folder by folder: a folder `ls`
     can list is done with everything below it, and of one it cannot, `cat tree` gives the items directly in it. A folder
-    whose own record cannot be read counts by its name alone, as Restic finds nothing to write in it. The top of what is
-    restored has to be readable: a failure there is not one damaged folder, and is raised.
+    whose own record cannot be loaded counts by its name alone, as Restic finds nothing to write in it. Any other failure
+    is raised, so that nothing is restored unchecked, and so is one at the top of what is restored, which is not one
+    damaged folder. Restic is asked for a folder by its name as it is; what is checked is the name as `ls` prints it.
     """
     snapshot_id, _, base = exact_selector.partition(":")
     base = base.rstrip("/")
@@ -3135,10 +3211,10 @@ def names_around_damage(
         try:
             text = run_restic_capture(base_command, ["cat", "tree", at(folder)], environment, False, "restore check")
         except ResticReadError as error:
-            if error.returncode != 1 or not folder:
+            if not folder or error.returncode != 1 or not folder_record_unreadable(error.said):
                 raise
             return []
-        return [(tree_node_name(node["name"]), node["type"]) for node in json.loads(text)["nodes"] or []]
+        return tree_nodes(text)
 
     trees = {"": directly_in("")}
     pending: list[str] = []
@@ -3152,12 +3228,12 @@ def names_around_damage(
                 trees[parent] = directly_in(parent)
             for found, kind in trees[parent]:
                 if found == name:
-                    yield {"path": item, "type": kind}
+                    yield {"path": as_listed(item), "type": kind}
                     if kind == "dir":
                         pending.append(item)
     else:
         for name, kind in trees[""]:
-            yield {"path": f"/{name}", "type": kind}
+            yield {"path": as_listed(f"/{name}"), "type": kind}
             if kind == "dir":
                 pending.append(f"/{name}")
     while pending:
@@ -3171,10 +3247,10 @@ def names_around_damage(
                 raise
         else:
             for path, kind in below:
-                yield {"path": folder + path, "type": kind}
+                yield {"path": as_listed(folder) + path, "type": kind}
             continue
         for name, kind in directly_in(folder):
-            yield {"path": f"{folder}/{name}", "type": kind}
+            yield {"path": as_listed(f"{folder}/{name}"), "type": kind}
             if kind == "dir":
                 pending.append(f"{folder}/{name}")
 
