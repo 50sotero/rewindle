@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -42,6 +43,7 @@ from secret_store import (
     create_secret,
     load_secret,
     replace_secret,
+    replace_with_private_copy,
     secure_directory,
     verify_restricted_acl,
     write_recovery_key,
@@ -436,6 +438,23 @@ def inspect_backups(args: argparse.Namespace) -> int:
     return 0
 
 
+def protect_kept_recovery_key(recovery_file: Path, password: str) -> None:
+    """Gives a kept recovery key the private permissions again when it lost them: one the person copied back has those of
+    the folder it lands in, or keeps another account's, and every restore and the recovery check refuse it. The same bytes
+    go into a new file with those permissions, so the key says what it said."""
+    try:
+        verify_restricted_acl(recovery_file)
+        return
+    except RuntimeError:
+        pass
+    data = recovery_file.read_bytes()
+    # Only the key just checked goes into the new file, never whatever might have been put at this path since.
+    if password.encode("ascii") not in data:
+        raise RuntimeError("the recovery key changed while it was being protected")
+    os.chmod(recovery_file, stat.S_IWRITE)  # a read-only file can't be replaced
+    replace_with_private_copy(recovery_file, data)
+
+
 def reconcile_recovery_key(
     recovery_file: Path, repository: Path, password: str, *, rewrite: bool = False
 ) -> str:
@@ -456,6 +475,7 @@ def reconcile_recovery_key(
         raise RuntimeError(
             "existing recovery key does not match the DPAPI repository password"
         )
+    protect_kept_recovery_key(recovery_file, password)
     named = recovery_repository(recovery_file)
     if named is not None and same_repository(named, repository):
         return "current"
@@ -561,7 +581,8 @@ def settle_pending_key_change(config: dict, config_path: Path) -> int | None:
     it was for. Left alone it pauses every backup, and after another location or plan was chosen nothing could finish it.
 
     When the location now chosen holds other backups, the change is not finished: that would replace the saved password
-    with one that these may not open with. The password and recovery key from before the change are put back instead.
+    with one that these may not open with. The password and recovery key from before the change are put back instead, as
+    they are when a new location is chosen while the backups the change was for can't be reached.
     """
     journal_path = Path(config["state_directory"]) / "credential-rotation.journal.json"
     if not journal_path.is_file():
@@ -580,7 +601,8 @@ def settle_pending_key_change(config: dict, config_path: Path) -> int | None:
             config_generation=journal["config_generation"],
         )
         chosen = Path(config["repository"])
-        if not same_repository(changed["repository"], chosen) and (chosen / "config").is_file():
+        elsewhere = not same_repository(changed["repository"], chosen)
+        if elsewhere and (chosen / "config").is_file():
             if key_rotation.put_back_rotation(
                 changed, config_path, journal_path, journal, opens=lambda password: opens_with(config, password)
             ):
@@ -589,6 +611,12 @@ def settle_pending_key_change(config: dict, config_path: Path) -> int | None:
             if not opens_with(config, load_secret(Path(config["secret_file"]))):
                 return None
             return refuse(EXIT_KEY_CHANGE_PENDING)
+        # New backups, and the old ones can't be reached (their drive is gone, say), so the change can't be finished. Putting
+        # the earlier password and key back needs no look at them, and the new backups take any password.
+        if elsewhere and not (Path(changed["repository"]) / "config").is_file() and key_rotation.put_back_rotation(
+            changed, config_path, journal_path, journal, opens=lambda password: True
+        ):
+            return None
         key_rotation._finish_rotation(
             changed,
             config_path,

@@ -34,14 +34,18 @@ FREES_SPACE = re.compile(
 )
 # What such a sentence must also say: never anything inside the backup folder (the page's NEVER_INSIDE).
 NEVER_INSIDE = re.compile(r"never[^.]*inside the (backup|repository) folder|NEVER_INSIDE", re.IGNORECASE)
+# Lines of source that ask nothing of the person about the backup drive: comments, and sentences about the PC drive that holds
+# Google Drive's cache or Rewindle's working files.
+NOT_ABOUT_THE_BACKUP_DRIVE = re.compile(r"^\s*(//|/\*|\*|#)|cache|working files", re.IGNORECASE)
 
 
 def surface_blocks(text: str, *, markdown: bool) -> list[tuple[int, str]]:
-    """What the scan reads as one unit, with its first line number: each line of a source file, and each paragraph, list item,
-    heading or table row of a Markdown file, whose sentences wrap over several lines."""
+    """What the scan reads as one unit, with its first line number: each line of a source file (not those of
+    NOT_ABOUT_THE_BACKUP_DRIVE), and each paragraph, list item, heading or table row of a Markdown file, whose sentences wrap
+    over several lines."""
     lines = text.splitlines()
     if not markdown:
-        return list(enumerate(lines, 1))
+        return [(number, line) for number, line in enumerate(lines, 1) if not NOT_ABOUT_THE_BACKUP_DRIVE.search(line)]
     blocks: list[tuple[int, str]] = []
     current: list[str] = []
     first = 0

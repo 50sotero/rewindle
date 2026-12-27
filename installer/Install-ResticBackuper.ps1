@@ -2488,11 +2488,12 @@ function Get-RecordedRepositoryAccess {
 # Where the backups of an earlier installation are, from the records it left in the state folder that an uninstall keeps:
 # repository.json (written when its backup location was set up, and rewritten with relocated_utc when Manage-Repository.ps1
 # completes a move of it) and last-success.json and status.json (written by every backup, so they name the place each backup
-# used). The newest record wins. Returns { repository, storage_mode, repository_access }, or $null when there is no such record,
-# when this account can't read the records (only the account that installed is given access), when they are malformed or name
-# a way of opening the backups setup doesn't know, or when those backups have a password and the stored password they need is
-# gone, so setup could not carry on with them (backups without a password need nothing stored). It reads those small files only,
-# never the backup folder (which may be on Google Drive), and never throws. As everywhere else (Assert-StateFolderOwner), nothing
+# used). The newest record wins. Returns { repository, storage_mode, repository_access, repository_volume_serial } (the last
+# says which drive they were on, and is $null when the record doesn't), or $null when there is no such record, when this
+# account can't read the records (only the account that installed is given access), when they are malformed or name a way of
+# opening the backups setup doesn't know, or when those backups have a password and the stored password they need is gone, so
+# setup could not carry on with them (backups without a password need nothing stored). It reads those small files only, never
+# the backup folder (which may be on Google Drive), and never throws. As everywhere else (Assert-StateFolderOwner), nothing
 # is read from a state folder that is a link or that Administrators or SYSTEM don't own, since any account can create that
 # folder; here an owner that can't be read counts as one they don't own.
 function Get-KeptRepository {
@@ -2531,7 +2532,8 @@ function Get-KeptRepository {
                 }
                 if ($null -eq $written) { continue }
                 if ($null -eq $keptTime -or $written -gt $keptTime) {
-                    $kept = [pscustomobject]@{ repository = [string]$document.repository; storage_mode = $mode; repository_access = $access }
+                    $serial = if ($null -ne $properties['repository_volume_serial']) { [string]$document.repository_volume_serial } else { $null }
+                    $kept = [pscustomobject]@{ repository = [string]$document.repository; storage_mode = $mode; repository_access = $access; repository_volume_serial = $serial }
                     $keptTime = $written
                 }
             }
@@ -3994,6 +3996,8 @@ function Invoke-PlanMode {
             vss = [bool]$useVss
             minimum_free_bytes = $minimumFreeBytes
             estimated_source_bytes = $null
+            # What a continued backup plan goes on leaving out, so that measuring a folder skips it as the backup will.
+            left_out = @(if ($null -ne $keptExclusions) { $keptExclusions.paths })
         }
         defaults = [ordered]@{
             repository = $script:planDefaultRepository
@@ -4265,8 +4269,14 @@ function Get-ExistingBackupPlan {
     if (-not $repositoryPreviouslyInitialized) { return $null }
     $withPassword = $script:repositoryAccessMode -ceq 'password'
     $withKey = $withPassword -and $invocationParameters.ContainsKey('RecoveryKeyFile')
-    # A PC with a plan record keeps that plan; only with a recovery key, which another PC may have used, is its generation looked up.
-    if ($null -ne $preservedPlan -and -not $withKey) { return $null }
+    # A PC with a plan record keeps that plan. The backups in the folder it recorded, on the drive it recorded, need no look.
+    # Those of any other folder may be another plan's, and so may those on another drive that took the letter (Setup suggests the
+    # same folder on every PC). With a recovery key, which another PC may have used, the generation is looked up too.
+    if ($null -ne $preservedPlan -and -not $withKey) {
+        $kept = Get-KeptRepository
+        if ($null -ne $kept -and (Test-SameFolderPath -First ([string]$kept.repository) -Second $repositoryPath) -and
+            [string]::Equals([string]$kept.repository_volume_serial, [string]$volume.serial, [StringComparison]::OrdinalIgnoreCase)) { return $null }
+    }
     $withSaved = $withPassword -and -not $withKey
     if ($withSaved -and -not (Test-Path -LiteralPath $secretFile -PathType Leaf)) { return $null }
     $report = Join-Path $script:protectedTemporaryFolder 'existing-backups.json'

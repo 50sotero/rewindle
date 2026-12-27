@@ -76,7 +76,7 @@ export function Done({ wizard, recovery }: { wizard: Wizard; recovery: RecoveryS
           <span>
             {paused ? <><strong>Automatic backups are paused, as before.</strong> No backup runs until you turn them on in Rewindle, under Settings › Edit schedule.</>
               : started ? <><strong>Your first backup has started.</strong> It copies everything once{total.measuring ? '' : ` (${formatBytes(total.bytes, locale)})`}, so a large library can take hours. You can keep using your PC, and closing this window doesn’t stop it. Open Rewindle to watch its progress.</>
-              : full ? <><strong>Backups start once there is more free space on the backup drive.</strong> Make room there, then open Rewindle and choose Back up now, or wait for the run {when}.</>
+              : full ? <><strong>Backups start once there is more free space on the backup drive.</strong> Make room there by removing other files (never anything inside the backup folder), then open Rewindle and choose Back up now, or wait for the run {when}.</>
               : choices.startBackup ? <><strong>Your first backup didn’t start on its own.</strong> It will run {when}, or open Rewindle and choose Back up now.</>
                 : <><strong>Your first backup runs {when}.</strong> If your PC is off or asleep then, it {kept?.startWhenAvailable === false ? 'waits for the next scheduled time' : 'runs when you next sign in'}. To start sooner, open Rewindle and choose Back up now.</>}
           </span>

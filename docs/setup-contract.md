@@ -101,7 +101,8 @@ and `-ExpectedUserSid` are accepted and ignored. `-ProgressPath` is refused.
     "repository": "D:\\Backups\\Rewindle", "storage_mode": "local_ntfs", "repository_access": "password",
     "existing_repository_access": null, "drivefs_my_drive_root": null,
     "sources": ["C:\\Users\\you\\Documents"], "canary_source": "C:\\ProgramData\\ResticBackuper\\Canary",
-    "schedule": "02:00", "vss": true, "minimum_free_bytes": 10737418240, "estimated_source_bytes": null
+    "schedule": "02:00", "vss": true, "minimum_free_bytes": 10737418240, "estimated_source_bytes": null,
+    "left_out": []
   },
   "defaults": {
     "repository": "D:\\ResticBackups\\Personal", "storage_mode": "local_ntfs",
@@ -143,6 +144,7 @@ Property by property:
 | `resolved.vss` | boolean | Backing up open files (VSS); false with `-DisableVss`. |
 | `resolved.minimum_free_bytes` | number | `-MinimumFreeGiB` in bytes (default 10 GiB). |
 | `resolved.estimated_source_bytes` | null | Always null. The wizard sizes folders itself. |
+| `resolved.left_out` | string[] | The folders and files inside the given sources that stay left out because this reinstall continues their backup plan (the warning `left_out_kept`). A wizard skips them when it sizes folders and looks for online-only files. |
 | `defaults.repository` | string or null | `ResticBackups\Personal` on the recommended volume (section 2.5), or null when no volume is recommended. A wizard may also choose its own folder name; any new or empty folder works. Setup puts a `RecoveryTools` folder **next to** the repository folder, so a repository one level below a drive root puts it in the drive root. |
 | `defaults.sources` | string[] | The existing standard folders: Desktop, Documents, Pictures, Videos, Music, Favorites, Downloads and Saved Games. |
 | `environment.version` | string or null | The version in the bundle's `payload\VERSION` (or `VERSION` next to the script). |
@@ -276,7 +278,7 @@ below, and the console shows the text the installer has always shown for it.
 | `left_out_kept` | sources | The backup plan being continued left folders or files out of its folders (the uninstall saved the list, `left-out.json` in the state folder) and they will stay left out. Each is checked again: one that is no longer inside a chosen folder is dropped, so it is backed up. The message gives the count; the console form names them. |
 | `left_out_unreadable` | sources | That saved list can't be read, so nothing is left out. |
 | `webview2_missing` | environment | The WebView2 Runtime is missing; the install downloads it from Microsoft. |
-| `unfinished_change_set_aside` | environment | The program files are gone and the state folder still has the record of a change that was never finished (`source-update.journal.json`, `repository-relocation.journal.json`, `credential-rotation.journal.json` or `plan-migration.journal.json`), which would stop every backup. The initializer first tries a key change: it finishes it, or, when another folder that holds backups was chosen, puts the earlier password and recovery key back; a change to other backups that it can do neither with stops setup with `repository_access_rotation_pending`. After it has checked that the saved password and recovery key agree, the install renames each record that is left to `<name>.set-aside-<time>` (no longer a `*.journal.json`, which clean-up would still count as unfinished) and leaves everything it names as it is. A key change that had already switched the saved password has its new recovery key put in place first. The message says what to check; a plan gives this warning before anything has been tried. |
+| `unfinished_change_set_aside` | environment | The program files are gone and the state folder still has the record of a change that was never finished (`source-update.journal.json`, `repository-relocation.journal.json`, `credential-rotation.journal.json` or `plan-migration.journal.json`), which would stop every backup. The initializer first tries a key change: it finishes it, or, when another folder that holds backups was chosen (or a new one while the backups it was for can't be reached), puts the earlier password and recovery key back; a change to other backups that it can do neither with stops setup with `repository_access_rotation_pending`. After it has checked that the saved password and recovery key agree, the install renames each record that is left to `<name>.set-aside-<time>` (no longer a `*.journal.json`, which clean-up would still count as unfinished) and leaves everything it names as it is. A key change that had already switched the saved password has its new recovery key put in place first. The message says what to check; a plan gives this warning before anything has been tried. |
 | `account_always_administrator` | environment | The account has no token without administrator rights (User Account Control is off, or the built-in Administrator without `FilterAdministratorToken`), so the dashboard would refuse to open. Not raised with `-SkipDashboard`. A warning only: backups work. |
 | `os_unsupported` | environment | Not 64-bit Windows 10 or 11. |
 | `environment_probe_failed` | environment | Part of `environment` could not be read; it is empty or null. `detail` says which. |
@@ -368,16 +370,20 @@ this:
   (`ResticBackuper-RecoveryKey.txt`) or any UTF-8 text file of at most 64 KB with one `Password:` line. Only the path is ever
   on a command line. The script never reads what the file holds; the installed initializer does (`docs/engine-contract.md`,
   section 11), checks that the password opens the backups, and stores it for the account (DPAPI). The install then writes this
-  account's recovery key with the same password, naming the folder as it is now.
+  account's recovery key with the same password, naming the folder as it is now. A key file that is already in the profile
+  and holds that password is kept, and gets the protected permissions the app's restore and recovery check require if it
+  lost them (one the person copied back, say).
 * **The backup plan.** After the program files are in place, the initializer lists the plans of the backups
   (`--inspect-backups`, with the key, with the password stored on this PC, or without a password for backups that have
   none). A PC with no plan record of its own takes the plan of the newest backup, in the generation after its highest, so
   Rewindle lists every earlier day and the first backup starts a new generation. That is a new or reset PC, and also a
   reinstall before the first backup, or another try after an install that failed once it had stored the password (only a
-  backup writes the record). A PC that kept its own plan goes on with it; with a key, in the generation after the highest one
-  among the backups when that is higher, and backups that hold other plans and not this PC's are refused
-  (`recovery_key_conflict`). Backups whose plans can't be read without a key start a plan of their own, as before; the
-  initializer then checks that they open.
+  backup writes the record). A PC that kept its own plan goes on with it. The backups in the folder its records name, on the
+  drive they name (`repository_volume_serial`), are not listed for that. Those of any other folder or drive are (another
+  drive may have taken the letter), as are any a recovery key is given for: when they hold other plans and not this PC's,
+  they are refused (`recovery_key_conflict`), and otherwise the generation after the highest one among them is taken when
+  that is higher. Backups whose plans can't be read without a key start a plan of their own, as before; the initializer then
+  checks that they open.
 
 ## 3. Install with a progress feed
 
@@ -714,7 +720,10 @@ saves and a printout are the supported ways to keep it.
   earlier backups. An uninstall your wizard ran itself reports the folder it kept (`kept.repository`), read from the
   installed configuration; prefer that one in the same session. The console installer suggests the same kept folder at its
   prompt. The record does not say the backups are still there: when the plan for that folder reports `repository_low_space`,
-  they are not (the folder was deleted, or another drive has the letter now), so treat them as missing.
+  or looks at it (no `repository` or `storage_mode` error) and finds none (no `repository_exists`), they are not (the folder
+  was moved or deleted, or another drive has the letter now), so treat them as missing and say so before installing. Another
+  chosen folder that holds backups may hold older ones (a move leaves the old copy behind): say where the latest were kept,
+  and promise nothing about earlier days.
 * **The earlier folders and time.** When `environment.existing_install.previous_choices` is set, tick those folders
   instead of the suggested ones, take its `schedule` and `vss` where they are not null, show the folders that are not on
   this PC any more, and name before the install any that are left unticked. When `schedule_choices` is not null, say its
@@ -725,7 +734,7 @@ saves and a printout are the supported ways to keep it.
 * **Before removing for a reinstall.** While the program is still installed, plan the kept backup location first, and
   remove nothing when that plan has errors other than `already_installed`, `stale_registration`,
   `start_menu_shortcut_exists`, `task_name_in_use` and those of the folders or the time (and, when no kept location is
-  known, of the location), which can be chosen afterwards.
+  known, of the location), which can be chosen afterwards. Nor while the kept backups are not in their folder.
   After the removal, say that backups are off until setup finishes, in particular when the install is cancelled or
   fails and when the window is closed.
 * **A nearly full backup drive.** With the warning `repository_low_free_space` the backups there are connected but none

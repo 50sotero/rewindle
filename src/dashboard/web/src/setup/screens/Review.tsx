@@ -1,11 +1,11 @@
-import { CalendarClock, Cloud, CircleCheck, FolderCheck, HardDrive, LockKeyhole, LockKeyholeOpen, Pencil, PlayCircle } from 'lucide-react';
+import { CalendarClock, Cloud, FolderCheck, HardDrive, LockKeyhole, LockKeyholeOpen, Pencil, PlayCircle } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Button } from '@/components/atoms/Button';
 import { keptSchedule, lowOnSpace } from '../contract';
 import { driveLetter, folderName, formatBytes, formatDays, formatTime, isWithin, keptConditions, nextRunDay, plural, samePath } from '../format';
 import { Callout, IssueList, Spinner, Switch } from '../ui';
 import { onlineOnlyPaths, selectedPaths, selectedTotal, setupCanTake, type Screen, type Wizard } from '../useWizard';
-import { chosenVolume, driveName, FitCheck, holdsBackups } from './Location';
+import { chosenVolume, driveName, EarlierBackups, FitCheck, holdsBackups, latestElsewhere } from './Location';
 
 function Row({ icon, title, edit, onEdit, children }: { icon: ReactNode; title: string; edit: string; onEdit: () => void; children: ReactNode }) {
   return (
@@ -121,6 +121,18 @@ export function Review({ wizard }: { wizard: Wizard }) {
           <button type="button" className="text-link" onClick={go('folders')}>Go to Protected folders</button> to fix this.
         </Callout>
       )}
+      {wizard.keptAbsent === 'empty' && !earlier && (
+        <Callout tone="warning" title="Your earlier backups weren’t found">
+          Setup can’t find them in <span className="inline-path">{wizard.keptRepository}</span>, so installing starts a new, empty backup.{' '}
+          <button type="button" className="text-link" onClick={go('location')}>Go to Backup location</button> if you know where they are.
+        </Callout>
+      )}
+      {latestElsewhere(wizard) && (
+        <Callout tone="warning" title="These may not be your latest backups">
+          Your latest ones were kept in <span className="inline-path">{wizard.keptRepository}</span>.{' '}
+          <button type="button" className="text-link" onClick={go('location')}>Go to Backup location</button> to check.
+        </Callout>
+      )}
       {dropped.length > 0 && (
         <Callout tone="warning" title={dropped.length === 1 ? 'A folder you backed up before isn’t chosen' : 'Folders you backed up before aren’t chosen'}>
           New backups won’t include {dropped.map(folder => folder.exists ? folder.path : `${folder.path} (not on this PC)`).join(', ')}.{' '}
@@ -134,11 +146,7 @@ export function Review({ wizard }: { wizard: Wizard }) {
       <FitCheck bytes={total.bytes} measuring={total.measuring} volume={chosenVolume(environment, choices)} minimumFree={plan?.resolved.minimumFreeBytes ?? 0}
         cloud={cloud} locale={locale} onFolders={go('folders')} onlyShort existing={holdsBackups(wizard)} />
       <IssueList errors={all.errors} warnings={all.warnings.filter(warning => warning.code !== 'repository_exists')} />
-      {earlier && (
-        <Callout tone="success" icon={<CircleCheck size={16} aria-hidden="true" />} title="Your earlier backups are here">
-          Setup keeps them and carries on, so every earlier day stays available to restore.
-        </Callout>
-      )}
+      {earlier && <EarlierBackups wizard={wizard} />}
       {wizard.validation.error && <Callout tone="warning" title="Setup couldn’t check your choices">{wizard.validation.error} They will be checked again when you choose Install.</Callout>}
     </div>
   );

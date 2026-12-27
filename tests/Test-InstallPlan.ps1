@@ -398,7 +398,7 @@ try {
         Assert-True ($allowedFields -contains $finding.field) "finding $($finding.code) names a documented field"
         Assert-True ($finding.code -cmatch '^[a-z][a-z0-9_]*$') "finding code $($finding.code) is a snake_case identifier"
     }
-    Assert-Equal @('repository', 'storage_mode', 'repository_access', 'existing_repository_access', 'drivefs_my_drive_root', 'sources', 'canary_source', 'schedule', 'vss', 'minimum_free_bytes', 'estimated_source_bytes') @($plan.resolved.PSObject.Properties.Name) 'resolved properties'
+    Assert-Equal @('repository', 'storage_mode', 'repository_access', 'existing_repository_access', 'drivefs_my_drive_root', 'sources', 'canary_source', 'schedule', 'vss', 'minimum_free_bytes', 'estimated_source_bytes', 'left_out') @($plan.resolved.PSObject.Properties.Name) 'resolved properties'
     Assert-Equal $goodRepository $plan.resolved.repository 'resolved repository'
     Assert-Equal 'local_ntfs' $plan.resolved.storage_mode 'resolved storage mode'
     Assert-Equal 'password' $plan.resolved.repository_access 'a new backup location with nothing asked for resolves to a password'
@@ -2440,7 +2440,8 @@ ConvertTo-Json -InputObject $result -Depth 4 -Compress
     $shown = Show-Plan $run
     Assert-True ($shown.Errors -cnotcontains 'recovery_key_stale') 'while it is not known whether the backups have a password a recovery key left behind is not held against the install'
     $run = Get-AccessPlan -Repository $withBackups -RootsSet $staleRoots
-    Assert-PlanError $run 'recovery_key_stale' 'environment' 'a stale recovery key beside backups recorded with a password'
+    Assert-PlanError $run 'repository_password_unavailable' 'repository' 'a left-over recovery key beside backups recorded with a password'
+    Assert-True ((Show-Plan $run).Errors -cnotcontains 'recovery_key_stale') 'their recovery key is asked for, so the left-over one is not held against the install'
     $run = Get-AccessPlan -Repository $withoutBackups -RootsSet $staleRoots
     $shown = Show-Plan $run
     Assert-True ($shown.Errors -cnotcontains 'recovery_key_stale') 'a stale recovery key beside backups recorded without a password is nothing'
