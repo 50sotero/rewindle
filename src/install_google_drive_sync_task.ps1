@@ -311,7 +311,9 @@ function Assert-ProtectedRootAcl {
 function Set-ProtectedDirectoryAcl {
     param(
         [Parameter(Mandatory)] [string]$Path,
-        [Parameter(Mandatory)] [string]$CurrentUserSid
+        [Parameter(Mandatory)] [string]$CurrentUserSid,
+        # Makes the folder, with these permissions on it from the first moment.
+        [switch]$Create
     )
 
     $administrators = [System.Security.Principal.SecurityIdentifier]::new(
@@ -355,8 +357,21 @@ function Set-ProtectedDirectoryAcl {
         $propagation,
         $allow
     ))
+    if ($Create) {
+        # A folder made without them takes ProgramData's, which let any program add a link inside it before Set-Acl.
+        [void][System.IO.Directory]::CreateDirectory($Path, $acl)
+        if (@(Get-ChildItem -LiteralPath $Path -Force).Count -ne 0) {
+            throw "A new folder for the cloud-verification assets is not empty: $Path"
+        }
+    }
     Set-Acl -LiteralPath $Path -AclObject $acl
 
+    # icacls /T follows junctions, /L or not, so it never runs on a folder that holds a link.
+    if (Get-ChildItem -LiteralPath $Path -Force -Recurse |
+            Where-Object { $_.Attributes -band [System.IO.FileAttributes]::ReparsePoint } |
+            Select-Object -First 1) {
+        throw "Protected cloud-verification storage contains a reparse point: $Path"
+    }
     $icacls = Join-Path ([Environment]::SystemDirectory) 'icacls.exe'
     Assert-NormalFile -Path $icacls | Out-Null
     if (@(Get-ChildItem -LiteralPath $Path -Force).Count -gt 0) {
@@ -602,6 +617,7 @@ function Get-CloudSignInFailure {
     param(
         [Parameter(Mandatory)] [int]$ExitCode,
         [Parameter(Mandatory)] [AllowEmptyString()] [string]$ErrorText,
+        [Parameter(Mandatory)] [string]$Remote,
         [Parameter(Mandatory)] [string]$CloudRepositoryPath
     )
 
@@ -615,6 +631,12 @@ function Get-CloudSignInFailure {
         return (
             'The saved password does not open the rclone configuration. Save the password that was typed when the ' +
             'configuration was encrypted.'
+        )
+    }
+    if ($ErrorText -match '(?i)didn''t find section in config file') {
+        return (
+            "The rclone configuration has no remote named $Remote. Give your Google Drive remote that name with " +
+            'rclone config, or set up the check again with -RemoteName and the name it has.'
         )
     }
     if ($ErrorText -match '(?i)invalid_grant|token expired|token.*revoked|unauthorized|invalid credentials|empty token') {
@@ -705,6 +727,7 @@ function Test-CloudSignIn {
             throw (Get-CloudSignInFailure `
                 -ExitCode $process.ExitCode `
                 -ErrorText $stderr.Result `
+                -Remote $Remote `
                 -CloudRepositoryPath $CloudRepositoryPath)
         }
         $listed = @($stdout.Result | ConvertFrom-Json | ForEach-Object { $_ })
@@ -799,10 +822,10 @@ function Install-ProtectedCloudAssets {
     )
     $promoted = $false
     try {
-        [System.IO.Directory]::CreateDirectory($stage) | Out-Null
         Set-ProtectedDirectoryAcl `
             -Path $stage `
-            -CurrentUserSid $CurrentUserSid
+            -CurrentUserSid $CurrentUserSid `
+            -Create
         Assert-ProtectedRootAcl `
             -Path $stage `
             -CurrentUserSid $CurrentUserSid
@@ -885,6 +908,13 @@ function Install-ProtectedCloudAssets {
             }
             $promoted = $true
             $script:replacedAssetsFolder = $previous
+            if ($null -ne $previous) {
+                # Said now, so that it is on screen whatever fails after this.
+                Write-Warning (
+                    "The earlier rclone assets are now in $previous. Delete that folder once a check has worked. If " +
+                    'setup stops with an error after this, run it again without -ProvisionAssets to register the check.'
+                )
+            }
         }
         finally {
             Exit-ProtectedRunLock -Stream $lock
@@ -1787,12 +1817,19 @@ if ($ProvisionAssets -and $ValidateOnly) {
 }
 elseif ($ProvisionAssets) {
     Assert-Elevated
-    if ($ReplaceAssets) {
+    # What would refuse to register the task is asked first, before any asset is put in place or moved aside.
+    Assert-ProtectedRootAcl `
+        -Path $protectedRootFull `
+        -CurrentUserSid $userSid
+    Import-TrustedScheduledTasksModule
+    $checkTask = ScheduledTasks\Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($null -ne $checkTask) {
         # The assets a running check is using stay where they are.
-        Import-TrustedScheduledTasksModule
-        $checkTask = ScheduledTasks\Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-        if ($null -ne $checkTask -and [string]$checkTask.State -eq 'Running') {
+        if ([string]$checkTask.State -eq 'Running') {
             throw 'The Google Drive check is running, so its assets were left as they are. Try again once it has finished.'
+        }
+        if ((Convert-TaskPrincipalToSid -UserId ([string]$checkTask.Principal.UserId)) -cne $userSid) {
+            throw 'The Google Drive check''s task belongs to another account, so nothing was changed.'
         }
     }
     $assetManifest = Install-ProtectedCloudAssets `

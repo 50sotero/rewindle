@@ -628,12 +628,18 @@ export function keptGone(plan: InstallPlan): 'full' | 'empty' | null {
 /**
  * Why setting Rewindle up again would stop, from a plan of it made while the installed copy is still there, or null. Problems
  * with a folder or the time don't count: those are chosen after the removal. So is the location when none is kept
- * (`keptChecked` false): the plan was then only about setup's own suggestion.
+ * (`keptChecked` false): the plan was then only about setup's own suggestion. When it is the kept location that stops it (its
+ * drive may be gone for good), the way to new backups is named too.
  */
 export function reinstallProblem(plan: InstallPlan, keptChecked: boolean): string | null {
   const chosenLater: IssueField[] = keptChecked ? ['sources', 'schedule'] : ['sources', 'schedule', 'repository', 'storage_mode'];
   const stops = plan.errors.filter(issue => !EXPECTED_WHILE_INSTALLED.includes(issue.code) && !chosenLater.includes(issue.field));
-  if (stops.length > 0) return stops.map(issue => issue.message).join(' ');
+  if (stops.length > 0) {
+    const startOver = stops.some(issue => issue.field === 'repository' || issue.field === 'storage_mode')
+      ? ['If that can’t be put right, you can start new backups somewhere else: choose Uninstall, then run Setup again and pick another drive under Backup location.']
+      : [];
+    return [...stops.map(issue => issue.message), ...startOver].join(' ');
+  }
   return keptChecked && keptGone(plan) === 'empty'
     ? `Your backups aren’t in ${plan.resolved.repository} any more. If they are on a drive that isn’t connected, connect it and try again. To start new backups without them, choose Uninstall, then run Setup again.`
     : null;

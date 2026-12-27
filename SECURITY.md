@@ -219,8 +219,9 @@ way round, and it builds no way to do so. Restic can, with its own commands,
 but then Rewindle has to be set up again for the backup as it now is, and no
 switch makes the backup's earlier copies private again. In every case the safe
 way is new backups: set Rewindle up with a new, empty backup location and the
-choice you want, and keep the old backups until you no longer need them. Read
-this whole section before you switch anything.
+choice you want, and keep the old backups until you no longer need them (the
+[steps to start over](README.md#if-the-backup-drive-dies-or-you-want-to-start-over)
+are in the README). Read this whole section before you switch anything.
 
 The published 0.2.0-alpha.2 cannot set Rewindle up for backups without a
 password: its installer has no `-RepositoryAccess` parameter, so step 5 below

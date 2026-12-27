@@ -179,6 +179,13 @@ also expect a matching `docs/release-notes-v<VERSION>.md`, and the version in
 the README warning, the README download names and `docs/architecture.md`.
 Never hard-code a version number anywhere else.
 
+Before you tag a release, update what describes the source as newer than the
+published download. Both files ship in the release ZIP: take out the box under
+the warning in `README.md` ("This page describes the current source code") and
+the paragraph about it under Supported versions in `SECURITY.md`, or rewrite
+them for what the release still lacks. They link to the `Unreleased` section of
+`CHANGELOG.md`, so give that section the version and date in the same commit.
+
 To release, tag the commit on `main` as `v` followed by the contents of
 `VERSION`, once its CI run has passed. The release workflow refuses any other
 tag name, and a commit without a passed CI run, before it builds anything. If

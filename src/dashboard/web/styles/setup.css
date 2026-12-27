@@ -89,7 +89,6 @@ button.rail-link:hover .rail-label { color: var(--ink); text-decoration: underli
 .callout.is-accent { background: var(--accent-tint); box-shadow: none; }
 .callout.is-info > svg, .callout.is-accent > svg { color: var(--accent-ink); }
 .callout.is-warning .callout-text, .callout.is-error .callout-text { color: var(--ink); }
-.callout-dot { flex-shrink: 0; width: 6px; height: 6px; margin: 8px 4px 0; border-radius: 50%; background: var(--ink-3); }
 .issue-list { display: flex; flex-direction: column; gap: 8px; }
 .issue-action { margin-left: auto; flex-shrink: 0; align-self: center; }
 /* Two ways out of one finding move together, and wrap under each other only when even their own line is too narrow. */
