@@ -132,7 +132,9 @@ Rewindle runs on Windows 10 and 11 (x64). The dashboard has four pages.
   them for removal as they age.
 - An unusually large set of deletions or changes is held for **Review
   changes**, and stays held until you confirm it, however many backups run
-  meanwhile. Reviewing never deletes or rewrites a snapshot.
+  meanwhile. **See what changed** first lists, by folder, what was added,
+  changed and removed since the backup before (it asks Windows once and only
+  reads). Reviewing never deletes or rewrites a snapshot.
 
 ### Activity
 
@@ -280,8 +282,10 @@ restore, when Restore closes, when the plan changes, or after 10 idle or 60
 total minutes. Choosing a backup reads nothing until you click **Browse
 files**, and folders already listed are not read again. **Find a file** runs
 in the same session: a read-only `restic find` under the run lock, about 20
-seconds at a time, refused while a backup runs or is about to start. With the
-legacy engine, each step still asks separately and there is no Find a file.
+seconds at a time, refused while a backup runs or is about to start. **See what
+changed** uses such a session of its own for a read-only `restic diff`, and is
+not offered when a backup is due within eight minutes. With the legacy engine,
+each step still asks separately and there is no Find a file or comparison.
 The protocol is in [`docs/engine-contract.md`](docs/engine-contract.md),
 section 9.
 

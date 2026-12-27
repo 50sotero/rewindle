@@ -473,6 +473,8 @@ function Protection({ state, send, folders, setFolders, stale, staleSince, openR
           </div>}
           <div className="info-action">
             {offersRun && <Button size="sm" disabled={!runOpen} title={stale ? state.actions.viewRunDetails?.help || undefined : undefined} onClick={() => openRunDetails(s.runId)}><ListChecks size={13} aria-hidden="true" />See what happened</Button>}
+            {/* Only offered for changes the host can compare; it opens its own window with what changed. */}
+            {state.actions.seeChanges?.visible && <Action state={state} send={send} command="seeChanges" icon={<Search size={13} />} />}
             <Action state={state} send={send} command="reviewChanges" icon={<ListChecks size={13} />}>{reviewLabel}</Action>
           </div>
         </div>

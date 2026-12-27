@@ -7,7 +7,8 @@ param(
     [ValidateSet('list_snapshots', 'list_tree', 'restore', 'restore_drill')]
     [string]$Action,
     # One restore approval session (RestoreRequest.v3, see docs/engine-contract.md): one elevation serves any number of
-    # snapshot and folder listings and at most one restore, over a named pipe only the requesting dashboard may use.
+    # snapshot and folder listings, file searches and comparisons (show_changes) and at most one restore, over a named pipe
+    # only the requesting dashboard may use.
     [Parameter(Mandatory = $true, ParameterSetName = 'Session')]
     [ValidateSet('session')]
     [string]$Operation,
@@ -170,7 +171,7 @@ $sessionIdleEndUtc = [DateTime]::MaxValue
 $sessionNextConfigurationCheckUtc = [DateTime]::MinValue
 $sessionObservedClientSid = $null
 $sessionPipeNative = $null
-$sessionOperationCounts = [ordered]@{ list_snapshots = 0; list_tree = 0; restore = 0; find_files = 0 }
+$sessionOperationCounts = [ordered]@{ list_snapshots = 0; list_tree = 0; restore = 0; find_files = 0; show_changes = 0 }
 
 # Find a file (find_files), served only by a session. This manager, never the dashboard, chooses how long one search may
 # take: restore.py stops itself after $findSeconds, and the manager ends it after $findKillSeconds if it has not.
@@ -179,6 +180,13 @@ $findSeconds = 20
 $findKillSeconds = 35
 $findText = ''
 $findFromSnapshotId = ''
+
+# See what changed (show_changes), served only by a session, for unusual changes that are waiting to be confirmed. The
+# record the backup keeps of them names both backups; the dashboard names only the one that was held. restore.py stops
+# comparing after its own five minutes, and the manager ends it after $changesKillSeconds if it has not.
+$changesSchema = 'ResticBackuper.ChangeSummary.v1'
+$changesKillSeconds = 330
+$pendingAnomalyPath = Join-Path $stateRoot 'anomaly-pending.json'
 
 # Backups that Rewindle opens without a password and that Restic now answers with "wrong password or no key found" (exit code
 # 12): a password was added outside Rewindle. restore.py says so in this sentence (its NOW_ASKS_FOR_A_PASSWORD_MESSAGE is the
@@ -1375,6 +1383,37 @@ function Assert-FindPayload {
     }
 }
 
+function Get-BackupBeforeChanges {
+    # The backup to compare with: the one that the protected record of the unusual changes (anomaly-pending.json, written
+    # by the backup) names as the last before them. The request must name that record's own backup.
+    if (-not [IO.File]::Exists($pendingAnomalyPath)) { throw 'No unusual changes are waiting to be looked at.' }
+    $record = (Read-BoundedJsonObject -File $pendingAnomalyPath -MaximumBytes 256KB -Description 'Protected record of unusual changes').Json
+    if ([string](Get-OptionalProperty -Object $record -Name 'schema') -cne 'ResticBackuper.PendingAnomalyReview.v1' -or
+        [string](Get-OptionalProperty -Object $record -Name 'plan_id') -cne $ExpectedPlanId -or
+        [string](Get-OptionalProperty -Object $record -Name 'snapshot_id') -cne $canonicalSnapshotId) {
+        throw 'The unusual changes waiting to be looked at are not those of this backup.'
+    }
+    $before = Get-OptionalProperty -Object $record -Name 'before'
+    $beforeId = if ($before -is [Management.Automation.PSCustomObject]) {
+        [string](Get-OptionalProperty -Object $before -Name 'snapshot_id')
+    } else { '' }
+    if ($beforeId -cnotmatch '^[0-9a-f]{64}\z') { throw 'Rewindle has no record of the backup made before these changes.' }
+    return $beforeId
+}
+
+function Assert-ChangesPayload {
+    # What restore.py --changes-json returned must compare these two backups, for this backup location and plan.
+    param([object]$Payload, [pscustomobject]$Configuration, [string]$FromSnapshotId)
+    $binding = Get-OptionalProperty -Object $Payload -Name 'binding'
+    if ([string]$Payload.schema -cne $changesSchema -or $Payload.schema_version -ne 1 -or
+        -not (Test-PathEqual -Left (Get-CanonicalLocalPath -Value ([string]$Payload.repository)) -Right $Configuration.Repository) -or
+        $null -eq $binding -or [string](Get-OptionalProperty -Object $binding -Name 'plan_id') -cne $ExpectedPlanId -or
+        [string]$Payload.from_snapshot_id -cne $FromSnapshotId -or [string]$Payload.to_snapshot_id -cne $canonicalSnapshotId -or
+        @($Payload.folders).Count -gt 30) {
+        throw 'The comparison is not bound to the requested backups and plan.'
+    }
+}
+
 function Assert-RestoreReport {
     param([object]$Payload)
     if ([string]$Payload.schema -cne 'ResticBackuper.RestoreReport.v1' -or $Payload.schema_version -ne 1 -or
@@ -1497,7 +1536,7 @@ function Initialize-RestoreRequest {
     $script:historyRecorded = $null
     $script:historyError = $null
     $script:reportPath = $null
-    if ($RequestAction -cnotin @('list_snapshots', 'list_tree', 'restore', 'restore_drill', 'find_files')) {
+    if ($RequestAction -cnotin @('list_snapshots', 'list_tree', 'restore', 'restore_drill', 'find_files', 'show_changes')) {
         throw 'The protected restore action is invalid.'
     }
     if ($RequestAllowLegacyUnbound -cnotin @('0', '1')) { throw 'The legacy snapshot option is invalid.' }
@@ -1520,7 +1559,10 @@ function Initialize-RestoreRequest {
         $script:findFromSnapshotId = $RequestFindFromSnapshotId
     }
     elseif ($RequestFindText -or $RequestFindFromSnapshotId) { throw 'File search fields are only valid for a file search.' }
-    if ($requestAction -in @('list_tree','restore')) {
+    if ($requestAction -eq 'show_changes' -and ($null -eq $sessionPipe -or $allowLegacy)) {
+        throw 'A comparison of backups is only served by a restore session, for backups of this plan.'
+    }
+    if ($requestAction -in @('list_tree','restore','show_changes')) {
         if ($RequestSnapshotId -cnotmatch '^[0-9a-f]{64}$') { throw 'Restore operations require one exact lowercase snapshot ID.' }
         $script:canonicalSnapshotId = $RequestSnapshotId
     }
@@ -1605,6 +1647,12 @@ function Invoke-RestoreOperation {
             if ($listedRepositoryId) { $arguments += @('--repository-id',$listedRepositoryId) }
             Write-ProgressResult -Stage reading -Message 'Reading the selected snapshot folder.' -Percent 35
         }
+        elseif ($requestAction -eq 'show_changes') {
+            # A comparison only reads, like a listing.
+            $beforeSnapshotId = Get-BackupBeforeChanges
+            $arguments += @('--changes-json','--no-restic-lock','--snapshot',$canonicalSnapshotId,"--changes-from=$beforeSnapshotId")
+            Write-ProgressResult -Stage comparing -Message 'Comparing the two backups.' -Percent 35
+        }
         elseif ($requestAction -eq 'find_files') {
             # A search only reads, like a listing. Each value is one argument (--name=value), so a text that starts
             # with "-" stays a value.
@@ -1642,6 +1690,7 @@ function Invoke-RestoreOperation {
         }
         $backendLimits = @{}
         if ($requestAction -eq 'find_files') { $backendLimits['KillAfterSeconds'] = $findKillSeconds }
+        elseif ($requestAction -eq 'show_changes') { $backendLimits['KillAfterSeconds'] = $changesKillSeconds }
         elseif ($requestAction -eq 'list_tree') { $backendLimits['OutputLimitMessage'] = $folderTooLargeMessage }
         elseif ($requestAction -cin @('restore', 'restore_drill')) { $backendLimits['Restore'] = $true }
         $backend = Invoke-RestoreBackend -Arguments $arguments @backendLimits
@@ -1651,7 +1700,7 @@ function Invoke-RestoreOperation {
         }
         $payload = $null
         # A listing that fails says why in restore.py's words (a damaged record, a locked backup), when it gave any.
-        if ($requestAction -cin @('list_snapshots', 'list_tree') -and $backend.ExitCode -ne 0) {
+        if ($requestAction -cin @('list_snapshots', 'list_tree', 'show_changes') -and $backend.ExitCode -ne 0) {
             $reason = Get-BackendFailureReason -Backend $backend
             if ($reason) { throw $reason }
         }
@@ -1666,6 +1715,12 @@ function Invoke-RestoreOperation {
             if ($backend.ExitCode -ne 0) { throw "Snapshot tree query failed with exit code $($backend.ExitCode)." }
             $payload = ConvertFrom-BackendObject -Text $backend.Stdout -Description 'Snapshot tree query'
             Assert-TreePayload -Payload $payload -Configuration $configuration
+        }
+        elseif ($requestAction -eq 'show_changes') {
+            if ($backend.TimedOut) { throw 'Comparing the two backups took too long and was stopped.' }
+            if ($backend.ExitCode -ne 0) { throw "Comparing the backups failed with exit code $($backend.ExitCode)." }
+            $payload = ConvertFrom-BackendObject -Text $backend.Stdout -Description 'The comparison of backups'
+            Assert-ChangesPayload -Payload $payload -Configuration $configuration -FromSnapshotId $beforeSnapshotId
         }
         elseif ($requestAction -eq 'find_files') {
             if ($backend.TimedOut) { throw 'The search took too long and was stopped.' }
@@ -1730,6 +1785,8 @@ function Invoke-RestoreOperation {
             'Restore completed and was verified.'
         } elseif ($requestAction -eq 'find_files') {
             'File search finished.'
+        } elseif ($requestAction -eq 'show_changes') {
+            'The two backups were compared.'
         } else { 'Protected snapshot data loaded.' }) -Percent 100
         Set-OperationOutcome -Ok $true -Payload $payload -ErrorMessage $null -BackendExitCode $backend.ExitCode -ExitCode 0
     }
@@ -1915,7 +1972,7 @@ function ConvertTo-SessionRequest {
     if ($requestId -ne $ExpectedRequestId) {
         throw (New-SessionException -Reason 'schema_violation' -Message "$description is out of sequence.")
     }
-    if ($requestedAction -cnotin @('list_snapshots', 'list_tree', 'restore', 'find_files')) {
+    if ($requestedAction -cnotin @('list_snapshots', 'list_tree', 'restore', 'find_files', 'show_changes')) {
         throw (New-SessionException -Reason 'action_not_allowed' -Message "$description asks for an action a session does not serve.")
     }
     $legacy = Get-SessionString -Message $Message -Name 'allow_legacy_unbound' -MaximumLength 1 -Description $description

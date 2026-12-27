@@ -5,7 +5,8 @@
     "protocol": "ResticBackuper.RestoreSession.v1",
     "request_domain": "ResticBackuper.RestoreRequest.v3",
     "manager": "Manage-Restore.ps1",
-    "find_files": "ResticBackuper.FileSearch.v1"
+    "find_files": "ResticBackuper.FileSearch.v1",
+    "show_changes": "ResticBackuper.ChangeSummary.v1"
   },
   "retention": {
     "manager": "Manage-Retention.ps1",

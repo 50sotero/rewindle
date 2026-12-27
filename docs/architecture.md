@@ -1001,7 +1001,7 @@ a failure; the request itself is never treated as proof that a backup stopped.
 A guided restore asks for Windows approval once per restore session. The
 dashboard launches `Manage-Restore.ps1 -Operation session` elevated with a
 nonce-bound `RestoreRequest.v3` request; the broker serves snapshot and folder
-listings and at most one restore over a single-instance named pipe whose DACL
+listings, file searches, comparisons and at most one restore over a single-instance named pipe whose DACL
 allows only the requesting user. The broker checks the client's process ID,
 SID and session token; the dashboard checks that the pipe's server is the
 process it launched. Every operation runs through the same validation as the
@@ -1027,6 +1027,19 @@ search without a session, so the legacy engine profile offers none; the page
 then shows no Find tab. The host side is `DashboardWindow.RestoreSearch.cs` and
 `RestoreFileSearch.cs`; the page side is `RestoreFileSearch.tsx` and
 `fileSearch.ts`.
+
+A session also serves **See what changed** (`show_changes`) for unusual changes
+that wait to be confirmed, when the capability document names
+`restore_session.show_changes`. The broker reads the two backups from
+`anomaly-pending.json` itself (the held one, which the request must name, and
+the last one before the changes) and runs `restore.py --changes-json`: a
+read-only `restic diff` under the run lock, counted by folder in bounded memory
+for at most five minutes. A folder record restic cannot read fails the request
+rather than being left out of the counts, and the dashboard does not start a
+comparison when a backup is due within eight minutes, since that backup would
+not run while the lock is held. The dashboard shows the answer in its own window
+(`DashboardWindow.Changes.cs`). It has no part in the confirmation, which works
+whether or not it ran.
 
 ## Clean-up of old backups
 

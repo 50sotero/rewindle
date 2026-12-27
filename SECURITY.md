@@ -163,9 +163,16 @@ or backup repository.
   Restic only as one pattern after `--`. It reads names, sizes and dates that
   folder listings already show, including those of files deleted since, and
   is refused while a backup runs or is about to start; there is no search
-  outside a session, so the legacy engine has none. Standard users approving
-  with another administrator's credentials are refused, as for every elevated
-  request.
+  outside a session, so the legacy engine has none. A session can also compare
+  a backup that was held for unusual changes with the last one before them
+  (**See what changed**): a read-only `restic diff` without a repository lock,
+  under the run lock for at most five minutes (the broker kills it at 330
+  seconds); the dashboard does not start one in the eight minutes before a
+  scheduled backup. Both backups come from the protected record of those
+  changes, not from the request, which only has to name the held one; the
+  answer is file and folder names that folder listings already show.
+  Standard users approving with another administrator's credentials are
+  refused, as for every elevated request.
 
 ## Backups without a password
 
