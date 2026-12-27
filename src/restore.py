@@ -3999,6 +3999,10 @@ CHANGES_MAX_EXAMPLES = 10
 CHANGES_MAX_GROUPS = 20_000
 CHANGES_MAX_LINE_BYTES = 256 * 1024
 CHANGES_INVALID_OUTPUT = "Restic returned unexpected output while comparing the two backups"
+CHANGES_UNREAD = (
+    "Some folders in these backups could not be read, so changes would be missing from the comparison. Try again later; "
+    "if this keeps happening, the backup location may be damaged."
+)
 CHANGES_KINDS = ("added", "changed", "removed")
 
 
@@ -4073,7 +4077,10 @@ def read_changes(
     summary: ChangeSummary,
 ) -> bool:
     """Feeds `summary` from `restic diff --json` line by line as it is printed. False when the time ran out first, and
-    `summary` then holds what had been read by then."""
+    `summary` then holds what had been read by then.
+
+    A folder record it cannot read makes restic leave that whole folder out, yet still print its statistics and exit 0:
+    only an "error:" line on stderr says so, and then no result is given."""
     arguments = ["diff", "--json", "--", *snapshot_ids]
     assert_no_password_source_with_flag([*base_command, *arguments], environment)
     process = subprocess.Popen(
@@ -4081,18 +4088,26 @@ def read_changes(
         cwd=SCRIPT_DIRECTORY,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        # Only the exit code is reported, and nothing may wait on a full pipe.
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
         env=environment,
         shell=False,
         creationflags=CREATE_NO_WINDOW,
     )
     expired = threading.Event()
+    unread = threading.Event()
 
     def stop() -> None:
         expired.set()
         process.kill()
 
+    def watch_errors() -> None:
+        # Read all along, so that restic never waits on a full pipe.
+        for line in iter(lambda: process.stderr.readline(CHANGES_MAX_LINE_BYTES), b""):
+            if line.startswith(b"error:"):
+                unread.set()
+
+    watcher = threading.Thread(target=watch_errors, daemon=True)
+    watcher.start()
     timer = threading.Timer(max(0.0, deadline - time.monotonic()), stop)
     timer.daemon = True
     timer.start()
@@ -4119,6 +4134,9 @@ def read_changes(
             process.kill()
         process.stdout.close()
         returncode = process.wait()
+        watcher.join(timeout=5)
+    if unread.is_set() or watcher.is_alive():
+        raise RuntimeError(CHANGES_UNREAD)
     if finished and returncode == 0:
         return True
     if expired.is_set():
@@ -4134,6 +4152,7 @@ def run_change_summary(
     environment: dict[str, str],
     config: dict[str, Any],
     repository: Path,
+    started: float,
 ) -> int:
     """Emit, as one JSON object, what changed from the backup args.changes_from to the backup args.snapshot. Both must be
     backups of this plan."""
@@ -4146,9 +4165,7 @@ def run_change_summary(
         backups.append(found[0])
     older, newer = backups
     summary = ChangeSummary([str(path) for path in newer.get("paths") or []])
-    complete = read_changes(
-        command, [args.changes_from, args.snapshot], environment, time.monotonic() + CHANGES_SECONDS, summary
-    )
+    complete = read_changes(command, [args.changes_from, args.snapshot], environment, started + CHANGES_SECONDS, summary)
     plan = configured_plan(config)
     emit_json(
         {
@@ -4229,7 +4246,8 @@ def check_find_arguments(args: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    # A file search's time budget counts from here, so that starting Python and reading settings are in it.
+    # The time budget of a file search or a comparison counts from here, so that starting Python and reading settings are
+    # in it.
     started = time.monotonic()
     use_utf8_output()
     args = parse_args(argv)
@@ -4411,7 +4429,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.changes_json:
             if access == "password" and interactive_password:
                 raise ValueError("Comparing two backups needs Rewindle's saved key or your recovery key.")
-            return run_change_summary(args, command, environment, config, repository)
+            return run_change_summary(args, command, environment, config, repository, started)
 
         if args.list and not args.list_snapshots_json:
             return print_snapshot_list(command, environment, interactive_password)

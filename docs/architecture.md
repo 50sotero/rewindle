@@ -993,7 +993,10 @@ that wait to be confirmed, when the capability document names
 `anomaly-pending.json` itself (the held one, which the request must name, and
 the last one before the changes) and runs `restore.py --changes-json`: a
 read-only `restic diff` under the run lock, counted by folder in bounded memory
-for at most five minutes. The dashboard shows the answer in its own window
+for at most five minutes. A folder record restic cannot read fails the request
+rather than being left out of the counts, and the dashboard does not start a
+comparison when a backup is due within eight minutes, since that backup would
+not run while the lock is held. The dashboard shows the answer in its own window
 (`DashboardWindow.Changes.cs`). It has no part in the confirmation, which works
 whether or not it ran.
 

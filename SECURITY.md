@@ -167,11 +167,12 @@ or backup repository.
   a backup that was held for unusual changes with the last one before them
   (**See what changed**): a read-only `restic diff` without a repository lock,
   under the run lock for at most five minutes (the broker kills it at 330
-  seconds). Both backups come from the protected record of those changes, not
-  from the request, which only has to name the held one; the answer is file
-  and folder names that folder listings already show. Standard users approving
-  with another administrator's credentials are refused, as for every elevated
-  request.
+  seconds); the dashboard does not start one in the eight minutes before a
+  scheduled backup. Both backups come from the protected record of those
+  changes, not from the request, which only has to name the held one; the
+  answer is file and folder names that folder listings already show.
+  Standard users approving with another administrator's credentials are
+  refused, as for every elevated request.
 
 ## Backups without a password
 

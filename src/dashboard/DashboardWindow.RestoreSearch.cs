@@ -148,7 +148,7 @@ namespace ResticBackuper.Dashboard
             {
                 return false;
             }
-            if (RestoreFlowBackupDueSoon())
+            if (RestoreFlowBackupDueSoon(RestoreFlowSearchBackupDueWindow))
             {
                 error = RestoreFlowSearchBackupDueMessage;
                 return false;
@@ -157,9 +157,9 @@ namespace ResticBackuper.Dashboard
             return true;
         }
 
-        // Whether a scheduled backup is about to run: Windows is catching up on one it missed, or the next run is less than two
-        // minutes away (or started a moment ago).
-        private bool RestoreFlowBackupDueSoon()
+        // Whether a scheduled backup is about to run: Windows is catching up on one it missed, or the next run is less than
+        // `window` away (or started a moment ago).
+        private bool RestoreFlowBackupDueSoon(TimeSpan window)
         {
             TaskSchedule schedule = currentTaskSchedule;
             TelemetrySnapshot snapshot = string.IsNullOrEmpty(webTelemetryError) ? lastSnapshot : null;
@@ -183,7 +183,7 @@ namespace ResticBackuper.Dashboard
                 return false;
             }
             TimeSpan until = nextRun.ToUniversalTime() - DateTime.UtcNow;
-            return until > TimeSpan.FromMinutes(-1) && until < RestoreFlowSearchBackupDueWindow;
+            return until > TimeSpan.FromMinutes(-1) && until < window;
         }
 
         private bool BeginRestoreFlowFind(IDictionary<string, object> payload, out string error)

@@ -15,6 +15,9 @@ namespace ResticBackuper.Dashboard
         // reads. It runs in a restore approval session of its own, so Windows asks once, as for Restore. The manager holds the
         // run lock meanwhile, so it holds back what a confirmation holds back (anomalyReviewInProgress). Nothing it does, or
         // fails to do, changes whether the changes can be confirmed.
+        // Far longer than a search's: the manager may hold the run lock for 330 seconds, after the time it takes to answer the
+        // Windows permission prompt. A backup that finds the lock held is not delayed: it does not run.
+        private static readonly TimeSpan ChangeComparisonBackupDueWindow = TimeSpan.FromMinutes(8);
         private Button seeChangesButton;
         private bool changeComparisonInProgress;
         private RestoreSessionHost changeComparisonSession;
@@ -29,15 +32,15 @@ namespace ResticBackuper.Dashboard
                 !string.IsNullOrEmpty(snapshot.ReviewBeforeSnapshotId) && currentSourceConfiguration != null &&
                 RestoreSessionCapability.SupportsChanges(EngineProfile.Current, currentSourceConfiguration.InstallRoot);
             bool busy = conflict || anomalyReviewInProgress || restoreFlowOpen || BackupRequestPending();
-            // It holds the run lock while it compares, so like Find a file it does not start when a backup is about to.
-            bool backupDue = offered && !busy && RestoreFlowBackupDueSoon();
+            // It holds the run lock while it compares, so it does not start when a backup is due before it could finish.
+            bool backupDue = offered && !busy && RestoreFlowBackupDueSoon(ChangeComparisonBackupDueWindow);
             string label = changeComparisonInProgress ? "Comparing backups..." : "See what changed";
             string help = changeComparisonInProgress
                 ? "Answer the Windows permission prompt, then wait while the two backups are compared."
                 : busy
                     ? "Wait for the current backup or settings change to finish first."
                     : backupDue
-                        ? "A scheduled backup is about to start. Try again after it finishes."
+                        ? "A scheduled backup is due soon. Try again after it finishes."
                         : "Lists what was added, changed and removed since the backup before these changes. It only reads your backups. Windows will ask for your permission.";
             seeChangesButton.Visibility = offered || changeComparisonInProgress ? Visibility.Visible : Visibility.Collapsed;
             seeChangesButton.Content = label;
@@ -226,7 +229,10 @@ namespace ResticBackuper.Dashboard
             }
             if (changes.Folders.Count == 0)
             {
-                text.AppendLine("No files were added, changed or removed.");
+                // Cut short, restic may not have reached the changes yet, which is not the same as there being none.
+                text.AppendLine(changes.Complete
+                    ? "No files were added, changed or removed."
+                    : "It had not reached any added, changed or removed files.");
             }
             else
             {

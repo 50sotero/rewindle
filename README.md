@@ -279,9 +279,9 @@ total minutes. Choosing a backup reads nothing until you click **Browse
 files**, and folders already listed are not read again. **Find a file** runs
 in the same session: a read-only `restic find` under the run lock, about 20
 seconds at a time, refused while a backup runs or is about to start. **See what
-changed** uses such a session of its own for a read-only `restic diff`. With the
-legacy engine, each step still asks separately and there is no Find a file or
-comparison.
+changed** uses such a session of its own for a read-only `restic diff`, and is
+not offered when a backup is due within eight minutes. With the legacy engine,
+each step still asks separately and there is no Find a file or comparison.
 The protocol is in [`docs/engine-contract.md`](docs/engine-contract.md),
 section 9.
 
