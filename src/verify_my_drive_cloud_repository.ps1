@@ -1656,9 +1656,10 @@ function Wait-ForBackupHeadStart {
     # After a night the PC was off or asleep, Windows starts the missed backup and this check at about the same moment,
     # and the one that takes the run lock second gives up: a backup that can't start waits for the next night. So while
     # the latest backup is more than 20 hours old (a backup is due, or was missed), the check gives a backup time to start
-    # first. A backup set for shortly after the check (DueBackupUtc) is waited for until its time and as long again. Until
-    # a backup starts or that time is up the check only reads the backup's status file: trying the run lock could itself be
-    # what stops the backup.
+    # first. A backup set for shortly after the check (DueBackupUtc) is waited for until its time and as long again, unless
+    # one started less than 3 hours before the check: a PC that is only on for a while, day after day, could be off again
+    # before the next one, and then nothing would ever be checked. Until a backup starts or that time is up the check only
+    # reads the backup's status file: trying the run lock could itself be what stops the backup.
     param(
         [Parameter(Mandatory)] [string]$StatusPath,
         [Parameter(Mandatory)] [DateTime]$CheckStartedUtc,
@@ -1668,8 +1669,9 @@ function Wait-ForBackupHeadStart {
     )
 
     $latestStartUtc = Get-LatestBackupStartUtc -StatusPath $StatusPath
-    if ($null -eq $DueBackupUtc -and $null -ne $latestStartUtc -and
-        ($CheckStartedUtc - $latestStartUtc) -lt [TimeSpan]::FromHours(20)) {
+    $recentHours = if ($null -eq $DueBackupUtc) { 20 } else { 3 }
+    if ($null -ne $latestStartUtc -and
+        ($CheckStartedUtc - $latestStartUtc) -lt [TimeSpan]::FromHours($recentHours)) {
         return $false
     }
     $from = if ($null -ne $DueBackupUtc) { $DueBackupUtc } else { [DateTime]::UtcNow }
