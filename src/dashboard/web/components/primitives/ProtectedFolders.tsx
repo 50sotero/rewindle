@@ -118,7 +118,9 @@ export default function ProtectedFolders({ state, send, view, setView, lockReaso
       <strong><TriangleAlert size={14} className="inline mr-2" aria-hidden="true" />Your {folder.name} folder has moved</strong>
       <p>Windows now keeps it in {folder.path}, but your backups still cover the old place, {folder.oldPath}, so new files saved in {folder.name} aren’t backed up. {folder.place === 'oneDrive'
         ? 'Rewindle can’t back up OneDrive folders yet. To back these files up, move the folder out of OneDrive.'
-        : folder.place === 'network' ? 'Rewindle can’t back up folders on the network.' : 'Choose Add folder to back up the new place too.'}</p>
+        : folder.place === 'network' ? 'Rewindle can’t back up folders on the network.'
+        : folder.place === 'leftOut' ? 'The new place is in something you left out. To back it up, choose Include again for that under its protected folder.'
+        : 'Choose Add folder to back up the new place too.'}</p>
       {folder.place === 'local' && <Button size="xs" disabled={!addEnabled || pending('addSource')} aria-describedby={lockText ? noteId : undefined} onClick={() => send('addSource')}><FolderPlus size={13} />Add folder</Button>}
     </div>)}</div>
     {state.sourceStatus && state.sourceStatus !== notice?.text && /missing|unavailable|cannot|failed/i.test(state.sourceStatus) && <p className="source-warning" role="alert">{state.sourceStatus}</p>}

@@ -1891,7 +1891,7 @@ namespace ResticBackuper.Dashboard
             state["sources"] = BuildWebSourceStates();
             state["movedFolders"] = currentSourceConfiguration == null || currentSourceConfiguration.Sources == null
                 ? new List<Dictionary<string, object>>()
-                : FindMovedKnownFolders(currentSourceConfiguration.Sources.Select(source => source.SourcePath).ToList());
+                : FindMovedKnownFolders(currentSourceConfiguration.Sources);
             state["sourceStatus"] = sourceStatus == null ? string.Empty : sourceStatus.Text ?? string.Empty;
             state["sourceNotice"] = BuildWebSourceNoticeState();
             state["sourceOperation"] = BuildWebSourceOperationState();
