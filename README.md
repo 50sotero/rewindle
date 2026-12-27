@@ -599,13 +599,18 @@ repair it, and **Change location** would copy the damage with it. Start new
 backups instead:
 
 1. Run Rewindle Setup again and choose **Reinstall or repair**.
-2. Under **Backup location**, choose **Choose a different folder…** and pick a
-   new, empty folder, on another drive if you can.
+2. Under **Backup location**, choose a new, empty folder on a drive in this PC or
+   a USB drive: another drive under **Drives on this PC** if you have one, or
+   else **Choose a different folder…**. Don't pick one in Google Drive, or next
+   to the old backup folder (in the same parent folder). The old backups'
+   recovery tools are in the way there: Setup refuses a folder next to the old
+   one, and after Google Drive backups any other Google Drive folder.
 3. Finish Setup and run the first backup, which copies all your folders again.
 
 Keep the old backup folder. The dashboard no longer lists its backups, but what
 is not damaged can still be restored from it with
-[`RECOVERY.md`](src/RECOVERY.md) and the same recovery key.
+[`RECOVERY.md`](src/RECOVERY.md) and, if it has a password, the same recovery
+key.
 
 ## Restore files
 

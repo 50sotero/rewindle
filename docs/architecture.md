@@ -398,8 +398,11 @@ also requires:
    part to `data-check-pending.json`; each scheduled run (which the dashboard's
    Back up now is) reads that part again until it passes, and recovery readiness
    reports the check as failed until then. Nothing repairs damaged saved data:
-   the run details and readiness say to start new backups in a new, empty folder
-   through Setup, keeping the old one (Change location would copy the damage).
+   the run details and readiness say to start new backups through Setup, keeping
+   the old folder (Change location would copy the damage), in a new, empty folder
+   on a local drive that is not in Google Drive or next to the old one. Setup
+   keeps one recovery-tools folder for Google Drive and one beside a local backup
+   folder, shared with its neighbours, and refuses one with another backup's tools.
    The older `read_data_subset_weekday` setting is still accepted but unused.
 
 Only after these checks does the wrapper atomically update the last-successful

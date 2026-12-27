@@ -87,12 +87,15 @@ namespace ResticBackuper.Dashboard
         }
 
         // Saved backup data that is damaged cannot be repaired here, and Change location would copy the damage: how to start new
-        // backups instead. Rewindle Setup leaves the earlier personal edition alone, as above.
+        // backups instead. Rewindle Setup leaves the earlier personal edition alone, as above. Setup refuses a folder beside the old
+        // one, and after Google Drive backups any other Google Drive folder: the old backups' recovery tools are in the way.
         public string NewBackupsAdvice()
         {
-            return Id == RewindleId
-                ? "Open Rewindle Setup, choose Reinstall or repair, and under Backup location choose a new, empty folder, on another drive if you can."
-                : "Set the backup program up again with a new, empty backup folder, on another drive if you can.";
+            const string where = "a new, empty folder on a drive in this PC or a USB drive, another drive if you can";
+            const string whereNot = " Don't pick one in Google Drive or next to the old backup folder.";
+            return (Id == RewindleId
+                ? "Open Rewindle Setup, choose Reinstall or repair, and under Backup location choose " + where + "."
+                : "Set the backup program up again with " + where + ".") + whereNot;
         }
 
         // Added where the backup drive is missing: Windows may only have given it another letter, which the Rewindle

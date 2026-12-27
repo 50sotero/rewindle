@@ -109,9 +109,12 @@ When backups keep failing because a check of the backup location or of the saved
 data finds a problem, the drive or the folder that holds the backups has
 probably lost or changed some of them. Rewindle cannot repair that, and its
 Change location would copy the damage. Start new backups: run Rewindle Setup,
-choose Reinstall or repair, and under Backup location choose a new, empty
-folder, on another drive if you can. Keep the old folder: what is not damaged in
-it can still be restored with the commands in this file.
+choose Reinstall or repair, and under Backup location choose a new, empty folder
+on a drive in this PC or a USB drive, another drive if you can. Don't pick one in
+Google Drive, or next to the old backup folder (in the same parent folder): Setup
+refuses a folder where the old backups' recovery tools are in the way. Keep the
+old folder: what is not damaged in it can still be restored with the commands in
+this file.
 
 ## Recovery-key restore
 
