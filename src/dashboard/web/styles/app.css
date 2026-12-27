@@ -121,7 +121,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .topbar { height: 44px; min-height: 44px; padding: 0 max(var(--page-gutter), calc((100% - var(--page-width)) / 2)); border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: flex-end; gap: 12px; background: var(--page); }
 .toolbar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; white-space: nowrap; }
 /* The stable gutter keeps the page from shifting sideways when its scrollbar comes and goes (filtering the history, a page change). */
-.page-scroll { overflow-y: auto; overflow-x: hidden; overflow-anchor: none; padding: 24px var(--page-gutter) 28px; scrollbar-gutter: stable; flex: 1; min-height: 0; }
+/* Positioned, so the hidden screen-reader labels inside scroll with the page. Without it they lengthened the document itself, and
+ * moving to a control could shift the whole window up with no way to scroll back. */
+.page-scroll { position: relative; overflow-y: auto; overflow-x: hidden; overflow-anchor: none; padding: 24px var(--page-gutter) 28px; scrollbar-gutter: stable; flex: 1; min-height: 0; }
 .page { max-width: var(--page-width); margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
 .section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
 .page-title { margin: 0; font-size: var(--type-3xl); font-weight: 600; letter-spacing: -1px; line-height: 1.25; }

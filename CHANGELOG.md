@@ -818,6 +818,11 @@ ones a home user reads without a glossary.
   in Rewindle. Copy it and leave the original in place, as the README says. The
   README now says that Google Drive can be chosen in Setup and with **Change
   location**, and names the **Restore files…** button correctly.
+- **The window no longer shifts out of place.** Moving to a button low on a
+  long page could push the whole Rewindle window up, with no way to scroll it
+  back.
+- **A restore that stops near its end no longer says nothing was changed.**
+  Files may already be in the folder you chose, and the message now says so.
 
 ### Security
 
