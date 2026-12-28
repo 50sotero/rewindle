@@ -95,13 +95,20 @@ export function countError(kind: CountKind, limits: RetentionState['limits']): s
   return `Choose a number from ${low} to ${high}.`;
 }
 
-/** Why clean-up has to wait, with what to do about it. */
-export function blockedSentence(code: RetentionBlocked | string, futureDatedAt = '', locale?: string): string {
+// Said instead of "Back up now" while the drive is too full for a backup, which is then the first thing to put right.
+const ROOM_FIRST = 'The backup drive is too full for that backup, so first free up space on it by removing other files (never anything inside the backup folder), or choose Change location to move your backups to a bigger drive.';
+
+// An unplugged or cancelled run closes the gate, and on a full drive one more attempt can open it again: a run that stops only for
+// lack of space is let through, because clean-up is how the drive gets room. A list refused before then is made again with Check now.
+const TRY_WHILE_FULL = 'The last backup didn’t finish, so clean-up waits. The backup drive is too full for another one, but still choose Back up now on Protection: if that run stops only for lack of space, choose Check now and clean-up can go ahead. If it still waits, free up space on the drive by removing other files (never anything inside the backup folder), or choose Change location to move your backups to a bigger drive.';
+
+/** Why clean-up has to wait, with what to do about it. `driveFull`: the backup drive has too little room for a backup now. */
+export function blockedSentence(code: RetentionBlocked | string, futureDatedAt = '', locale?: string, driveFull = false): string {
   switch (code) {
     case 'no_verified_backup': return 'Clean-up starts after your first backup has been made and checked.';
-    case 'last_backup_not_verified': return 'The last backup didn’t finish, so nothing is removed until a backup finishes and is checked. Choose Back up now on Protection.';
-    case 'folders_changed': return 'Your backed-up folders changed since the last backup, so clean-up waits for the next one. Choose Back up now on Protection, or wait for the next scheduled backup.';
-    case 'change_review_open': return 'Your latest backup changed far more files than usual, so clean-up waits. Look at it on Protection. Clean-up can continue after the next backup that looks normal.';
+    case 'last_backup_not_verified': return driveFull ? TRY_WHILE_FULL : 'The last backup didn’t finish, so nothing is removed until a backup finishes and is checked. Choose Back up now on Protection.';
+    case 'folders_changed': return `Your backed-up folders changed since the last backup, so clean-up waits for the next one. ${driveFull ? ROOM_FIRST : 'Choose Back up now on Protection, or wait for the next scheduled backup.'}`;
+    case 'change_review_open': return `Your latest backup changed far more files than usual, so clean-up waits. Look at it on Protection. Clean-up can continue after the next backup that looks normal.${driveFull ? ` ${ROOM_FIRST}` : ''}`;
     case 'pending_change': return 'Clean-up waits until an unfinished change to your backups is completed. Protection shows what to do.';
     case 'clock_problem': return 'Your PC’s date or time looks wrong, so clean-up waits. Correct it in Windows Settings under Time & language, then run a backup.';
     case 'future_dated_backup': {
@@ -142,6 +149,7 @@ export function refusalReason(code: string): string {
     case 'backup_location_unavailable': return 'Rewindle can’t reach your backup location';
     case 'policy_inactive': return 'clean-up is off';
     case 'preview_mismatch': return 'the list is out of date';
+    case 'repository_locked': return 'your backups were locked';
     default: return 'something it needs wasn’t ready';
   }
 }
@@ -161,6 +169,7 @@ export function refusalNextStep(code: string): string {
     case 'backup_location_unavailable': return 'Protection shows what to do.';
     case 'policy_inactive': return 'Turn it on again to use it.';
     case 'preview_mismatch': return 'Close this list and choose Check now.';
+    case 'repository_locked': return 'Try again later. If it keeps happening, on Protection choose Check recovery readiness, then Repair stale locks.';
     default: return 'Try again later.';
   }
 }
@@ -197,22 +206,42 @@ export function lastRunSentence(run: RetentionLastRun, locale?: string): string 
   }
 }
 
+// The host names at most this many earlier changes: unusual ones first, always with the oldest of them (retention.py).
+const NAMED_CHANGES = 20;
+
+/** "15 Jun 2026, 2 Apr 2026 and 10 Mar 2026". */
+function listed(words: string[]): string {
+  return words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
+}
+
 /**
  * Why the person is asked to check their files before old backups go, for the card (one line, or empty when there is nothing to
- * add) or for the list of old backups (always a sentence: the list shows it only when it asks for the tick). Only a backup that
- * changed far more files than usual is described that way. One that couldn't be compared with the backup before it (the first
+ * add) or for the list of old backups (always a sentence: the list shows it only when it asks for the tick). One tick confirms
+ * every earlier change, so more than one unusual change is counted and dated: the card gives the oldest, the list all of them.
+ * Only a backup that changed far more files than usual is described that way. One that couldn't be compared with the backup before it (the first
  * backup, or the first after a folder change) or whose record doesn't say (an older backup service) gets a calm sentence instead.
  */
 export function filesCheckSentence(changes: RetentionEarlierChange[] | null | undefined, recordUnknown: boolean, place: 'card' | 'list', locale?: string): string {
   const list = changes ?? [];
-  const hold = list.find(change => change.kind === 'hold');
+  const holds = list.filter(change => change.kind === 'hold');
   const ask = 'Before anything is removed, you’ll be asked to check that your files look right.';
-  if (hold) {
-    const day = formatDay(hold.at, locale);
+  // Clean-up asks with its own tick. Confirming the changes on Protection isn't recorded for it, so it never says they weren't.
+  const risk = 'If you didn’t expect those changes, some files may be missing or damaged, and these old backups may hold the only good copies. Open your folders and check them before you continue, even if you have confirmed the changes before.';
+  if (holds.length === 1) {
+    const day = formatDay(holds[0].at, locale);
     const which = day ? `A backup on ${day}` : 'A recent backup';
     return place === 'card'
       ? `${which} changed far more files than usual. ${ask}`
-      : `${which} changed far more files than usual, and those changes weren’t confirmed. If you didn’t expect them, some files may be missing or damaged, and these old backups may hold the only good copies. Open your folders and check them before you continue.`;
+      : `${which} changed far more files than usual. ${risk}`;
+  }
+  if (holds.length > 1) {
+    const count = holds.length >= NAMED_CHANGES ? `${NAMED_CHANGES} or more` : String(holds.length);
+    // In the host's order, newest first; a backup with no readable time has no date to give.
+    const days = [...new Set(holds.map(change => formatDay(change.at, locale)).filter(Boolean))];
+    const oldest = days[days.length - 1];
+    return place === 'card'
+      ? `${count} backups changed far more files than usual${oldest ? `, the oldest on ${oldest}` : ''}. ${ask}`
+      : `${count} backups changed far more files than usual${days.length ? `: ${listed(days)}` : ''}. ${risk}`;
   }
   if (list.length > 0) {
     return place === 'card'
@@ -226,7 +255,7 @@ export function filesCheckSentence(changes: RetentionEarlierChange[] | null | un
 }
 
 /** The card: one main line, the lines under it, its buttons, and how loud it is. */
-export function cardModel(state: RetentionState, locale?: string): CardModel {
+export function cardModel(state: RetentionState, locale?: string, driveFull = false): CardModel {
   const model: CardModel = { main: '', lines: [], tone: 'neutral', buttons: [], busy: false };
   if (state.mode === 'unsupported') {
     model.main = 'Rewindle keeps every backup.';
@@ -282,8 +311,9 @@ export function cardModel(state: RetentionState, locale?: string): CardModel {
     model.tone = 'warning';
     checkButton = true;
   } else if (preview.status === 'blocked') {
-    model.lines.push(blockedSentence(preview.blocked, preview.futureDatedAt, locale));
+    model.lines.push(blockedSentence(preview.blocked, preview.futureDatedAt, locale, driveFull));
     model.tone = preview.blocked === 'no_verified_backup' ? 'neutral' : 'warning';
+    checkButton = driveFull && preview.blocked === 'last_backup_not_verified';
   } else if (preview.removeCount > 0) {
     const oldest = formatDay(preview.oldestRemoveAt, locale), newest = formatDay(preview.newestRemoveAt, locale);
     const span = oldest && newest ? (oldest === newest ? `, from ${oldest}` : `, from ${oldest} to ${newest}`) : '';

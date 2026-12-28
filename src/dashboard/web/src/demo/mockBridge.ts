@@ -18,7 +18,7 @@ const READ_ONLY = 'Sample data is read-only.';
 const HEARTBEAT_MS = 1000;
 // How long one pass of the animation preview takes.
 const PREVIEW_SECONDS = 26;
-const PAGES = ['Protection', 'Activity', 'Restore', 'Settings'];
+const PAGES = ['Protection', 'Activity', 'Restore', 'Settings', 'Guides'];
 const THEMES = ['System', 'Midnight', 'Daylight'];
 const MOTIONS = ['System', 'Full', 'Reduced'];
 const PREVIEW_PHASES = [0.9, 0.94, 0.97];
@@ -42,6 +42,7 @@ export function installSampleBridge(): void {
   const access = new URLSearchParams(window.location.search).get('access');
   if (access === 'no_password') state.repository.repositoryAccess = 'no_password';
   else if (access === 'unknown') state.repository.repositoryAccess = null;
+  if (state.repository.repositoryAccess !== 'password') state.repository.recoveryKeyPath = null;
   // What the host would answer to the command being handled when it says something on success.
   let answer = '';
   const idleStatus = JSON.stringify(state.status);

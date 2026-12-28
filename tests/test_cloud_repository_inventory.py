@@ -65,7 +65,7 @@ class CloudRepositoryInventoryTests(unittest.TestCase):
             VERIFIER.cloud_inventory(self.cloud_document()),
         )
         self.assertTrue(proof["exact_file_inventory_verified"])
-        self.assertTrue(proof["path_case_size_md5_sha256_verified"])
+        self.assertTrue(proof["path_case_size_sha256_verified"])
         self.assertEqual(proof["files"], 2)
         self.assertEqual(proof["cloud_objects_with_ids"], 2)
         self.assertRegex(proof["inventory_fingerprint_sha256"], r"^[0-9a-f]{64}$")
@@ -191,7 +191,13 @@ class CloudRepositoryInventoryTests(unittest.TestCase):
         self.assertEqual(2, result)
         self.assertFalse(proof_path.exists())
         self.assertEqual(
-            {"state": "failed", "category": "cloud_size_mismatch", "count": 1},
+            {
+                "state": "failed",
+                "category": "cloud_size_mismatch",
+                "count": 1,
+                # A shorter copy in Drive is what an upload in progress looks like.
+                "pending": {"missing": 0, "extra": 0, "short": 1, "bytes": 1},
+            },
             json.loads(output.getvalue()),
         )
 
@@ -234,7 +240,7 @@ class CloudRepositoryInventoryTests(unittest.TestCase):
                 "schema_version": 1,
                 "state": "verified",
                 "exact_file_inventory_verified": True,
-                "path_case_size_md5_sha256_verified": True,
+                "path_case_size_sha256_verified": True,
                 "files": len(self.contents),
                 "bytes": sum(len(content) for content in self.contents.values()),
                 "inventory_fingerprint_sha256": VERIFIER._fingerprint(expected),

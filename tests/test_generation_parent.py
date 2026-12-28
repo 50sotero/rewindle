@@ -484,7 +484,9 @@ class FirstBackupOfNewGenerationTests(unittest.TestCase):
 
                 self.assertEqual(0, run.run())
 
-                self.assertEqual([run.command_without_parent(2)], run.backup_commands)
+                # Nothing to build on, so Restic also counts the files first, for the percentage.
+                expected = [item for item in run.command_without_parent(2) if item != "--no-scan"]
+                self.assertEqual([expected], run.backup_commands)
                 self.assertIsNone(run.document("status.json")["earlier_generation_parent"])
 
     def test_a_lower_generation_is_still_refused(self) -> None:
@@ -732,7 +734,8 @@ class PinnedResticGenerationParentTests(unittest.TestCase):
         self.assertEqual((1, 1, everything - 1), self.summary_counts(third))
         self.assertIsNone(third["earlier_generation_parent"])
         self.assertIn("--skip-if-unchanged", third["command"])
-        self.assertNotIn("--parent", third["command"])
+        # The parent is the latest verified backup, so the counts above are changes since it.
+        self.assertEqual(second["snapshot_id"], third["command"][third["command"].index("--parent") + 1])
 
 
 if __name__ == "__main__":

@@ -670,21 +670,16 @@ try {
     Assert-True ($installerText -notmatch '\bStart-ScheduledTask\b') (
         'installer can unexpectedly launch verification'
     )
+    $stageCreated = [regex]::Match(
+        $installerText,
+        'Set-ProtectedDirectoryAcl `\s+-Path \$stage `\s+-CurrentUserSid \$CurrentUserSid `\s+-Create'
+    )
     Assert-True (
-        $installerText.IndexOf(
-            '[System.IO.Directory]::CreateDirectory($stage)'
-        ) -lt $installerText.IndexOf(
-            'foreach ($entry in $sources.GetEnumerator())'
-        ) -and
-        $installerText.IndexOf(
-            'Set-ProtectedDirectoryAcl',
-            $installerText.IndexOf(
-                '[System.IO.Directory]::CreateDirectory($stage)'
-            )
-        ) -lt $installerText.IndexOf(
+        $stageCreated.Success -and
+        $stageCreated.Index -lt $installerText.IndexOf(
             'foreach ($entry in $sources.GetEnumerator())'
         )
-    ) 'the staging root is not protected before asset copy'
+    ) 'the staging root is not created protected before asset copy'
     Assert-True (
         $installerText -notmatch 'GoogleDriveZipBackup' -and
         $installerText -notmatch

@@ -35,6 +35,8 @@ export function useDashboard() {
   const [state, setState] = useState<DashboardState | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [connected, setConnected] = useState(false);
+  // When the host was last heard from, set once the page gives up on it (an ISO 8601 timestamp).
+  const [lostAt, setLostAt] = useState('');
   const lastMessage = useRef(0);
   // The newest state as text, so one that says what the page already shows is not rendered again.
   const lastState = useRef('');
@@ -107,7 +109,10 @@ export function useDashboard() {
       // A page nobody can see has its timers slowed on purpose, which looks the same, but it needs no new state until it is shown
       // (the host sends one then), so it does not ask.
       if (overdue > OVERDUE_MS) { if (!document.hidden) send('ready'); return; }
-      if (lastMessage.current && now - lastMessage.current > STALE_AFTER_MS) setConnected(false);
+      if (lastMessage.current && now - lastMessage.current > STALE_AFTER_MS) {
+        setLostAt(new Date(lastMessage.current).toISOString());
+        setConnected(false);
+      }
     }, CHECK_EVERY_MS);
     return () => { native.removeEventListener('message', receive); clearInterval(heartbeat); };
   }, [send, say]);
@@ -124,5 +129,5 @@ export function useDashboard() {
   }, [notice, noticeHeld]);
   const holdNotice = useCallback<NoticeHold>(held => setNoticeHeld(held), []);
   const dismissNotice = useCallback(() => setNotice(null), []);
-  return { state, connected, send, notice, dismissNotice, holdNotice };
+  return { state, connected, lostAt, send, say, notice, dismissNotice, holdNotice };
 }

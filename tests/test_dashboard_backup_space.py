@@ -34,14 +34,18 @@ FREES_SPACE = re.compile(
 )
 # What such a sentence must also say: never anything inside the backup folder (the page's NEVER_INSIDE).
 NEVER_INSIDE = re.compile(r"never[^.]*inside the (backup|repository) folder|NEVER_INSIDE", re.IGNORECASE)
+# Lines of source that ask nothing of the person about the backup drive: comments, and sentences about the PC drive that holds
+# Google Drive's cache or Rewindle's working files.
+NOT_ABOUT_THE_BACKUP_DRIVE = re.compile(r"^\s*(//|/\*|\*|#)|cache|working files", re.IGNORECASE)
 
 
 def surface_blocks(text: str, *, markdown: bool) -> list[tuple[int, str]]:
-    """What the scan reads as one unit, with its first line number: each line of a source file, and each paragraph, list item,
-    heading or table row of a Markdown file, whose sentences wrap over several lines."""
+    """What the scan reads as one unit, with its first line number: each line of a source file (not those of
+    NOT_ABOUT_THE_BACKUP_DRIVE), and each paragraph, list item, heading or table row of a Markdown file, whose sentences wrap
+    over several lines."""
     lines = text.splitlines()
     if not markdown:
-        return list(enumerate(lines, 1))
+        return [(number, line) for number, line in enumerate(lines, 1) if not NOT_ABOUT_THE_BACKUP_DRIVE.search(line)]
     blocks: list[tuple[int, str]] = []
     current: list[str] = []
     first = 0
@@ -283,12 +287,13 @@ EVALUATOR_CASES = [
         "hold": True,
     },
     # Clean-up of old backups. Daily backups adding 1 GiB each grow 7 GiB a week, which fills 50 GiB above the reserve in about 7
-    # weeks: amber at the default 8. A clean-up in those two weeks that freed 14 GiB keeps the backups the same size, so they are
-    # flat; one that freed 7 GiB halves the growth. One whose freed space was not measured leaves the forecast learning.
+    # weeks: amber at the default 8. Clean-ups a week apart that together freed 14 GiB keep the backups the same size, so they are
+    # flat. A single clean-up is already in the free space and is not taken away from the growth. One whose freed space was not
+    # measured leaves the forecast learning.
     {"name": "cleanup_none", "facts": {"free": 60 * GIB, "total": 931 * GIB, "reserve": 10 * GIB}, "samples": daily(15, GIB)},
     {
         "name": "cleanup_steady", "facts": {"free": 60 * GIB, "total": 931 * GIB, "reserve": 10 * GIB}, "samples": daily(15, GIB),
-        "cleanUps": [[7.5, 14 * GIB]],
+        "cleanUps": [[3.5, 7 * GIB], [10.5, 7 * GIB]],
     },
     {
         "name": "cleanup_net", "facts": {"free": 60 * GIB, "total": 931 * GIB, "reserve": 10 * GIB}, "samples": daily(15, GIB),
@@ -297,7 +302,7 @@ EVALUATOR_CASES = [
     # Its space is already free when the newest backup came before it.
     {
         "name": "cleanup_after_newest", "facts": {"free": 60 * GIB, "total": 931 * GIB, "reserve": 10 * GIB}, "samples": daily(15, GIB),
-        "cleanUps": [[14.5, 14 * GIB]],
+        "cleanUps": [[7, 7 * GIB], [14.5, 7 * GIB]],
     },
     # Before the oldest backup in the window opened it: nothing to take away, measured or not.
     {
@@ -316,7 +321,7 @@ EVALUATOR_CASES = [
     {"name": "cleanup_learning", "facts": {"free": 500 * GIB, "total": 1000 * GIB, "reserve": 10 * GIB}, "samples": daily(2, GIB), "cleanUps": [[0.5, -1]]},
     {
         "name": "cleanup_hold", "facts": {"free": 60 * GIB, "total": 931 * GIB, "reserve": 10 * GIB}, "samples": daily(15, GIB),
-        "cleanUps": [[7.5, 14 * GIB]], "hold": True,
+        "cleanUps": [[3.5, 7 * GIB], [10.5, 7 * GIB]], "hold": True,
     },
     {
         "name": "cleanup_unavailable", "facts": {"free": 60 * GIB, "total": 931 * GIB, "reserve": 10 * GIB, "forecastAvailable": False},
@@ -475,8 +480,9 @@ class BackupSpaceEvaluatorTests(unittest.TestCase):
         # Removing old backups as fast as new ones are added keeps the backups the same size: no warning about it.
         self.assertEqual(("Flat", "0", "Counted", "Ok", "None"), self.cleanup("cleanup_steady"))
         self.assertIsNone(self.case("cleanup_steady")["weeksLeft"])
-        self.assertEqual(("Growing", str(7 * GIB // 2), "Counted", "Ok", "None"), self.cleanup("cleanup_net"))
-        self.assertEqual((14.29, 14), (self.case("cleanup_net")["weeksLeft"], self.case("cleanup_net")["weeksRounded"]))
+        # 3 GiB, then 4 GiB: the bigger counts as much as the smaller, so 6 GiB in two weeks is taken away.
+        self.assertEqual(("Growing", str(4 * GIB), "Counted", "Ok", "None"), self.cleanup("cleanup_net"))
+        self.assertEqual((12.5, 13), (self.case("cleanup_net")["weeksLeft"], self.case("cleanup_net")["weeksRounded"]))
         self.assertEqual(("Flat", "0", "Counted", "Ok", "None"), self.cleanup("cleanup_after_newest"))
         self.assertEqual(("Growing", str(7 * GIB), "None", "Low", "Forecast"), self.cleanup("cleanup_before_window"))
 

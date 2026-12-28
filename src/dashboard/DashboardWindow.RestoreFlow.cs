@@ -23,6 +23,8 @@ namespace ResticBackuper.Dashboard
         private IList<RestoreTreeEntry> restoreFlowTreeEntries = new List<RestoreTreeEntry>();
         private HashSet<string> restoreFlowObservedPaths = new HashSet<string>(StringComparer.Ordinal);
         private string restoreFlowTreePath = "/";
+        // What the page's folder filter holds while the folder is too large to send whole; see FilterRestoreFlowFolder.
+        private string restoreFlowTreeFilter = string.Empty;
         private string restoreFlowSelectedSnapshotId = string.Empty;
         private IList<string> restoreFlowSelectedPaths = new List<string>();
         private bool restoreFlowWholeSnapshotSelected;
@@ -38,6 +40,8 @@ namespace ResticBackuper.Dashboard
         private string restoreFlowDestinationDrive = string.Empty;
         private int restoreFlowDestinationValidationGeneration;
         private int restoreFlowOperationGeneration;
+        // Backups the list last read leaves out because their records cannot be read.
+        private long restoreFlowUnreadableBackups;
         private bool restoreFlowCancelRequested;
         private bool restoreFlowReviewReady;
         private string restoreFlowReviewFingerprint = string.Empty;
@@ -57,6 +61,8 @@ namespace ResticBackuper.Dashboard
         private string restoreFlowResultError;
         // An incomplete restore in which Restic brought back none of the chosen items, so nothing says some files were copied.
         private bool restoreFlowResultNothingRestored;
+        // The report of an incomplete restore, for how many items Restic could not restore and the first of them.
+        private ProtectedRestoreReport restoreFlowResultReport;
         private string restoreFlowResultSnapshotId;
         private RestoreManagerResult restoreFlowLastResult;
         // The protected step that last failed: "snapshots", "tree", "restore" or "config". Retry uses it
@@ -84,7 +90,8 @@ namespace ResticBackuper.Dashboard
         private const int RestoreFlowMaximumPaths = 64;
         // A folder listing is published to the page on every state push, so only this many entries of it are sent. The
         // rest stay in restoreFlowTreeEntries (and in restoreFlowObservedPaths, which is what a selection is checked
-        // against), and the page is told how many there are so it can say the list is not complete.
+        // against), and the page is told how many there are so it can say the list is not complete. What is typed in its
+        // filter is then searched for in all of them (FilterRestoreFlowFolder), and the first matches are the ones sent.
         private const int RestoreFlowMaximumPublishedEntries = 1000;
 
         private static readonly string[] RestoreFlowCommands =
@@ -93,6 +100,7 @@ namespace ResticBackuper.Dashboard
             "restoreFlowOpen",
             "restoreFlowBrowseSnapshots",
             "restoreFlowBrowseFiles",
+            "restoreFlowFilterFolder",
             "restoreFlowSelectPaths",
             "restoreFlowNavigate",
             "restoreFlowBrowseDestination",
@@ -145,6 +153,10 @@ namespace ResticBackuper.Dashboard
             if (command == "restoreFlowBrowseFiles")
             {
                 return BeginRestoreFlowBrowseFiles(payload, out error);
+            }
+            if (command == "restoreFlowFilterFolder")
+            {
+                return FilterRestoreFlowFolder(payload, out error);
             }
             if (command == "restoreFlowSelectPaths")
             {
@@ -421,6 +433,7 @@ namespace ResticBackuper.Dashboard
                 PublishWebPresentationState();
                 return;
             }
+            restoreFlowUnreadableBackups = result.UnreadableBackups;
             ShowRestoreFlowSnapshotList(result.Snapshots, freshAfterRead);
         }
 
@@ -442,14 +455,20 @@ namespace ResticBackuper.Dashboard
             }
             restoreFlowStatus = restoreFlowSnapshots.Count == 0 ? "failed" : "ready";
             restoreFlowStep = "backup";
+            string leftOut = restoreFlowUnreadableBackups <= 0
+                ? string.Empty
+                : restoreFlowUnreadableBackups == 1
+                    ? " 1 backup could not be read and is not listed. It may be damaged."
+                    : " " + restoreFlowUnreadableBackups.ToString(CultureInfo.CurrentCulture) +
+                        " backups could not be read and are not listed. They may be damaged.";
             SetRestoreFlowMessage(
                 restoreFlowSnapshots.Count == 0 ? "No backups to restore from" : "Choose a backup",
-                restoreFlowSnapshots.Count == 0
+                (restoreFlowSnapshots.Count == 0
                     ? "Nothing was found to restore from yet."
                     : restoreFlowSnapshots.Count == 1
                         ? "1 backup is available."
                         : restoreFlowSnapshots.Count.ToString(CultureInfo.CurrentCulture) +
-                            " backups are available.");
+                            " backups are available.") + leftOut);
             PublishWebPresentationState();
             // Last, once the list is shown: how far back the backups go, kept for Protection and Restore. It is only ever shown,
             // so nothing about it may change what Restore does.
@@ -589,6 +608,8 @@ namespace ResticBackuper.Dashboard
             restoreFlowConfiguration = fresh;
             ClearRestoreFlowTreeError();
             restoreFlowFailedOperation = string.Empty;
+            // The page empties its filter box for another folder.
+            restoreFlowTreeFilter = string.Empty;
             IList<RestoreTreeEntry> cached;
             if (TryGetCachedRestoreFlowTree(snapshot.Id, path, out cached))
             {
@@ -693,8 +714,9 @@ namespace ResticBackuper.Dashboard
             }
             if (!result.Succeeded)
             {
+                // No folder to try again when the backup does not hold this one: it would answer the same.
                 FailRestoreFlowTreeRead(
-                    path,
+                    result.NotInBackup ? string.Empty : path,
                     string.IsNullOrWhiteSpace(result.ErrorMessage)
                         ? "That folder in your backup could not be opened."
                         : result.ErrorMessage,
@@ -1548,6 +1570,8 @@ namespace ResticBackuper.Dashboard
                     "Restore complete and verified",
                     "Your files are in " + result.Report.Target + ".");
                 PublishWebPresentationState();
+                NotifyRestoreFlowFinished(
+                    "Restore complete and verified", "Your files are in " + result.Report.Target + ".", false);
                 return;
             }
             if (result.Partial && result.Report != null)
@@ -1560,10 +1584,12 @@ namespace ResticBackuper.Dashboard
                 restoreFlowResultVerified = result.Report.Verified;
                 restoreFlowResultError = result.ErrorMessage ?? "The restore stopped before every file was checked.";
                 restoreFlowResultNothingRestored = RestoreManagerLauncher.NoChosenItemRestored(result.Report);
+                restoreFlowResultReport = result.Report;
                 SetRestoreFlowMessage(
                     "Restore incomplete",
                     RestoreFlowPartialDetail(restoreFlowResultError, restoreFlowResultNothingRestored));
                 PublishWebPresentationState();
+                NotifyRestoreFlowFinished("Restore incomplete", "Select to see what was not restored and why.", true);
                 return;
             }
             FailRestoreFlow(
@@ -1572,6 +1598,7 @@ namespace ResticBackuper.Dashboard
                 result.ErrorMessage,
                 "error");
             PublishWebPresentationState();
+            NotifyRestoreFlowFinished("Restore did not finish", "Select to see why.", true);
         }
 
         private void OnRestoreFlowProgress(RestoreManagerProgress progress, int operation)
@@ -2050,6 +2077,10 @@ namespace ResticBackuper.Dashboard
                 }
                 if (Directory.Exists(normalized) && Directory.EnumerateFileSystemEntries(normalized).Any())
                 {
+                    if (HoldsUnfinishedRestore(normalized))
+                    {
+                        return InvalidRestoreFlowDestination(RestoreFlowUnfinishedRestoreMessage);
+                    }
                     // Only the wording differs: a drive root is refused for the same reason as any folder that holds something.
                     return InvalidRestoreFlowDestination(IsRestoreFlowDriveRoot(normalized)
                         ? "This is a drive root, which usually holds hidden system folders that Explorer does not show. " +
@@ -2159,7 +2190,35 @@ namespace ResticBackuper.Dashboard
 
         internal const string RestoreFlowSystemFolderMessage =
             "That folder belongs to Windows or to installed programs, so Rewindle will not restore into it. " +
-            "Choose a folder in your own files, for example a new folder in Documents or on another drive.";
+            "Choose a folder that Rewindle does not back up, for example a new folder named Rewindle restore " +
+            "in your user folder or on another drive.";
+
+        internal const string RestoreFlowUnfinishedRestoreMessage =
+            "A restore that did not finish left a hidden folder in there: it may still be running, or it was " +
+            "stopped partway, for example by a restart. Choose a new or empty folder. Only an administrator can " +
+            "open or delete what was left.";
+
+        // restore.py has Restic write into a hidden folder of its own inside the chosen folder, which Explorer does not
+        // show. One that is still hidden makes a folder that looks empty hold something. restore.py makes the folder
+        // visible, and opens it to the person, when restored files in it could not be moved out: those are ordinary
+        // files the folder already has.
+        internal static bool HoldsUnfinishedRestore(string directory)
+        {
+            try
+            {
+                return new DirectoryInfo(directory)
+                    .EnumerateDirectories(".rewindle-restore-*")
+                    .Any(folder => (folder.Attributes & FileAttributes.Hidden) != 0);
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
 
         // Windows, both Program Files folders and ProgramData belong to the system and to installed programs. The elevated
         // restore refuses them as well (the final word); refusing here keeps the person from choosing one in the first place.
@@ -2200,6 +2259,36 @@ namespace ResticBackuper.Dashboard
             }
             return path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
                 path.StartsWith(root + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // The page filters a folder it was sent in full by itself. One that was cut short it cannot search, so it sends what
+        // was typed, and the whole folder is searched when the state is built. It only changes what the page is shown.
+        private bool FilterRestoreFlowFolder(IDictionary<string, object> payload, out string error)
+        {
+            if (!RequireRestoreFlowOpen(out error))
+            {
+                return false;
+            }
+            string path;
+            if (!TryNormalizeRestoreFlowTreePath(WebReadString(payload, "path", 2048), out path, out error))
+            {
+                return false;
+            }
+            // Typed in a folder that has been left since: there is nothing to do.
+            if (string.Equals(path, restoreFlowTreePath, StringComparison.Ordinal))
+            {
+                // Kept as it was sent: the page compares it with what is in its filter box, trimmed there already.
+                restoreFlowTreeFilter = WebReadString(payload, "text", 260);
+                PublishWebPresentationState();
+            }
+            return true;
+        }
+
+        // As the page matches a row: the text anywhere in its name, whatever its case. Not in its path, whose folders
+        // every row of a listing shares.
+        private static bool MatchesRestoreFlowFolderFilter(RestoreTreeEntry entry, string filter)
+        {
+            return (entry.Name ?? string.Empty).IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static bool TryNormalizeRestoreFlowTreePath(
@@ -2464,7 +2553,9 @@ namespace ResticBackuper.Dashboard
             restoreFlowStatus = "ready";
             SetRestoreFlowMessage(
                 "Folder unavailable",
-                "That folder was not opened. Try again, or choose another folder.");
+                restoreFlowTreeErrorPath.Length == 0
+                    ? "That folder was not opened. Choose another folder."
+                    : "That folder was not opened. Try again, or choose another folder.");
             PublishWebPresentationState();
         }
 
@@ -2492,6 +2583,7 @@ namespace ResticBackuper.Dashboard
             restoreFlowResultVerified = false;
             restoreFlowResultError = null;
             restoreFlowResultNothingRestored = false;
+            restoreFlowResultReport = null;
             restoreFlowFailedOperation = string.Empty;
             restoreFlowResultSnapshotId = string.IsNullOrWhiteSpace(restoreFlowSelectedSnapshotId)
                 ? null
@@ -2520,6 +2612,8 @@ namespace ResticBackuper.Dashboard
                 case "preflight": return "Checking everything is ready";
                 case "reading": return "Opening your backup";
                 case "restoring": return "Copying and checking your files";
+                case "copying": return "Copying your files";
+                case "verifying": return "Checking your files";
                 case "complete": return "Finished";
                 case "failed": return "Restore did not finish";
                 default: return "Restoring your files";
@@ -2535,6 +2629,8 @@ namespace ResticBackuper.Dashboard
                 case "preflight": return "Checking that the backup service is intact before it opens your backups.";
                 case "reading": return step == "files" ? "Opening the folder in your backup." : "Reading your list of backups.";
                 case "restoring": return "Copying your files into the folder you chose, then checking each one.";
+                // "copying" keeps the line the backup service sends, which counts what has been copied.
+                case "verifying": return "Checking every restored file against the backup.";
                 case "complete": return "Finished.";
                 default: return null;
             }
@@ -2572,16 +2668,30 @@ namespace ResticBackuper.Dashboard
             List<Dictionary<string, object>> entries = new List<Dictionary<string, object>>();
             int treeTotal = restoreFlowTreeEntries == null ? 0 : restoreFlowTreeEntries.Count;
             bool treeTruncated = false;
+            // The filter the entries below were picked with, and how many of the folder's entries match it.
+            string treeFilter = string.Empty;
+            int treeMatched = treeTotal;
             if (restoreFlowStep == "files" && treeTotal > 0)
             {
                 IEnumerable<RestoreTreeEntry> listed = restoreFlowTreeEntries;
                 treeTruncated = treeTotal > RestoreFlowMaximumPublishedEntries;
                 if (treeTruncated)
                 {
+                    // A listing that is cut short is filtered here, all of it, before its first entries are taken: the page
+                    // only ever has those, so a filter of its own would miss every entry past them.
+                    treeFilter = restoreFlowTreeFilter;
+                    if (treeFilter.Length > 0)
+                    {
+                        List<RestoreTreeEntry> matching = restoreFlowTreeEntries
+                            .Where(candidate => candidate != null && MatchesRestoreFlowFolderFilter(candidate, treeFilter))
+                            .ToList();
+                        treeMatched = matching.Count;
+                        listed = matching;
+                    }
                     // Folders first, so a listing that is cut short still lets the person open every subfolder.
-                    listed = restoreFlowTreeEntries
+                    listed = listed
                         .Where(candidate => candidate != null && candidate.EntryType == "dir")
-                        .Concat(restoreFlowTreeEntries.Where(
+                        .Concat(listed.Where(
                             candidate => candidate != null && candidate.EntryType != "dir"));
                 }
                 foreach (RestoreTreeEntry entry in listed
@@ -2594,7 +2704,8 @@ namespace ResticBackuper.Dashboard
                         { "path", entry.EntryPath ?? string.Empty },
                         { "type", entry.EntryType ?? string.Empty },
                         { "size", entry.Size },
-                        { "sizeDisplay", entry.SizeDisplay ?? string.Empty }
+                        { "sizeDisplay", entry.SizeDisplay ?? string.Empty },
+                        { "modified", entry.Modified.HasValue ? entry.Modified.Value.ToString("o", CultureInfo.InvariantCulture) : string.Empty }
                     });
                 }
             }
@@ -2615,6 +2726,10 @@ namespace ResticBackuper.Dashboard
                 { "error", restoreFlowResultError },
                 // An incomplete restore that brought back none of the chosen items: the page then says nothing was copied.
                 { "nothingRestored", restoreFlowResultStatus == "partial" && restoreFlowResultNothingRestored },
+                { "failedCount", restoreFlowResultStatus == "partial" && restoreFlowResultReport != null ? restoreFlowResultReport.FailedCount : 0 },
+                { "failedItems", restoreFlowResultStatus == "partial" && restoreFlowResultReport != null
+                    ? restoreFlowResultReport.FailedItems.ToArray()
+                    : new string[0] },
                 { "snapshotId", restoreFlowResultSnapshotId },
                 // A cancelled approval, an unreadable snapshot list or a changed plan is not a failed restore,
                 // so only a restore that ran gets a fixed headline; anything else says what actually happened,
@@ -2656,6 +2771,9 @@ namespace ResticBackuper.Dashboard
                         // How many entries the folder holds, whether or not they are all in `entries`.
                         { "total", treeTotal },
                         { "truncated", treeTruncated },
+                        // For a cut-short listing: the filter `entries` were picked with, and how many of the folder's match it.
+                        { "filter", treeFilter },
+                        { "matched", treeMatched },
                         { "loading", restoreFlowBusy && restoreFlowStep == "files" },
                         // False until a folder of this snapshot was read: the page then offers Browse files instead of a list.
                         { "loaded", restoreFlowTreeLoaded },

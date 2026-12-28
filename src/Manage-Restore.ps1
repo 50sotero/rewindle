@@ -7,7 +7,8 @@ param(
     [ValidateSet('list_snapshots', 'list_tree', 'restore', 'restore_drill')]
     [string]$Action,
     # One restore approval session (RestoreRequest.v3, see docs/engine-contract.md): one elevation serves any number of
-    # snapshot and folder listings and at most one restore, over a named pipe only the requesting dashboard may use.
+    # snapshot and folder listings, file searches and comparisons (show_changes) and at most one restore, over a named pipe
+    # only the requesting dashboard may use.
     [Parameter(Mandatory = $true, ParameterSetName = 'Session')]
     [ValidateSet('session')]
     [string]$Operation,
@@ -159,6 +160,8 @@ $sessionConfigurationPollSeconds = 2
 $sessionNormalEnds = @('client_closed', 'client_disconnected', 'client_exited', 'idle_timeout', 'lifetime_expired',
     'config_changed', 'config_unreadable', 'restore_completed', 'connect_timeout')
 $sessionPipe = $null
+# The repository ID a listing of this run reported, so that a session's folder listings need not read it again.
+$listedRepositoryId = $null
 $sessionClientProcess = $null
 $sessionRequestId = $null
 $sessionProgressBroken = $false
@@ -168,7 +171,7 @@ $sessionIdleEndUtc = [DateTime]::MaxValue
 $sessionNextConfigurationCheckUtc = [DateTime]::MinValue
 $sessionObservedClientSid = $null
 $sessionPipeNative = $null
-$sessionOperationCounts = [ordered]@{ list_snapshots = 0; list_tree = 0; restore = 0; find_files = 0 }
+$sessionOperationCounts = [ordered]@{ list_snapshots = 0; list_tree = 0; restore = 0; find_files = 0; show_changes = 0 }
 
 # Find a file (find_files), served only by a session. This manager, never the dashboard, chooses how long one search may
 # take: restore.py stops itself after $findSeconds, and the manager ends it after $findKillSeconds if it has not.
@@ -178,12 +181,22 @@ $findKillSeconds = 35
 $findText = ''
 $findFromSnapshotId = ''
 
+# See what changed (show_changes), served only by a session, for unusual changes that are waiting to be confirmed. The
+# record the backup keeps of them names both backups; the dashboard names only the one that was held. restore.py stops
+# comparing after its own five minutes, and the manager ends it after $changesKillSeconds if it has not.
+$changesSchema = 'ResticBackuper.ChangeSummary.v1'
+$changesKillSeconds = 330
+$pendingAnomalyPath = Join-Path $stateRoot 'anomaly-pending.json'
+
 # Backups that Rewindle opens without a password and that Restic now answers with "wrong password or no key found" (exit code
 # 12): a password was added outside Rewindle. restore.py says so in this sentence (its NOW_ASKS_FOR_A_PASSWORD_MESSAGE is the
 # same text) as the whole of its last line, after "RESTORE FAILED: ". The manager shows its own copy, and only when that
 # line is exactly it, so that no other word of the backend's output reaches the dashboard. It names no password source, so
 # Get-SanitizedError lets it through.
 $backupsNowAskForAPasswordMessage = 'These backups now ask for a password that Rewindle doesn''t have, usually because they were changed outside Rewindle, so Rewindle can''t open them. If you know that password, Restic can still restore your files with it, as RECOVERY.md in the recovery tools folder next to your backups explains.'
+
+# One folder with more in it than a listing can carry. The dashboard shows it after "That folder could not be opened."
+$folderTooLargeMessage = 'It holds too many items to list. Tick the folder itself to restore all of it, or use Find a file to get one file back.'
 
 function Test-Administrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -352,8 +365,9 @@ function Get-ConfiguredStorageBinding {
         if ([string]::IsNullOrWhiteSpace($repositoryParent)) {
             throw 'The local_ntfs repository must not be a drive root.'
         }
+        # Combine, not Join-Path: Join-Path fails on a drive letter that is not there.
         $expectedRecovery = Get-CanonicalLocalPath -Value (
-            Join-Path $repositoryParent 'RecoveryTools')
+            [IO.Path]::Combine($repositoryParent, 'RecoveryTools'))
         if (-not (Test-PathEqual -Left $RecoveryTools -Right $expectedRecovery)) {
             throw 'The local_ntfs recovery-tools directory is not the repository sibling required by v1.'
         }
@@ -474,16 +488,26 @@ function Assert-ResultAcl {
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $dangerous = [Security.AccessControl.FileSystemRights]::WriteData -bor `
         [Security.AccessControl.FileSystemRights]::AppendData -bor `
+        [Security.AccessControl.FileSystemRights]::WriteAttributes -bor `
+        [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor `
         [Security.AccessControl.FileSystemRights]::Delete -bor `
+        [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor `
         [Security.AccessControl.FileSystemRights]::ChangePermissions -bor `
         [Security.AccessControl.FileSystemRights]::TakeOwnership
     foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
         $sid = $rule.IdentityReference.Value
         if ($rule.IsInherited -or $rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
             $sid -notin $allowed) { throw "Protected restore result ACL contains unexpected identity: $sid" }
-        if ($sid -notin @('S-1-5-18', 'S-1-5-32-544') -and
-            ($rule.FileSystemRights -band $dangerous) -ne 0) {
-            throw "Protected restore result ACL grants write rights to $sid"
+        if ($sid -in @('S-1-5-18', 'S-1-5-32-544')) {
+            if (($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -ne
+                [Security.AccessControl.FileSystemRights]::FullControl) {
+                throw "Protected restore result ACL lacks full control for $sid"
+            }
+        }
+        elseif (($rule.FileSystemRights -band $dangerous) -ne 0 -or
+            ($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadAndExecute) -ne
+                [Security.AccessControl.FileSystemRights]::ReadAndExecute) {
+            throw "Protected restore result ACL grants unsafe or insufficient rights to $sid"
         }
         [void]$seen.Add($sid)
     }
@@ -542,10 +566,18 @@ function Protect-RecoveryDrillTarget {
     foreach ($item in $items) { Assert-ResultAcl -Path $item.FullName -UserSid $currentSid }
 }
 
+function Get-ResultLimitMessage {
+    # What a result too large to hand over says. Only a folder listing grows with what the person has backed up.
+    if ($requestAction -ceq 'list_tree') { return $folderTooLargeMessage }
+    return 'Protected restore result exceeds its size limit.'
+}
+
 function Write-ProtectedJson {
-    param([string]$Path, [object]$Value, [switch]$Replace)
-    $bytes = $utf8.GetBytes(($Value | ConvertTo-Json -Depth 40) + "`n")
-    if ($bytes.Length -gt 8MB) { throw 'Protected restore result exceeds its size limit.' }
+    # -Compress: a request's result, which the dashboard reads. Indented, a large folder listing would be some three times
+    # the size and pass the limit long before a session's compact message does.
+    param([string]$Path, [object]$Value, [switch]$Replace, [switch]$Compress)
+    $bytes = $utf8.GetBytes(($Value | ConvertTo-Json -Depth 40 -Compress:$Compress) + "`n")
+    if ($bytes.Length -gt 8MB) { throw (Get-ResultLimitMessage) }
     $parent = Split-Path -Parent $Path
     $temporary = Join-Path $parent ('.restore-result-' + [Guid]::NewGuid().ToString('N') + '.tmp')
     $stream = $null
@@ -586,11 +618,22 @@ function Initialize-ResultChannel {
     Assert-NormalDirectoryChain -Directory $resultRoot
     Assert-ResultAcl -Path $resultRoot -UserSid $currentSid
     foreach ($entry in Get-ChildItem -LiteralPath $resultRoot -Force) {
+        # A half-written file of a run that was stopped (power lost, a restart): one of the temporary names Write-ProtectedJson,
+        # restore.py's report and Windows' own file replacement use.
+        $leftover = $entry.Name -match ('^(\.restore-result-[0-9a-f]{32}\.tmp|\.[0-9a-f]{64}\.restore-report\.json\.[0-9a-f]{32}\.tmp|' +
+            '[0-9a-f]{64}\.json(\.progress\.json)?~RF[0-9a-f]+\.tmp)$')
         if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-            $entry.Name -notmatch '^[0-9a-f]{64}(\.json|\.json\.progress\.json|\.restore-report\.json)$') {
+            (-not $leftover -and $entry.Name -notmatch '^[0-9a-f]{64}(\.json|\.json\.progress\.json|\.restore-report\.json)$')) {
             throw "Protected restore-result directory contains an unexpected entry: $($entry.Name)"
         }
-        Assert-ResultAcl -Path $entry.FullName -UserSid $currentSid
+        if ($leftover) {
+            # Nothing ever reads it. A young one may belong to a manager that is still writing it.
+            if ($entry.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddHours(-1)) { try { [IO.File]::Delete($entry.FullName) } catch { } }
+            continue
+        }
+        # restore.py writes its report with the permissions it inherits from the folder, not protected ones of its own; only
+        # the run that asked for a report ever reads it, so one left behind is just removed.
+        if ($entry.Name -notmatch '\.restore-report\.json$') { Assert-ResultAcl -Path $entry.FullName -UserSid $currentSid }
         if ($entry.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddDays(-7)) { [IO.File]::Delete($entry.FullName) }
     }
     $expectedResult = Join-Path $resultRoot "$RequestNonce.json"
@@ -612,7 +655,6 @@ function Remove-OrphanedRestoreReports {
     # restore requests indefinitely.
     foreach ($entry in Get-ChildItem -LiteralPath $resultRoot -File -Force) {
         if ($entry.Name -notmatch '^[0-9a-f]{64}\.restore-report\.json$') { continue }
-        Assert-ResultAcl -Path $entry.FullName -UserSid $currentSid
         [IO.File]::Delete($entry.FullName)
     }
 }
@@ -681,7 +723,7 @@ function Write-FinalResult {
     param([bool]$Ok, [object]$Payload, [string]$ErrorMessage, [int]$BackendExitCode)
     if (-not $resultChannelReady) { return }
     $document = New-FinalResultDocument -Ok $Ok -Payload $Payload -ErrorMessage $ErrorMessage -BackendExitCode $BackendExitCode
-    Write-ProtectedJson -Path ([IO.Path]::GetFullPath($ResultPath)) -Value $document
+    Write-ProtectedJson -Path ([IO.Path]::GetFullPath($ResultPath)) -Value $document -Compress
     if ($isTestMode) { $document | ConvertTo-Json -Compress -Depth 20 }
 }
 
@@ -883,6 +925,11 @@ function Get-ValidatedConfiguration {
     }
     $storage = Get-ConfiguredStorageBinding -Configuration $config `
         -Repository $repository -RecoveryTools $recoveryTools
+    # The drive is unplugged, or Google Drive is not running. Said first, in the words of restore.py that the dashboard puts
+    # plainly; the path checks below would name a folder or file as missing instead.
+    if (-not [IO.File]::Exists([IO.Path]::Combine($repository, 'config'))) {
+        throw "The backup location could not be opened: $repository"
+    }
     foreach ($directory in @($installRoot, $stateRoot, $repository, $recoveryTools)) {
         Assert-NormalDirectoryChain -Directory $directory
     }
@@ -911,7 +958,8 @@ function Get-ValidatedConfiguration {
     if ($repositoryAccess -ceq 'password') {
         Assert-RecoveryKeyAcl -Path (Get-CanonicalLocalPath -Value ([string]$config.recovery_key_file))
     }
-    [void](Assert-NormalFile -File $lastSuccessPath)
+    # last-success.json is not asked for here: a PC that carries on with existing backups has none until its own first
+    # backup is verified, and listing and restoring do without it. Only the recovery drill reads it.
     return [pscustomobject]@{
         Json = $config
         Repository = $repository
@@ -1014,10 +1062,50 @@ function New-RestoreBackendEnvironment {
     return $environment
 }
 
+function Format-RestoreSize {
+    param([double]$Bytes)
+    if ($Bytes -ge 1GB) { return ('{0:N1} GB' -f ($Bytes / 1GB)) }
+    if ($Bytes -ge 1MB) { return ('{0:N0} MB' -f ($Bytes / 1MB)) }
+    return ('{0:N0} KB' -f ($Bytes / 1KB))
+}
+
+function Send-RestoreProgressLine {
+    # One line of a restore's standard output: restore.py's progress while Restic copies, then while it checks the copies.
+    # It is advisory, so a line that cannot be read or passed on is dropped and the restore goes on.
+    param([string]$Line)
+    if ($Line.Length -gt 4096 -or -not $Line.StartsWith('{"restore_progress":', [StringComparison]::Ordinal)) { return }
+    try {
+        $progress = ($Line | ConvertFrom-Json).restore_progress
+        if ([string]$progress.phase -ceq 'verifying') {
+            Write-ProgressResult -Stage verifying -Message 'Checking every restored file against the backup.' -Percent 95
+        }
+        elseif ([string]$progress.phase -ceq 'copying') {
+            Write-ProgressResult -Stage copying -Percent ([Math]::Min(99, [Math]::Max(1, [int]$progress.percent))) -Message (
+                'Copied {0:N0} of {1:N0} items ({2} of {3}).' -f [long]$progress.items_done, [long]$progress.items_total,
+                (Format-RestoreSize -Bytes $progress.bytes_done), (Format-RestoreSize -Bytes $progress.bytes_total))
+        }
+    }
+    catch { }
+}
+
+function Get-BackendFailureReason {
+    # The reason restore.py gave on its last line of output, or ''.
+    param([object]$Backend)
+    $lines = @(([string]$Backend.Stderr) -split '[\r\n]+' | Where-Object { $_.Trim().Length -gt 0 })
+    if ($lines.Count -eq 0) { return '' }
+    $last = $lines[$lines.Count - 1].Trim()
+    if (-not $last.StartsWith('RESTORE FAILED: ', [StringComparison]::Ordinal)) { return '' }
+    return $last.Substring('RESTORE FAILED: '.Length).Trim()
+}
+
 function Invoke-RestoreBackend {
     # -KillAfterSeconds (a file search): restore.py stops itself well before this; past it the manager ends it, and the
     # Windows job restore.py put itself in ends every Restic it started. The result then has TimedOut and no output.
-    param([string[]]$Arguments, [int]$KillAfterSeconds = 0)
+    # -OutputLimitMessage: what to say when restore.py answers with more than the manager accepts.
+    # -Restore (a restore or drill): its result is the report, so its output is never too much to accept: progress is passed
+    # on as it comes and only the end of the error output is kept.
+    param([string[]]$Arguments, [int]$KillAfterSeconds = 0, [switch]$Restore,
+        [string]$OutputLimitMessage = 'The protected restore backend returned more output than the manager accepts.')
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $pythonPath
     $start.Arguments = (($Arguments | ForEach-Object { ConvertTo-WindowsArgument -Value ([string]$_) }) -join ' ')
@@ -1035,8 +1123,15 @@ function Invoke-RestoreBackend {
     $process = [Diagnostics.Process]::new(); $process.StartInfo = $start
     try {
         if (-not $process.Start()) { throw 'Windows did not start the protected restore backend.' }
-        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
         $stderrTask = $process.StandardError.ReadToEndAsync()
+        if ($Restore) {
+            while ($null -ne ($line = $process.StandardOutput.ReadLine())) { Send-RestoreProgressLine -Line $line }
+            $process.WaitForExit()
+            $stderr = [string]$stderrTask.Result
+            if ($stderr.Length -gt 64KB) { $stderr = $stderr.Substring($stderr.Length - 64KB) }
+            return [pscustomobject]@{ ExitCode = $process.ExitCode; Stdout = ''; Stderr = $stderr; TimedOut = $false }
+        }
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
         if ($KillAfterSeconds -gt 0 -and -not $process.WaitForExit($KillAfterSeconds * 1000)) {
             try { $process.Kill() } catch { }
             $null = $process.WaitForExit(10000)
@@ -1045,7 +1140,8 @@ function Invoke-RestoreBackend {
         $process.WaitForExit()
         $stdout = $stdoutTask.Result
         $stderr = $stderrTask.Result
-        if ($utf8.GetByteCount($stdout) -gt 7MB -or $utf8.GetByteCount($stderr) -gt 1MB) {
+        if ($utf8.GetByteCount($stdout) -gt 7MB) { throw $OutputLimitMessage }
+        if ($utf8.GetByteCount($stderr) -gt 1MB) {
             throw 'The protected restore backend returned more output than the manager accepts.'
         }
         return [pscustomobject]@{ ExitCode = $process.ExitCode; Stdout = $stdout; Stderr = $stderr; TimedOut = $false }
@@ -1168,7 +1264,7 @@ function Assert-TreePayload {
         [string]$Payload.snapshot.plan_id -cne $ExpectedPlanId) {
         throw 'Snapshot-tree response is not bound to the requested backup plan.'
     }
-    if (@($Payload.entries).Count -gt 100000) { throw 'Snapshot-tree response exceeds the protected item limit.' }
+    if (@($Payload.entries).Count -gt 100000) { throw $folderTooLargeMessage }
 }
 
 function Get-FindTextProblem {
@@ -1287,6 +1383,37 @@ function Assert-FindPayload {
     }
 }
 
+function Get-BackupBeforeChanges {
+    # The backup to compare with: the one that the protected record of the unusual changes (anomaly-pending.json, written
+    # by the backup) names as the last before them. The request must name that record's own backup.
+    if (-not [IO.File]::Exists($pendingAnomalyPath)) { throw 'No unusual changes are waiting to be looked at.' }
+    $record = (Read-BoundedJsonObject -File $pendingAnomalyPath -MaximumBytes 256KB -Description 'Protected record of unusual changes').Json
+    if ([string](Get-OptionalProperty -Object $record -Name 'schema') -cne 'ResticBackuper.PendingAnomalyReview.v1' -or
+        [string](Get-OptionalProperty -Object $record -Name 'plan_id') -cne $ExpectedPlanId -or
+        [string](Get-OptionalProperty -Object $record -Name 'snapshot_id') -cne $canonicalSnapshotId) {
+        throw 'The unusual changes waiting to be looked at are not those of this backup.'
+    }
+    $before = Get-OptionalProperty -Object $record -Name 'before'
+    $beforeId = if ($before -is [Management.Automation.PSCustomObject]) {
+        [string](Get-OptionalProperty -Object $before -Name 'snapshot_id')
+    } else { '' }
+    if ($beforeId -cnotmatch '^[0-9a-f]{64}\z') { throw 'Rewindle has no record of the backup made before these changes.' }
+    return $beforeId
+}
+
+function Assert-ChangesPayload {
+    # What restore.py --changes-json returned must compare these two backups, for this backup location and plan.
+    param([object]$Payload, [pscustomobject]$Configuration, [string]$FromSnapshotId)
+    $binding = Get-OptionalProperty -Object $Payload -Name 'binding'
+    if ([string]$Payload.schema -cne $changesSchema -or $Payload.schema_version -ne 1 -or
+        -not (Test-PathEqual -Left (Get-CanonicalLocalPath -Value ([string]$Payload.repository)) -Right $Configuration.Repository) -or
+        $null -eq $binding -or [string](Get-OptionalProperty -Object $binding -Name 'plan_id') -cne $ExpectedPlanId -or
+        [string]$Payload.from_snapshot_id -cne $FromSnapshotId -or [string]$Payload.to_snapshot_id -cne $canonicalSnapshotId -or
+        @($Payload.folders).Count -gt 30) {
+        throw 'The comparison is not bound to the requested backups and plan.'
+    }
+}
+
 function Assert-RestoreReport {
     param([object]$Payload)
     if ([string]$Payload.schema -cne 'ResticBackuper.RestoreReport.v1' -or $Payload.schema_version -ne 1 -or
@@ -1312,6 +1439,7 @@ function Assert-RestoreReport {
 
 function Get-RecoveryDrillEvidence {
     param([pscustomobject]$Configuration)
+    if (-not (Test-Path -LiteralPath $lastSuccessPath)) { throw 'Run a backup first, then try the restore drill.' }
     $evidence = (Read-BoundedJsonObject -File $lastSuccessPath -MaximumBytes 1MB -Description 'Protected latest-success evidence').Json
     if ($evidence.schema_version -ne 1 -or [string]$evidence.state -notin @('success','success_unchanged') -or
         [string]$evidence.plan_id -cne $ExpectedPlanId -or
@@ -1408,7 +1536,7 @@ function Initialize-RestoreRequest {
     $script:historyRecorded = $null
     $script:historyError = $null
     $script:reportPath = $null
-    if ($RequestAction -cnotin @('list_snapshots', 'list_tree', 'restore', 'restore_drill', 'find_files')) {
+    if ($RequestAction -cnotin @('list_snapshots', 'list_tree', 'restore', 'restore_drill', 'find_files', 'show_changes')) {
         throw 'The protected restore action is invalid.'
     }
     if ($RequestAllowLegacyUnbound -cnotin @('0', '1')) { throw 'The legacy snapshot option is invalid.' }
@@ -1431,7 +1559,10 @@ function Initialize-RestoreRequest {
         $script:findFromSnapshotId = $RequestFindFromSnapshotId
     }
     elseif ($RequestFindText -or $RequestFindFromSnapshotId) { throw 'File search fields are only valid for a file search.' }
-    if ($requestAction -in @('list_tree','restore')) {
+    if ($requestAction -eq 'show_changes' -and ($null -eq $sessionPipe -or $allowLegacy)) {
+        throw 'A comparison of backups is only served by a restore session, for backups of this plan.'
+    }
+    if ($requestAction -in @('list_tree','restore','show_changes')) {
         if ($RequestSnapshotId -cnotmatch '^[0-9a-f]{64}$') { throw 'Restore operations require one exact lowercase snapshot ID.' }
         $script:canonicalSnapshotId = $RequestSnapshotId
     }
@@ -1513,7 +1644,14 @@ function Invoke-RestoreOperation {
             $arguments += @('--list-tree-json','--no-restic-lock','--snapshot',$canonicalSnapshotId)
             if ($allowLegacy) { $arguments += '--allow-legacy-unbound' }
             if ($canonicalTreePath) { $arguments += @('--tree-path',$canonicalTreePath) }
+            if ($listedRepositoryId) { $arguments += @('--repository-id',$listedRepositoryId) }
             Write-ProgressResult -Stage reading -Message 'Reading the selected snapshot folder.' -Percent 35
+        }
+        elseif ($requestAction -eq 'show_changes') {
+            # A comparison only reads, like a listing.
+            $beforeSnapshotId = Get-BackupBeforeChanges
+            $arguments += @('--changes-json','--no-restic-lock','--snapshot',$canonicalSnapshotId,"--changes-from=$beforeSnapshotId")
+            Write-ProgressResult -Stage comparing -Message 'Comparing the two backups.' -Percent 35
         }
         elseif ($requestAction -eq 'find_files') {
             # A search only reads, like a listing. Each value is one argument (--name=value), so a text that starts
@@ -1542,25 +1680,47 @@ function Invoke-RestoreOperation {
                 } else { 'Restoring the canary and a bounded representative sample with the recovery key.' }) -Percent 25
             }
             else {
+                # The run lock held here keeps backups and maintenance out, so a lock a cut-off one left behind is cleared
+                # before the restore meets it (restore.py runs plain `unlock`, only when no Restic is running).
+                $arguments += '--remove-stale-locks'
                 foreach ($include in $includes) { $arguments += @('--include',[string]$include) }
+                $arguments += '--progress'
                 Write-ProgressResult -Stage restoring -Message 'Restoring to the new location and verifying every restored file.' -Percent 25
             }
         }
-        $backend = Invoke-RestoreBackend -Arguments $arguments -KillAfterSeconds $(if ($requestAction -eq 'find_files') { $findKillSeconds } else { 0 })
+        $backendLimits = @{}
+        if ($requestAction -eq 'find_files') { $backendLimits['KillAfterSeconds'] = $findKillSeconds }
+        elseif ($requestAction -eq 'show_changes') { $backendLimits['KillAfterSeconds'] = $changesKillSeconds }
+        elseif ($requestAction -eq 'list_tree') { $backendLimits['OutputLimitMessage'] = $folderTooLargeMessage }
+        elseif ($requestAction -cin @('restore', 'restore_drill')) { $backendLimits['Restore'] = $true }
+        $backend = Invoke-RestoreBackend -Arguments $arguments @backendLimits
         if (Test-BackendAskedForAPassword -Backend $backend -RepositoryAccess $configuration.RepositoryAccess) {
             # Nothing was restored. A report restore.py wrote is not read: it ended before it was bound to a backup.
             throw $backupsNowAskForAPasswordMessage
         }
         $payload = $null
+        # A listing that fails says why in restore.py's words (a damaged record, a locked backup), when it gave any.
+        if ($requestAction -cin @('list_snapshots', 'list_tree', 'show_changes') -and $backend.ExitCode -ne 0) {
+            $reason = Get-BackendFailureReason -Backend $backend
+            if ($reason) { throw $reason }
+        }
         if ($requestAction -eq 'list_snapshots') {
             if ($backend.ExitCode -ne 0) { throw "Snapshot history query failed with exit code $($backend.ExitCode)." }
             $payload = ConvertFrom-BackendObject -Text $backend.Stdout -Description 'Snapshot history query'
             Assert-SnapshotListPayload -Payload $payload -Configuration $configuration
+            $repositoryId = [string](Get-OptionalProperty -Object $payload -Name 'repository_id')
+            if ($repositoryId -cmatch '^[0-9a-f]{16,128}$') { $script:listedRepositoryId = $repositoryId }
         }
         elseif ($requestAction -eq 'list_tree') {
             if ($backend.ExitCode -ne 0) { throw "Snapshot tree query failed with exit code $($backend.ExitCode)." }
             $payload = ConvertFrom-BackendObject -Text $backend.Stdout -Description 'Snapshot tree query'
             Assert-TreePayload -Payload $payload -Configuration $configuration
+        }
+        elseif ($requestAction -eq 'show_changes') {
+            if ($backend.TimedOut) { throw 'Comparing the two backups took too long and was stopped.' }
+            if ($backend.ExitCode -ne 0) { throw "Comparing the backups failed with exit code $($backend.ExitCode)." }
+            $payload = ConvertFrom-BackendObject -Text $backend.Stdout -Description 'The comparison of backups'
+            Assert-ChangesPayload -Payload $payload -Configuration $configuration -FromSnapshotId $beforeSnapshotId
         }
         elseif ($requestAction -eq 'find_files') {
             if ($backend.TimedOut) { throw 'The search took too long and was stopped.' }
@@ -1571,9 +1731,19 @@ function Invoke-RestoreOperation {
         }
         else {
             if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
+                $reason = Get-BackendFailureReason -Backend $backend
+                if ($reason) { throw $reason }
                 throw "Restore backend returned exit code $($backend.ExitCode) without a protected report."
             }
             $payload = (Read-BoundedJsonObject -File $reportPath -MaximumBytes 64KB -Description 'Protected restore report').Json
+            # restore.py stopped before it chose a backup (the backup location or Restic refused), so nothing was restored.
+            # Its report cannot be bound to a backup: nothing of it is used but the reason.
+            if ($backend.ExitCode -ne 0 -and [string]$payload.result -ceq 'error' -and
+                $null -eq (Get-OptionalProperty -Object $payload -Name 'snapshot_id') -and
+                -not [string]::IsNullOrWhiteSpace([string]$payload.error) -and
+                (Test-PathEqual -Left (Get-CanonicalLocalPath -Value ([string]$payload.target)) -Right $canonicalTarget)) {
+                throw [string]$payload.error
+            }
             Assert-RestoreReport -Payload $payload
             [IO.File]::Delete($reportPath); $script:reportPath = $null
             if ($backend.ExitCode -ne 0 -or [string]$payload.result -ne 'verified') {
@@ -1615,6 +1785,8 @@ function Invoke-RestoreOperation {
             'Restore completed and was verified.'
         } elseif ($requestAction -eq 'find_files') {
             'File search finished.'
+        } elseif ($requestAction -eq 'show_changes') {
+            'The two backups were compared.'
         } else { 'Protected snapshot data loaded.' }) -Percent 100
         Set-OperationOutcome -Ok $true -Payload $payload -ErrorMessage $null -BackendExitCode $backend.ExitCode -ExitCode 0
     }
@@ -1800,7 +1972,7 @@ function ConvertTo-SessionRequest {
     if ($requestId -ne $ExpectedRequestId) {
         throw (New-SessionException -Reason 'schema_violation' -Message "$description is out of sequence.")
     }
-    if ($requestedAction -cnotin @('list_snapshots', 'list_tree', 'restore', 'find_files')) {
+    if ($requestedAction -cnotin @('list_snapshots', 'list_tree', 'restore', 'find_files', 'show_changes')) {
         throw (New-SessionException -Reason 'action_not_allowed' -Message "$description asks for an action a session does not serve.")
     }
     $legacy = Get-SessionString -Message $Message -Name 'allow_legacy_unbound' -MaximumLength 1 -Description $description
@@ -2059,7 +2231,7 @@ function Invoke-SessionRequest {
         catch {
             # As a single request whose result file would exceed its limit: the result is a failure that says so.
             $document = New-FinalResultDocument -Ok $false -Payload $null -BackendExitCode -1 `
-                -ErrorMessage 'Protected restore result exceeds its size limit.'
+                -ErrorMessage (Get-ResultLimitMessage)
             $frame = ConvertTo-SessionFrame -MaximumBytes $sessionMaximumResponseBytes -Message ([ordered]@{
                 type = 'result'; request_id = $Request.RequestId; exit_code = 1; result = $document
             })

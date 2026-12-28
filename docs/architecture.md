@@ -74,7 +74,8 @@ an amber card: it looks at the space now, the card at the trend. While a backup
 runs, the card keeps what it said before the run (its own writes may take the
 free space below the reserve, which the engine checks only as a run starts).
 Every sentence that asks the person to make room also says never to delete
-anything inside the backup folder. The earlier personal edition records no
+anything inside the backup folder, and points to **Old backups** where clean-up
+can make room (a local backup location, with an engine that has it). The earlier personal edition records no
 size, so with it the card shows the free space and the drive's size, says the
 forecast isn't available with that backup program
 (`EngineProfile.ForecastsBackupSpace`) and offers no Low space warning. It
@@ -82,11 +83,17 @@ keeps only the reserve rules: red below the reserve and amber below 1.5 times
 it. The tenth-of-the-drive rule is left out there, since on a drive mostly full
 of other files it would stay amber for good with nothing to tune. The forecast is
 net growth: clean-up of old backups (below) is the only thing that takes data
-out of the backup location, so the forecast takes away the space each clean-up
-in those 8 weeks freed (the free space after it minus before it, from
-`retention-history.json`). Backups that the person keeps at a steady size by
-removing old ones are then flat, not filling the drive. A clean-up in those
-weeks whose freed space was not measured leaves the forecast learning ("Old
+out of the backup location, so the forecast takes away the space that recurring
+clean-ups in those 8 weeks freed (the free space after each minus before it,
+from `retention-history.json`). Backups that the person keeps at a steady size
+by removing old ones are then flat, not filling the drive. A one-off clean-up is
+room already in the free space and says nothing about the rate, so it is not
+taken away: clean-ups within 7 days of each other count as one occasion, and
+whether they recur is judged over 16 weeks, so that a monthly habit still shows
+while only one of its clean-ups is inside the 8. A single occasion in those 16
+weeks is left out, and of two or more the biggest counts only as much as the
+others do on average. A clean-up in those
+8 weeks whose freed space was not measured leaves the forecast learning ("Old
 backups were removed lately, so Rewindle needs up to 8 more weeks of backups to
 tell when the drive will be full.") until it is 8 weeks back, and while the
 clean-up records cannot be read there is no forecast at all: it never says
@@ -159,7 +166,11 @@ The scheduled task launches a small native supervisor from the protected
 installation directory. The supervisor starts the embedded Python interpreter
 in isolated mode and assigns it to a Windows job object. Closing the supervisor
 also terminates descendants, reducing the chance that an abandoned Restic
-process continues writing to the repository.
+process continues writing to the repository. The supervisor
+(`src/task_launcher/launcher.cpp`) is a native program linked to the static C
+runtime that loads Windows' own DLLs only, so nothing in its environment can
+make it load code before its own first line runs, as profiler variables can for
+a .NET program.
 
 Protected children never inherit an environment. The task and the elevated
 helpers get theirs from the user's profile (including `HKCU\Environment`),
@@ -188,10 +199,16 @@ rclone, Restic and its inventory helper as described below.
 volume and available space, and invokes Restic with the exact source and
 exclusion set. Restic compares each file with an earlier backup, its parent,
 and reads again only the files whose size, modification or change time differ.
-It looks for that parent only among the backups of the current plan generation
-(`--group-by host,paths,tags`, and every snapshot carries its generation's tag),
-and keeps no new backup when nothing changed (`--skip-if-unchanged`). The first
-backup of a generation finds none there, so after a reinstall or an update that
+Left alone it looks for that parent only among the backups of the current plan
+generation (`--group-by host,paths,tags`, and every snapshot carries its
+generation's tag) and takes the newest, which can be one that an incomplete,
+cancelled or failed run made and nothing checked. So `backup.py` names the latest
+verified backup (`last-success.json`) as the parent (`--parent`) when Restic still
+lists it in this generation: the new and changed counts then say what changed
+since a checked backup, which the change check below relies on. When the parent
+of a run is not the run it compares with, it reports `not_comparable` rather than
+`normal`. No new backup is kept when nothing changed (`--skip-if-unchanged`). The
+first backup of a generation finds no parent there, so after a reinstall or an update that
 starts a new generation, or a move of the backup location, `backup.py` names the
 latest verified backup (`last-success.json`) as the parent instead, when that
 backup is of the same plan and an earlier generation, from this computer, of
@@ -199,8 +216,20 @@ exactly the configured folders on the same volumes, in the repository the run
 has just authenticated, and its snapshot is still listed with those identities.
 That run always keeps its backup, since the generation needs one of its own, and
 records the parent as `earlier_generation_parent` in `status.json`. A different
-exclusion list doesn't prevent it: Restic reads every file the parent doesn't
-hold, and a parent never decides what is backed up.
+exclusion list doesn't prevent it, and neither does a change to what the person
+left out: Restic reads every file the parent doesn't hold, and a parent never
+decides what is backed up.
+
+With an earlier backup to build on, Restic is told not to count the files first
+(`--no-scan`), and the dashboard estimates progress from earlier runs. A first
+backup has nothing to estimate from, so there Restic counts them and reports a
+percentage.
+
+A run that fails before it can write its own record (a missing program file, a
+damaged configuration, an unfinished protected change) still leaves a failed
+`status.json` and a log, because the task launcher starts it without a window.
+It keeps the plan identity the replaced status named. After a later step fails,
+the drives are looked at again, so a pulled or full drive is recorded as that.
 
 After a run is verified, and before its finish time is taken,
 it adds up the size of the repository folder and records it as
@@ -223,6 +252,36 @@ rules name what the tools write inside them, such as `**/coverage/lcov.info`
 or `**/venv/Lib`. The file is part of the manifest-hashed payload: editing the
 installed copy makes the protected managers and repair helpers refuse to run,
 so it changes only with an update.
+
+A person can also leave single folders and files out of a protected folder.
+They are listed as full paths in `excluded_paths` in the protected
+configuration (absent, the usual case, means none), which only the folder tool
+(`Manage-Sources.ps1`, through UAC) and a reinstall write. Both the tool and the
+engine hold each entry to the same rules: it lies strictly inside one protected
+folder (never a protected folder itself, and never the restore test file or a
+folder holding it), no two entries overlap, no name on it ends in a dot or a
+space, and there are at most 200 entries of 4,096 characters each, 32,768
+characters together. The tool also requires a new entry to exist, not to be, or
+be inside, a junction or symbolic link, and not to end in a no-break space or
+U+0085, which .NET drops from the end of a path (the dashboard likewise refuses
+a chosen item whose path it cannot keep exactly). Each run writes one line per
+entry to `user-excludes.txt` in the state folder, escaped as the WSL lines below
+are, and passes it with `--iexclude-file`; the source check doesn't walk into an
+entry, so nothing in it (an online-only cloud file, say) can fail the run.
+Restic ignores letter case in these lines, so an entry that has a case twin
+beside it is backed up, not left out, and `status.json` says so
+(`excluded_paths_kept_in`). An entry that no longer exists stays listed and
+matches nothing. The folder list in the dashboard shows every entry under its
+folder, so nothing is left out unseen. Removing a protected folder drops its
+entries; including an entry again is the same kind of change in reverse.
+Uninstall saves the list in the state folder and a reinstall of the same plan
+applies the entries that still fit (see
+[the setup contract](setup-contract.md)). Leaving something out does not change
+the snapshot paths, so [clean-up of old backups](#clean-up-of-old-backups)
+treats the older snapshots that hold it like any others and offers them for
+removal as they age (a removed folder's snapshots, by contrast, form their own
+group). The dashboard says so when something is left out, and again in the
+clean-up dialogs while anything is.
 
 Each run also leaves out the special files that WSL (Windows Subsystem for
 Linux) keeps on an NTFS drive: its symbolic links, FIFOs, and character and
@@ -267,6 +326,22 @@ not count. `status.json` records what was left out and what was kept in, and why
 (`unarchivable_links`); the change-anomaly comparison still hashes only the
 installed list. The dry run, which Rewindle itself never starts, is unchanged.
 
+Restic (0.20.0) cannot read a file or folder whose name ends in a dot or a
+space: it asks Windows for each item by its full path, which drops them, with
+or without a VSS snapshot. It leaves the item out, everything in it too, and
+still exits 0 (only a run that scans first names some of them), or, where an
+item of the same name without them is beside it, saves that one's contents
+under both names. The source check's walk therefore counts such names (not
+inside excluded or left-out folders, and without walking into them), and a run
+that found any records them: `unreadable_names` in `status.json` and
+`last-success.json`, its `errors` and `affected_paths`, and a log event. It
+does not fail the run, which is checked and verified like any other. Such a
+name can stay for good, and a run that never counted as verified would end the
+unusual-change check, the Google Drive check of a new configuration generation
+and, on a full backup drive, the clean-up that makes room. Instead the
+dashboard warns on Protection for as long as the latest verified backup records
+any.
+
 ### With a password or without one
 
 One setting says how Restic opens a set of backups: `repository_access` in
@@ -284,9 +359,10 @@ password: `--insecure-no-password` on every Restic command, and never next to a
 password source, which Restic refuses only after it has run a password command.
 `restic_common.restic_base` builds the command line from the setting (with a
 password, the DPAPI password command; without one, the option alone), and
-`restic_child_environment` refuses a command that has both. `restore.py` and
-`refresh_recovery_tools.py` carry their own copy of the rule because they also
-run from the standalone recovery folder. `recovery_health.py` and
+`restic_child_environment` refuses a command that has both. `restore.py` carries
+its own copy of the rule because it also runs from the standalone recovery
+folder, and `refresh_recovery_tools.py`, whose checks of that folder
+`recovery_health.py` uses, has one too. `recovery_health.py` and
 `stale_lock_repair.py` follow it too, and `credential_repair.py` and
 `key_rotation.py` refuse a backup without a password at once, since it has no
 key to repair or rotate. The PowerShell side reads the field through
@@ -333,8 +409,17 @@ also requires:
    It runs on the first task run (scheduled or Back up now) on or after the
    seventh calendar day since the last passed check, and on the first one when
    none is recorded, whatever the weekday. Each passed check is recorded in the protected
-   `data-check.json` (time, part, number of parts and repository ID); a
-   failed or cancelled check is not recorded, so the next run tries again.
+   `data-check.json` (time, part, number of parts and repository ID). A
+   cancelled check, or one that found the backups locked or a drive gone or
+   full, is not recorded, so the next run tries again. A failed one writes its
+   part to `data-check-pending.json`; each scheduled run (which the dashboard's
+   Back up now is) reads that part again until it passes, and recovery readiness
+   reports the check as failed until then. Nothing repairs damaged saved data:
+   the run details and readiness say to start new backups through Setup, keeping
+   the old folder (Change location would copy the damage), in a new, empty folder
+   on a local drive that is not in Google Drive or next to the old one. Setup
+   keeps one recovery-tools folder for Google Drive and one beside a local backup
+   folder, shared with its neighbours, and refuses one with another backup's tools.
    The older `read_data_subset_weekday` setting is still accepted but unused.
 
 Only after these checks does the wrapper atomically update the last-successful
@@ -363,15 +448,15 @@ branded Rewindle release.
 
 | Component | Responsibility | Write scope |
 | --- | --- | --- |
-| `ResticBackuperTaskLauncher.exe` | Supervises the scheduled Python/Restic process, and the nightly Google Drive check's Windows PowerShell, without a window, and ties descendants to a kill-on-close job object | None directly |
+| `ResticBackuperTaskLauncher.exe` | Supervises the scheduled Python/Restic process, and the nightly Google Drive check's Windows PowerShell, without a window, ties descendants to a kill-on-close job object, and keeps the PC from sleeping on its own while a backup runs (the check asks for itself) | None directly |
 | Embedded Python and `backup.py` | Validates configuration, drives Restic, verifies results, records status | Repository through Restic; protected state |
 | `restic.exe` | Creates encrypted snapshots, checks the repository, and restores data | Repository and explicit restore target |
 | `ResticBackuperDashboard.exe` | Selects the engine profile; reads status, logs, history, and configured sources; requests every protected change through UAC and checks each result; validates and requests the fixed backup task after confirmation | Its own per-user presentation store and user-selected diagnostic ZIPs; no configuration or repository writes |
-| `Manage-Sources.ps1` | Validates and transactionally adds/removes future backup sources while holding the run lock; a durable undo journal coordinates atomic per-file replacements | Protected configuration, protected journal, and recovery-tools metadata |
+| `Manage-Sources.ps1` | Validates and transactionally adds/removes future backup sources, and what is left out of them, while holding the run lock; a durable undo journal coordinates atomic per-file replacements. `-Recover` only puts back a change that stopped part-way | Protected configuration, protected journal, and recovery-tools metadata |
 | `Manage-Schedule.ps1` | Applies a reviewed daily or selected-day trigger and supported task settings with fingerprint binding, verification, and rollback | Exact backup task definition only |
 | `Manage-Backup.ps1` | Revalidates the exact active run and protected task, then signals only that run's protected cancellation event | Per-run event signal and bound result file only |
 | `Manage-Repository.ps1` | Copies Restic's own files into held stages, manifest-checks, and atomically activates a reviewed local or explicit DriveFS repository destination; resumes or rolls back interrupted relocation | New repository, separate protected-NTFS recovery-tools destination, protected configuration, the repository record (`repository.json`), and journal |
-| `Manage-Restore.ps1` and `restore.py` | Bind browsing and restore requests to the current plan, generation, repository, and immutable snapshot ID; restore to a non-overlapping new or empty target outside Windows and program folders, held open while an administrator-only folder inside it receives the files | Explicit restore target and protected restore report only |
+| `Manage-Restore.ps1` and `restore.py` | Bind browsing and restore requests to the current plan, generation, repository, and immutable snapshot ID; restore to a non-overlapping new or empty target outside Windows and program folders, held open while an administrator-only folder inside it receives the files | Explicit restore target and protected restore report; in the repository, only Restic's removal of stale locks before a restore |
 | `Manage-Retention.ps1` and `retention.py` | Save the person's clean-up setting, list with a lock-free dry run which old backups it would remove, and remove only the confirmed list by snapshot ID, then free the space, check the repository and record the outcome | Protected clean-up records (setting, list, history, results); the repository through Restic only during an approved removal |
 | Recovery helpers | Inspect independent recovery paths and perform explicitly approved credential repair, stale-lock cleanup, key rotation, and anomaly acknowledgement | Narrow protected records or Restic credential/lock commands for the selected action |
 | `DiagnosticExporter.cs` | Builds a bounded support ZIP after removing secrets, identities, host names, command lines, and personal paths | User-selected diagnostic ZIP only |
@@ -411,17 +496,24 @@ local fixed/removable NTFS drive-letter path. The explicit
 cache. Both modes record the volume serial. DriveFS additionally requires the
 provider process, fixed FAT32 mount and remote-storage capability, at least
 10 GiB of cache headroom, an atomic provider transaction, and repository
-objects strictly smaller than 4 GiB.
+objects strictly smaller than 4 GiB. Only a location inside `G:\My Drive`
+needs that mode: an ordinary drive that happens to be lettered G: is a
+`local_ntfs` location like any other, in the managers, Setup, the engine and
+the recovery tools alike.
 
 The repository must not overlap a source. Relocation copies only Restic's own
 files (`config` and the 64-hex files in `keys`, `index`, `snapshots` and
 `data\<two hex>`; never `locks` or anything else) into a nonce-bound sibling
 stage and records an exact path/byte/SHA-256 commit-manifest digest in the
-protected journal. It verifies that inventory before and after copy, verifies
-repository ID, snapshot history, and structure, and only then renames the stage
-within its parent, through its own handle, and switches protected metadata
-atomically. A DriveFS destination must be absent, not merely empty, so rollback
-never depends on synthetic FAT32 ACL restoration. The old repository is
+protected journal. After the copy it reads the stage and then the source once
+more against that inventory, verifies repository ID, snapshot history, and
+structure, and only then renames the stage within its parent, through its own
+handle, and switches protected metadata atomically. A DriveFS destination must
+be absent, not merely empty, so rollback never depends on synthetic FAT32 ACL
+restoration; the folder picker can only return existing folders, so the
+dashboard proposes a new one (`Rewindle`, `Rewindle 2`, ...) inside the chosen
+folder and shows it for review. The dashboard runs the manager's read-only
+destination checks before it asks Windows for approval. The old repository is
 retained. No automatic `forget`, `prune`, or repository deletion occurs.
 
 ### Recovery material
@@ -432,11 +524,22 @@ beside the repository. For `google_drivefs_stream`, it places that bundle at
 envelope, ProgramData state, and the initially generated recovery key must all
 remain on NTFS outside DriveFS. Protected plan changes refresh the bundle
 transactionally. The tools intentionally do not contain the password. For a
-backup with a password, the user must move the key to separate, secure storage.
+backup with a password, the user must copy the key to separate, secure storage
+and leave the original in place: the dashboard's restore operations require it
+at `recovery_key_file`, with the protected permissions Setup gave it, so a copy
+put back by hand is refused too, until Setup, carrying on with those backups,
+gives it those permissions again.
 A backup without a password has no key: its bundle carries the same files, its
 `recovery-manifest.json` and `backup-config.json` name `repository_access`, and
 `RECOVERY.md`'s first paragraph tells a person on another PC which kind of
 backup the bundle belongs to.
+
+A move to DriveFS finds the ProgramData bundle of an earlier DriveFS location
+still there. When it is Rewindle's own (protected ACL, the seven files, matching
+manifest, a location inside My Drive), the manager renames it to
+`ResticBackuperRecoveryTools.retired-<request nonce>` just before the new one
+takes its name, gives the name back if the move is undone, and keeps it after
+the move. Anything else there refuses the move.
 
 For a backup with a password, the DPAPI envelope is convenient for unattended
 use on the current Windows profile. It is not a substitute for the recovery key:
@@ -452,9 +555,12 @@ local mirror.
 The Highest/Interactive verifier takes the existing byte-range run lock, derives
 the cloud path from the protected repository and My Drive configuration, and
 authenticates both the local mount and Google Drive API view as the same Restic
-repository. It requires an exact case-sensitive path, length, MD5, SHA-256, and
-provider-object-ID inventory before restoring the protected canary through the
-`rclone:` backend. That restore bypasses DriveFS, uses the complete snapshot ID
+repository. It requires an exact case-sensitive path, length and
+provider-object-ID inventory, the Drive SHA-256 of every file Restic names after
+its contents to equal that name, and the MD5 and SHA-256 of the rest (`config`)
+to equal the local file's. While the only differences are files still being
+uploaded, it releases the lock, waits and compares again. It then restores the
+protected canary through the `rclone:` backend. That restore bypasses DriveFS, uses the complete snapshot ID
 from the latest successful backup, and selects the canary's own folder
 (`<snapshot ID>:<folder>`), so no parent folder is recreated in the protected
 run folder.
@@ -496,7 +602,7 @@ The public Windows alpha is distributed as both a transparent ZIP and a
 Rewindle setup executable. The setup executable embeds the same ZIP and
 launches the existing reviewed PowerShell installer; it does not introduce a
 second installer implementation. Both paths embed pinned Windows x64 releases
-of Python 3.14.6 and Restic 0.19.1, so installation does not execute an
+of Python 3.14.6 and Restic 0.20.0, so installation does not execute an
 unpinned Restic or Python download. If WebView2 is missing, the setup flow
 downloads Microsoft's signed WebView2 bootstrapper into a new folder that only
 Administrators and SYSTEM can change, holds the file open from its signature
@@ -519,8 +625,9 @@ file, and the release build refuses to package one that disagrees. The installer
 staged payload file against its own path, size, and SHA-256 manifest before
 copying it into the protected runtime.
 
-ZIP entry metadata is normalized, but the legacy .NET Framework C# compiler can
-emit nondeterministic executable bytes. Rebuilding the same source is therefore
+ZIP entry metadata is normalized, but the legacy .NET Framework C# compiler (and
+the Visual C++ compiler, as the task launcher is built) can emit nondeterministic
+executable bytes. Rebuilding the same source is therefore
 not guaranteed to reproduce the release ZIP byte for byte. The published
 SHA-256 identifies the exact frozen release artifact; it is an integrity value,
 not a reproducible-build claim.
@@ -532,12 +639,15 @@ project. Signing credentials are deliberately not required by the alpha build.
 
 The release workflow (`.github/workflows/installers.yml`) also records signed
 build provenance for the setup executable and the ZIPs it builds, as GitHub
-artifact attestations. A separate job downloads the built files and signs
-them, and only that job holds `id-token: write` and `attestations: write`,
-so the dependency installs, tests and build never run where a signing token
-can be minted. `gh attestation verify <file> --repo 50sotero/rewindle` checks
-that a file came from a workflow run of this repository and names the commit
-it was built from; the README adds `--signer-workflow` and `--source-ref
+artifact attestations. It builds from a tag only when the tag is `v` followed
+by the contents of `VERSION` and CI has passed on that commit (the run for a
+push to `main`, or one started by hand; a pull request's run does not count).
+A separate job downloads the built files and signs them, and only that job
+holds `id-token: write` and `attestations: write`, so the dependency installs,
+tests and build never run where a signing token can be minted.
+`gh attestation verify <file> --repo 50sotero/rewindle` checks that a file
+came from a workflow run of this repository and names the commit it was built
+from; the README adds `--signer-workflow` and `--source-ref
 refs/tags/v<VERSION>` so that only this workflow's build of a release tag
 passes. It does not prove that the build inputs were clean, and it
 does not replace Authenticode: SmartScreen still sees an unknown publisher.
@@ -598,8 +708,17 @@ repository/runtime/state overlap and nested sources, protects the canary and
 last user source, and enforces the same drive policy as installation: every
 source must be on a ready local fixed or removable drive-letter volume; VSS
 tightens that policy to fixed NTFS volumes. UNC and network sources are never
-accepted. Removing a source changes future snapshots only; it never forgets or
-prunes existing snapshots.
+accepted. As installation does, it also refuses the whole of an NTFS or ReFS
+drive (it holds folders such as System Volume Information that no backup can
+open) and a folder that the installed exclusion list would leave empty (one
+that is, or is inside, something a rule names). Removing a source changes future
+snapshots only; it never forgets or prunes existing snapshots.
+
+`-AcceptDrive` is for a protected folder whose drive was replaced or reformatted:
+after the dashboard has asked and Windows has, it records the serial of the drive
+that is there now for every protected folder on that drive letter. It adds and
+removes no folder, starts the next generation like the others, and refuses a
+folder that is not protected or whose drive is already the expected one.
 
 Each installed configuration has a random stable `plan_id` and a monotonically
 increasing `config_generation`. Elevated requests bind to both, the exact
@@ -608,13 +727,35 @@ also bound to its expected volume serial. The backup preflight rejects an
 offline source, a mismatched volume, nested/overlapping source topology, and by
 default a cloud placeholder that is not locally materialized. These checks
 prevent a reused drive letter or stale approval from silently changing scope.
+A run it stops records which of these it was: `source_volume_mismatch`,
+`source_folder_is_link` (below), `source_whole_drive`, `source_online_only` or,
+for anything else, `source_preflight_failed`.
 
-A folder change and a move of the backup location start the next generation.
-A reinstall over the state an uninstall keeps continues the plan, and keeps its
+Links are refused when a folder is added, and again by every backup. The
+preflight looks at each source and at every folder above it: a junction, volume
+mount point or symbolic link (a reparse point with the name-surrogate tag bit,
+which cloud-file placeholders do not carry) fails the run with `failure_code`
+`source_folder_is_link`, naming the source and the link. Restic would otherwise
+follow a link above a source and save whatever it points to, or save a link at
+the source itself as an empty entry, and the run would still succeed. Each
+source is then held open with list access and without delete sharing until
+Restic's backup has exited (`HeldSources` in `restic_common.py`), and the
+folder that opened is compared with the configured path (both as Windows' own
+`\Device\...` paths, which also exist for a volume that has no drive-letter
+form, such as some RAM disks). Windows refuses to rename or delete a held
+folder or any folder above it, and a folder that holds something cannot be
+turned into a junction, so the path cannot be swapped between the check and the
+read; everything inside a source stays free to change. A program that holds a
+source open with delete access makes the run wait a few seconds and then fail.
+To put a replaced folder right, the source manager lets the real folder be
+added, or the linked entry removed, while the linked entry is still configured.
+
+A folder change, a change to what is left out of one, and a move of the backup
+location start the next generation. A reinstall over the state an uninstall keeps continues the plan, and keeps its
 generation when the latest verified backup is of the highest generation on
 record and was made with exactly the scope being installed: the same folders on
-the same volumes, exclusion list, computer, backup location, storage kind and
-volume, in a location that already holds the repository. The evidence bound to
+the same volumes, left-out folders and files, exclusion list, computer, backup
+location, storage kind and volume, in a location that already holds the repository. The evidence bound to
 that generation then stays valid (the verified backup the Google Drive check,
 the off-site copy and recovery readiness require, restore drills, key changes,
 an anomaly review), and the next backup finds its parent. A restore drill thus
@@ -622,6 +763,15 @@ still counts after an update that keeps the scope: it showed that the recovery
 key restores these folders from this repository, which the update doesn't
 change, and the first backup after it restores its canary with the updated
 Restic. Otherwise the reinstall starts the next generation.
+
+A reinstall also resets the permissions of everything in the kept state folder
+to the folder's own. Setup then removes the managers' short-lived result
+folders, which the managers make again, and protects `restore-history.json`
+again, because the managers refuse either without permissions of its own. The
+key-change and review records keep the folder's permissions: the engine accepts
+a record that only Administrators and SYSTEM can change, in a folder that only
+they can change, and recovery readiness reads the drill record on the same
+terms.
 
 Cloud-placeholder classification uses per-call Win32 extended-length paths, so
 included names beyond `MAX_PATH` remain classifiable without changing the
@@ -634,12 +784,28 @@ remain fatal.
 
 Before replacing any of the four coupled source-metadata files, the manager
 writes and flushes a protected undo journal containing the verified previous
-and proposed bytes for fixed target identities. Each file is then replaced
-atomically and the new set is fully revalidated. Deleting the journal is the
-commit point. A backup refuses to start while a journal is pending; after a
-process termination or restart, the next manager invocation restores and
-verifies the complete previous set before deleting the journal. This avoids
-consuming a mixed live/recovery manifest set after an interrupted change.
+and proposed bytes for fixed target identities, to a temporary file that it then
+renames into place. Each file is then replaced atomically and the new set is
+fully revalidated. Deleting the journal is the commit point. A backup refuses to
+start while a journal is pending; after a process termination or restart, the
+next manager invocation restores and verifies the complete previous set before
+deleting the journal. This avoids consuming a mixed live/recovery manifest set
+after an interrupted change. A journal that is empty or cut off in the middle was
+never complete, so nothing had been replaced: it is removed, but only after the
+current set passes the same checks.
+
+The dashboard shows a pending journal on the Protection page and offers **Repair
+interrupted folder change**, which runs the manager with `-Recover`: it restores,
+reports which folders were not added or removed, and what was not left out or
+included again, and changes nothing else. While a key change is unfinished, the
+manager refuses to change folders or what is left out of them, the
+Protection page points to Recovery readiness, and Restore and Edit schedule are
+off, as their managers refuse its journal. A move of the backup location
+waits for an unfinished folder change, because it would rewrite the settings
+that change has to put back. A folder change's journal left in kept
+state belongs to a configuration that is gone: Setup removes the part-written
+copies the change left and sets the journal aside with any other unfinished
+change.
 
 Schedule changes follow the same privilege boundary. The dashboard reads Task
 Scheduler as the source of truth, previews the requested policy, and launches a
@@ -665,9 +831,12 @@ because rollback and recovery would need them too.
 DriveFS repository stages instead use an exact nonce path, ownership marker,
 and commit-manifest digest because its synthetic FAT32 ACL cannot carry that
 policy; the recovery stage still uses protected NTFS. The manager copies
-without deleting the old tree, checks every path/size/hash plus repository
-identity/history/structure, and revalidates final trees immediately before
-publishing configuration and manifest metadata. Restic runs with an argument
+without deleting the old tree and checks every path/size/hash plus repository
+identity/history/structure once, after the copy. Reading a large backup takes
+hours on some drives, so it does not read it again: immediately before
+publishing configuration and manifest metadata it revalidates the final trees
+by their names and sizes, the folders it has held since they were made, and
+repository identity and history. Each full read reports its progress. Restic runs with an argument
 string built by the Windows quoting rules and an allow-listed environment
 (`SystemRoot`, `windir`, `SystemDrive`, `ComSpec`, `PATH`, `PATHEXT`, `OS`,
 `NUMBER_OF_PROCESSORS` and `PROCESSOR_ARCHITECTURE` taken from Windows itself,
@@ -683,12 +852,36 @@ destination ownership, every publication phase, the original record and the
 hash of its rewrite, and the process ID and creation time of the manager running
 the move. If the process stops, the manager can return to the exact pre-change
 metadata, record included, while removing only a destination it proves through
-the journal, marker, and manifest. The journal exists for the whole move, so its
-presence alone keeps every other protected change blocked, but the dashboard
+the journal, marker, and manifest. Before anything is removed, the journal
+moves to the state `discarding` with each folder's volume serial and file ID, so
+a removal that a locked file or a restart stops part-way is finished by the next
+Repair; only the folders recorded are removed, and a picked folder put back
+empty is left alone. When the destination drive has gone (or another one has its
+letter), nothing on it is touched: the old location is restored, the journal is
+deleted and the result names where part of a copy may remain. The journal
+exists for the whole move, so its presence alone keeps every other protected
+change blocked, but the dashboard
 calls the move interrupted, and offers Repair, only once the move has stopped:
 while it waits for the manager it started, or while the recorded process is
 still that same running process (checked with `OpenProcess` and
 `GetProcessTimes`, never through `run.lock`), it says the move is running.
+
+A backup drive that Windows gives another letter is not copied anywhere. When
+the chosen folder has the configured repository's path under another letter, the
+configured volume serial number answers at the new letter and not at the old
+one, the manager validates the configuration, recovery tools and repository ID
+where they are now (the repository is read with `--no-lock`, so a lock left when
+the drive was pulled out does not stop it), then points the configuration, runtime manifest, the
+recovery tools' copy of the configuration, `repository.json` and the recovery
+key's `Repository` line at the new letter under a journal in the state
+`rebinding`. It starts a new plan
+generation. The window offers this only for a drive with that serial number,
+and refuses any other folder before the Windows prompt while the backup drive is
+not connected. Repair of an unfinished one restores the old letter everywhere,
+the recovery tools' copy included, so it needs the backup drive, under any
+letter: without it nothing is changed and the journal, which alone holds the
+originals, is kept. Setup accepts the recovery tools beside such a folder the
+same way (same path after the letter, same volume serial).
 
 Restore requests are reviewed in the limited dashboard and executed through a
 separate elevated manager. Snapshot browsing returns bounded JSON. Plan-bound
@@ -717,11 +910,25 @@ never replacing a name that appeared there in the meantime. Windows, both
 Program Files folders and ProgramData are never taken from environment
 variables, which the requesting user can set for the elevated process.
 
+What Restic restores can lead outside that folder too. It writes files first and
+links afterwards, and takes two names that differ only in capital letters for two
+items, while Windows takes them for one; a folder Windows treats as case
+sensitive can hold both. So before anything is written, `restore.py` lists what
+is about to be restored and refuses it when a link and another item share a path
+as Windows reads it (capital letters, and periods or spaces at the end of a name,
+make no difference), or a name holds a colon. Restic refuses a folder listing
+with two identical names itself (from 0.20.0). Where a damaged folder record
+stops the listing, it goes folder by folder, so that the rest can still be
+restored.
+
 Recovery Readiness authenticates the active DPAPI credential and separately
 parses and authenticates the configured recovery key (a backup without a
 password has neither: it is opened with `--insecure-no-password`, and the
-`recovery_key` and `rotation_rollback_key` checks are left out). It also checks the
-portable bundle, repository capacity/identity, Restic locks, the age of the
+`recovery_key` and `rotation_rollback_key` checks are left out). When both open
+the backups but differ, the saved password is marked for review, key rotation
+waits, and credential repair replaces it with the key's. It also checks the
+portable bundle, repository capacity/identity (for a local backup, that the drive
+that answers is the one it was set up with), Restic locks, the age of the
 last passed data-subset check, and protected restore-drill evidence. The
 normal-user dashboard can request a representative drill but never invokes
 Restic or reads either credential. A same-user
@@ -741,7 +948,41 @@ delegates classification to Restic and removes only locks Restic confirms are
 stale. Key rotation adds and proves a new repository key before switching the
 DPAPI envelope and recovery document; the prior key and document remain
 available for rollback, and an interrupted local publication is resumed from a
-protected journal.
+protected journal. Resuming gives up the new key only when Restic says that it
+does not open the backups (exit 12), or fails on it with its general error (exit
+1, as for a damaged key file) while the saved password is still the old one and
+opens them; after any other failure the journal stays, to be resumed again. A key
+change that fails before the new key has been added and checked removes that
+journal again, so backups are not paused over it. Resuming
+does not depend on the other checks, and stale-lock cleanup runs beside the
+pending journal. A journal stays valid when the configuration has since moved to
+a newer generation of the same plan and repository. When Setup finds one in kept
+state, it finishes it. If the location now chosen holds other backups, finishing
+would replace the saved password with one those may not open with, so Setup puts
+the password and recovery key from before the change back instead. If neither is
+possible and the journal belongs to other backups, Setup stops and says so.
+
+Setup resets the permissions of everything it keeps in the state folder. The
+helpers therefore accept their own records (the key-change journal, history and
+latest record, and the anomaly acknowledgement and its history) both as they
+wrote them and with the folder's inherited permissions, under which only
+Administrators and SYSTEM can change them.
+
+The recovery key names the repository folder. A move of the backup location,
+a change of its drive letter included, rewrites that line in the current key, and in retained previous keys that named
+the same folder, and puts it back if the move is undone. For a move made before
+this, readiness warns and **Update recovery key** rewrites the line, after the
+elevated helper has proved the key opens the backups. The rotation rollback
+record is bound to the repository and plan it was made for, not to a
+configuration generation, so folder changes and moves leave it valid.
+
+A repair or key helper's exit code says why it stopped (another job running, a
+different Windows account, keys that differ, changed program files, an
+unreachable location and so on), and the dashboard turns it into one sentence.
+When the backup folder cannot be reached, readiness says so as its own failed
+check, leaves out the checks that need it, and still runs the rest. If that is
+because Windows gave the backup drive another letter, the dashboard says that
+instead of asking for the drive to be connected.
 
 Each launcher run creates a cryptographically random manual-reset cancellation
 event whose DACL permits only SYSTEM and Administrators to signal it. The event
@@ -759,7 +1000,7 @@ a failure; the request itself is never treated as proof that a backup stopped.
 A guided restore asks for Windows approval once per restore session. The
 dashboard launches `Manage-Restore.ps1 -Operation session` elevated with a
 nonce-bound `RestoreRequest.v3` request; the broker serves snapshot and folder
-listings and at most one restore over a single-instance named pipe whose DACL
+listings, file searches, comparisons and at most one restore over a single-instance named pipe whose DACL
 allows only the requesting user. The broker checks the client's process ID,
 SID and session token; the dashboard checks that the pipe's server is the
 process it launched. Every operation runs through the same validation as the
@@ -786,6 +1027,19 @@ then shows no Find tab. The host side is `DashboardWindow.RestoreSearch.cs` and
 `RestoreFileSearch.cs`; the page side is `RestoreFileSearch.tsx` and
 `fileSearch.ts`.
 
+A session also serves **See what changed** (`show_changes`) for unusual changes
+that wait to be confirmed, when the capability document names
+`restore_session.show_changes`. The broker reads the two backups from
+`anomaly-pending.json` itself (the held one, which the request must name, and
+the last one before the changes) and runs `restore.py --changes-json`: a
+read-only `restic diff` under the run lock, counted by folder in bounded memory
+for at most five minutes. A folder record restic cannot read fails the request
+rather than being left out of the counts, and the dashboard does not start a
+comparison when a backup is due within eight minutes, since that backup would
+not run while the lock is held. The dashboard shows the answer in its own window
+(`DashboardWindow.Changes.cs`). It has no part in the confirmation, which works
+whether or not it ran.
+
 ## Clean-up of old backups
 
 Nothing is forgotten or pruned automatically; clean-up removes only a list the
@@ -802,8 +1056,15 @@ snapshot of each kept period, and the last snapshot before an unusual change
 the person has not confirmed). A removal needs a verified last backup, no open
 change review, the exact list the person saw and an identical fresh listing;
 it forgets those snapshot IDs only, then prunes, checks and records the
-outcome. Only this approved step takes Restic's exclusive lock, so a backup
-that is due while it runs is skipped. Google Drive locations and the legacy
+outcome. The attempt is recorded before the first backup is removed, so a
+clean-up cut off by a shutdown still shows. Only this approved step takes
+Restic's exclusive lock, so a backup that is due while it runs is skipped.
+"Verified last backup" has one exception, for a full drive: when the latest run
+stopped for lack of space, and no run since the last verified backup saved one
+(each never started, found the drive full or not there, had Restic fail or find
+the backups locked, or was cancelled or cut off), clean-up stays available,
+since it is how the drive gets room again.
+Google Drive locations and the legacy
 engine profile have no clean-up. The requests, records and checks are in
 [`docs/engine-contract.md`](engine-contract.md), section 10.
 
@@ -822,11 +1083,23 @@ engine profile have no clean-up. The requests, records and checks are in
   the program cannot open the file again once it lets go.
 - A pending protected source-update journal makes backup runs fail closed. The
   next elevated source-manager invocation uses its undo records to restore and
-  verify the complete pre-change metadata set before normal work continues.
+  verify the complete pre-change metadata set before normal work continues; the
+  dashboard offers that as its own action.
 - Pending source-update, repository-relocation, plan-migration, or
   credential-rotation journals block other protected mutations. Recovery is an
-  explicit state, not a best-effort background cleanup.
-- Restic retries repository locks for a bounded period.
+  explicit state, not a best-effort background cleanup. Only Setup, installing
+  after Rewindle has been removed, renames one aside, and says so.
+- Restic retries repository locks for a bounded period. A lock that a cut-off
+  backup, check or clean-up left behind is removed by the next backup, clean-up
+  removal, in-app restore or Setup reinstall, under the run lock, before it
+  meets it: plain `restic unlock` (never `--remove-all`), only when a lock is
+  there and no Restic is running. Restic removes only what it judges stale.
+  A step Restic still ends with exit 11 is recorded and worded as locked
+  backups (`repository_locked`), not as a password, drive or damage problem.
+- While a backup, Google Drive check, restore, location move or clean-up runs,
+  Windows is asked not to sleep on its own. A sleep the person asks for still
+  happens, and the screen is left alone. While the Google Drive check only waits,
+  it asks that on mains power alone, so a PC on battery sleeps as usual.
 - State JSON is replaced atomically so the dashboard does not consume a
   partially written file.
 - A failed backup or verification leaves an error status and does not replace
@@ -845,19 +1118,25 @@ engine profile have no clean-up. The requests, records and checks are in
   since the slot, is shown as catching up for 45 minutes after that moment,
   then as overdue.
 - Backup alerts: when backups are overdue, paused or have failed three times
-  in a row, the dashboard shows one Windows notification per problem and marks
-  its tray icon amber or red until the problem is put right. A missed slot is
+  in a row, when no first backup is verified after two scheduled times, or when
+  a running backup has made no progress for hours (or outlasts two later
+  scheduled times), the dashboard shows one Windows notification per problem
+  and marks its tray icon amber or red until the problem is put right. A folder
+  change, key change or move that stopped part-way raises the amber mark at once
+  and the icon's hover text says that backups are paused. A missed slot is
   explained from the run history and the task's `LastRunTime` and
   `LastTaskResult`, read best effort with the user's rights; a value that
   cannot be read leaves only "the backup didn't happen". A slot Windows is
-  catching up on, a status that cannot be read and a run in progress raise
-  nothing. The only file written is `alerts.json` (the notification switch and
-  the problems already told) in the dashboard's per-user folder. A second
+  catching up on, a status that cannot be read and a run that is getting
+  somewhere raise nothing. The only file written is `alerts.json` (the
+  notification choice, the problems already told and two moments to remember
+  across restarts) in the dashboard's per-user folder. A second
   dashboard (an isolated presentation store, or a `--state-dir` other than the
   engine's own) shows the mark but never notifies or writes that file.
 - A direct off-site proof that is waiting for (or shows) a check is calm for
   48 hours after its last check; after that it is reported as overdue, since a
-  check that fails writes no proof of its own.
+  check that fails writes no proof of its own. A scheduled check with no result
+  yet is calm for 48 hours after it was set up.
 - A status that says a backup is running is believed only while the process
   that wrote it still runs (the same process ID with exactly the creation time
   the engine recorded), or for two minutes after its last write. A run cut
@@ -872,13 +1151,17 @@ engine profile have no clean-up. The requests, records and checks are in
   cancelled leaves it running: it answers Windows' question itself and closes
   only once the session really ends.
 - A large destructive change anomaly can complete as a verified local snapshot
-  while remaining held for explicit review. Acknowledgement is bound to the
-  exact plan, generation, snapshot, and evidence and never alters snapshots.
+  while remaining held for explicit review. The question is kept in
+  `anomaly-pending.json` until the person confirms it, so a later backup, which
+  compares itself with the changed files and finds nothing unusual, does not
+  clear it. Acknowledgement is bound to the plan, repository, snapshot and
+  evidence and never alters snapshots.
   The hold gates future destructive maintenance only; it cannot pause upload
   from a repository that is already live below the DriveFS mount.
 - A cooperative cancellation leaves every prior snapshot intact, never updates
-  the last-successful record for the canceled run, and does not automatically
-  unlock, prune, or repair the repository. If the signal cannot be delivered,
+  the last-successful record for the canceled run, and does not unlock, prune,
+  or repair the repository (Restic removes its own lock as it stops; a hard
+  stop leaves one, which the next run removes). If the signal cannot be delivered,
   the backup is left running and the dashboard reports that fact instead of
   silently hard-killing it.
 - Installer rollback removes newly created application objects while

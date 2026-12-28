@@ -27,6 +27,8 @@ import time
 from typing import Any, Callable
 import uuid
 
+from secret_store import verify_admin_only_record
+
 
 PROJECT_DIRECTORY = Path(__file__).resolve().parent
 DEFAULT_CONFIG = PROJECT_DIRECTORY / "backup-config.json"
@@ -39,6 +41,10 @@ ATOMIC_WRITE_ATTEMPTS = 20
 ATOMIC_WRITE_MAX_DELAY_SECONDS = 0.5
 PROCESS_STOP_TIMEOUT_SECONDS = 10
 PROCESS_POLL_INTERVAL_SECONDS = 0.1
+# Restic's --json progress line ("message_type": "status") comes about ten times a second. A run log keeps one a minute of
+# them: the live figures are in status.json, run logs are never deleted, and what reads a log looks at its newest part, which
+# the events it is after have to be in.
+PROGRESS_LOG_INTERVAL_SECONDS = 60.0
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 CANCEL_EVENT_PREFIX = r"Local\ResticBackuper.Cancel."
@@ -88,6 +94,13 @@ DRIVE_REMOVABLE = 2
 FILE_SUPPORTS_REMOTE_STORAGE = 0x00000100
 FILE_ATTRIBUTE_DIRECTORY = 0x00000010
 FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
+# Set in the reparse tag of everything that stands for another place (IsReparseTagNameSurrogate): junctions, volume
+# mount points and symbolic links. Cloud-file placeholders (OneDrive) and the other tags do not carry it.
+REPARSE_TAG_NAME_SURROGATE = 0x20000000
+FILE_SUPPORTS_REPARSE_POINTS = 0x00000080
+# How long to wait for another program to let go of a protected folder it has open in a way that would let it be
+# renamed during the backup.
+SOURCE_HOLD_RETRY_DELAYS = (0.5, 1.0, 2.0)
 FILE_ATTRIBUTE_OFFLINE = 0x00001000
 FILE_ATTRIBUTE_RECALL_ON_OPEN = 0x00040000
 FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS = 0x00400000
@@ -116,10 +129,22 @@ UNARCHIVABLE_REPARSE_TAGS = {
 # With more of them than this across all sources, a run leaves none out: Restic
 # checks every file it backs up against every exclusion pattern.
 UNARCHIVABLE_LINK_LIMIT = 1000
+# The folders and files a person left out of their protected folders: backup-config.json "excluded_paths", written only by
+# Manage-Sources.ps1, which holds them to the same limits. Each is a full path strictly inside one protected folder.
+MAX_EXCLUDED_PATHS = 200
+MAX_EXCLUDED_PATH_CHARACTERS = 4096
+MAX_EXCLUDED_TOTAL_CHARACTERS = 32768
 MAX_CONFIG_GENERATION = 2**63 - 1
 CHILD_TEMP_DIRECTORY_NAME = "temp"
 CHILD_PATHEXT = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC"
 CHILD_PROCESSOR_ARCHITECTURES = frozenset({"AMD64", "x86", "ARM64"})
+# Restic's exit code when it can't lock the repository: another Restic holds a lock that is in the way, or one that was cut
+# off left its lock behind.
+RESTIC_EXIT_LOCKED = 11
+# The file name of a Restic lock in the repository's locks folder.
+RESTIC_LOCK_NAME = re.compile(r"^[0-9a-f]{64}$")
+# What Restic prints when the password command fails: it exits 1, not 12 (0.19.1 and the pinned 0.20.0 alike).
+RESTIC_PASSWORD_UNREADABLE = "Resolving password failed"
 
 
 @dataclass(frozen=True)
@@ -138,10 +163,15 @@ class EngineFailure(RuntimeError):
 
     The message stays the engine's own words for logs; ``failure_code`` is the
     stable code a backup run records (see ``backup.classify_failure``), so the
-    code never depends on how the message is worded.
+    code never depends on how the message is worded. ``details`` holds figures
+    a reader needs to say what to do (status.json "failure_details").
     """
 
     failure_code = "wrapper_failed"
+
+    def __init__(self, message: str, details: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.details = details
 
 
 class RepositoryVolumeMismatch(EngineFailure):
@@ -151,21 +181,92 @@ class RepositoryVolumeMismatch(EngineFailure):
 
 
 class RepositoryLowSpace(EngineFailure):
-    """The backup location's drive, or Google Drive's cache, is too full."""
+    """The backup location's drive is too full."""
 
     failure_code = "repository_low_space"
 
 
+class DriveCacheLowSpace(EngineFailure):
+    """The PC drive where Google Drive for desktop keeps its cache is too full.
+
+    Its own code: the backup location has room, so nothing there needs freeing
+    or moving.
+    """
+
+    failure_code = "drive_cache_low_space"
+
+
+class RepositoryMissing(EngineFailure):
+    """The backup location's drive answers, but the folder that holds the backups is gone (renamed, moved or emptied)."""
+
+    failure_code = "repository_missing"
+
+
+class RepositoryUnreachable(EngineFailure):
+    """The backup location's drive stopped answering while a backup was running."""
+
+    failure_code = "repository_storage_unavailable"
+
+
+class StateDriveFull(EngineFailure):
+    """The drive Rewindle keeps its working files on filled up while a backup was running."""
+
+    failure_code = "state_low_space"
+
+
+class ProtectedFileMissing(FileNotFoundError):
+    """A file the backup needs from its own installation is gone (antivirus software sometimes removes one)."""
+
+    failure_code = "program_file_missing"
+
+
 class SourcePreflightFailed(EngineFailure):
-    """A protected folder is missing, unreadable or on another drive."""
+    """A protected folder is missing or unreadable (see source_preflight_error)."""
 
     failure_code = "source_preflight_failed"
+
+
+class SourceFolderLinked(SourcePreflightFailed):
+    """A protected folder, or a folder above it, is now a junction or a symbolic link."""
+
+    failure_code = "source_folder_is_link"
+
+
+class SourceVolumeMismatch(SourcePreflightFailed):
+    """The drive a protected folder is on is not the one it was on: it was replaced or
+    reformatted, or another drive now has its letter."""
+
+    failure_code = "source_volume_mismatch"
+
+
+class SourceWholeDrive(SourcePreflightFailed):
+    """A whole drive is protected, and Windows' own folders on it cannot be opened."""
+
+    failure_code = "source_whole_drive"
+
+
+class SourceOnlineOnly(SourcePreflightFailed):
+    """A protected folder holds files that are only in the cloud."""
+
+    failure_code = "source_online_only"
 
 
 class RepositoryAccessMismatch(EngineFailure):
     """Backups set up without a password now ask for one (changed outside Rewindle, or replaced by other backups)."""
 
     failure_code = "repository_access_mismatch"
+
+
+class SavedPasswordFailed(EngineFailure):
+    """The saved password did not open the backups: Restic refused it, or the password command could not read it."""
+
+    failure_code = "repository_authentication_failed"
+
+
+class RepositoryLocked(EngineFailure):
+    """Restic could not lock the backups: another task holds them, or one that was cut off left its lock behind."""
+
+    failure_code = "repository_locked"
 
 
 def utc_now() -> str:
@@ -190,18 +291,19 @@ def _is_retryable_atomic_write_error(error: OSError) -> bool:
 
 
 def atomic_write_json(path: Path, value: Any) -> None:
+    # A Windows name can hold an unpaired surrogate, which UTF-8 cannot; written as \udc80 it is still valid JSON.
     atomic_write_text(
-        path, json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+        path, json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False) + "\n", errors="backslashreplace"
     )
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+def atomic_write_text(path: Path, text: str, *, errors: str = "strict") -> None:
     """Replace a file with UTF-8 text (no BOM, LF line endings) in one step."""
     path.parent.mkdir(parents=True, exist_ok=True)
     for attempt in range(ATOMIC_WRITE_ATTEMPTS):
         temporary = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
         try:
-            with temporary.open("w", encoding="utf-8", newline="\n") as handle:
+            with temporary.open("w", encoding="utf-8", errors=errors, newline="\n") as handle:
                 handle.write(text)
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -342,15 +444,18 @@ def repository_storage_mode(config: dict[str, Any]) -> str:
             "repository_storage_mode must be one of: "
             + ", ".join(sorted(REPOSITORY_STORAGE_MODES))
         )
-    repository_drive, _tail = ntpath.splitdrive(
-        ntpath.abspath(str(config.get("repository", "")))
-    )
+    # Only the My Drive folder of Google Drive for desktop needs the Google Drive mode. Any other folder on a drive
+    # lettered G: is an ordinary one: an external disk often gets that letter, and Setup and Change location accept it.
+    # The letter is compared first: _is_within looks both paths up on disk, and a locked or unformatted drive at G:
+    # must not stop backups that are kept on another drive.
+    repository = str(config.get("repository", ""))
     if (
-        repository_drive.casefold() == "g:"
-        and mode != "google_drivefs_stream"
+        mode != "google_drivefs_stream"
+        and ntpath.splitdrive(ntpath.abspath(repository))[0].casefold() == "g:"
+        and _is_within(repository, EXPECTED_DRIVEFS_MY_DRIVE_ROOT)
     ):
         raise ValueError(
-            "a repository on G: requires explicit google_drivefs_stream mode"
+            r"a repository in G:\My Drive requires explicit google_drivefs_stream mode"
         )
     return str(mode)
 
@@ -365,6 +470,71 @@ def repository_access(config: dict[str, Any]) -> str:
     if not isinstance(value, str) or value not in REPOSITORY_ACCESS_VALUES:
         raise ValueError("unsupported repository_access")
     return value
+
+
+def restic_lowercase(text: str) -> str:
+    """Lower case one character at a time, as Go's strings.ToLower does for Restic's --iexclude-file."""
+    if text.isascii():
+        return text.lower()
+    return "".join(character.lower()[0] for character in text)
+
+
+def split_excluded_path(path: str, sources: list[str]) -> tuple[str, list[str]] | None:
+    """The protected folder a path is strictly inside, and the names below it; None for any other path."""
+    lowered = restic_lowercase(path)
+    for source in sources:
+        base = source.rstrip("\\")
+        if lowered.startswith(restic_lowercase(base) + "\\") and len(path) > len(base) + 1:
+            return source, path[len(base) + 1 :].split("\\")
+    return None
+
+
+def _is_or_is_below(child: str, parent: str) -> bool:
+    """_is_within for two paths that are already canonical and normcased."""
+    return child == parent or child.startswith(parent.rstrip("\\") + "\\")
+
+
+def configured_exclusions(value: Any, sources: list[str], canary_file: str) -> list[str]:
+    """backup-config.json "excluded_paths", checked again by the engine; absent or null is none.
+
+    Each is a full local path, written with backslashes, strictly inside one protected folder, not the restore test file or
+    anything holding it or beside it, and not inside another one of them. No name in it ends in a space or a dot: Restic
+    looks each item up by its full Windows path, which drops them, so such a line could leave out another item.
+    """
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > MAX_EXCLUDED_PATHS:
+        raise ValueError(f"excluded_paths must be a list of at most {MAX_EXCLUDED_PATHS} paths")
+    canary = Path(canary_file)
+    canary_key = _normalized_windows_path(canary)
+    canary_folder_key = _normalized_windows_path(canary.parent)
+    result: list[str] = []
+    keys: list[str] = []
+    total = 0
+    for item in value:
+        if (
+            not isinstance(item, str)
+            or len(item) > MAX_EXCLUDED_PATH_CHARACTERS
+            or not re.fullmatch(r'[A-Za-z]:(?:\\[^\\/:*?"<>|]+)+', item)
+            or any(ord(character) < 0x20 or 0xD800 <= ord(character) <= 0xDFFF for character in item)
+            or any(name.endswith((" ", ".")) for name in item.split("\\")[1:])
+        ):
+            raise ValueError(f"excluded_paths holds an unusable path: {item!r}")
+        total += len(item)
+        if total > MAX_EXCLUDED_TOTAL_CHARACTERS:
+            raise ValueError("excluded_paths is too long in total")
+        path = canonical_windows_path(item)
+        if split_excluded_path(path, sources) is None:
+            raise ValueError(f"excluded_paths entry is not inside a protected folder: {path}")
+        # Canonical already, so compared as text: asking Windows about every pair took minutes for a long list.
+        key = ntpath.normcase(path)
+        if _is_or_is_below(canary_key, key) or _is_or_is_below(key, canary_folder_key):
+            raise ValueError(f"excluded_paths would leave out the restore test file: {path}")
+        if any(_is_or_is_below(key, other) or _is_or_is_below(other, key) for other in keys):
+            raise ValueError(f"excluded_paths entries repeat or contain one another: {path}")
+        result.append(path)
+        keys.append(key)
+    return result
 
 
 def load_config(path: Path = DEFAULT_CONFIG, *, require_repository: bool = True) -> dict[str, Any]:
@@ -556,13 +726,13 @@ def load_config(path: Path = DEFAULT_CONFIG, *, require_repository: bool = True)
     excludes = Path(config["exclude_file"])
     canary = Path(config["canary_file"])
     if not restic.is_file():
-        raise FileNotFoundError(f"Restic executable is missing: {restic}")
+        raise ProtectedFileMissing(f"Restic executable is missing: {restic}")
     if not python.is_file():
-        raise FileNotFoundError(f"Python executable is missing: {python}")
+        raise ProtectedFileMissing(f"Python executable is missing: {python}")
     if not excludes.is_file():
-        raise FileNotFoundError(f"exclude file is missing: {excludes}")
+        raise ProtectedFileMissing(f"exclude file is missing: {excludes}")
     if not canary.is_file():
-        raise FileNotFoundError(f"restore canary is missing: {canary}")
+        raise ProtectedFileMissing(f"restore canary is missing: {canary}")
 
     patterns = [
         line.strip()
@@ -592,6 +762,10 @@ def load_config(path: Path = DEFAULT_CONFIG, *, require_repository: bool = True)
     if len(normalized_sources) != len(set(normalized_sources)):
         raise ValueError("duplicate source path in configuration")
     config["sources"] = [str(item) for item in sources]
+    if "excluded_paths" in config:
+        config["excluded_paths"] = configured_exclusions(
+            config["excluded_paths"], config["sources"], config["canary_file"]
+        )
 
     raw_identities = config["source_identities"]
     if not isinstance(raw_identities, dict):
@@ -810,14 +984,19 @@ def _cloud_attribute_classification(attributes: int | None) -> str:
     return "local"
 
 
-def _display_windows_path(path: str | Path) -> str:
-    """Return a canonical path without a Win32 extended-length prefix."""
+def _without_extended_prefix(path: str | Path) -> str:
+    """The path as text without a Win32 extended-length prefix; nothing else changes."""
     text = str(path)
     if text.startswith("\\\\?\\UNC\\"):
-        text = "\\\\" + text[8:]
-    elif text.startswith("\\\\?\\"):
-        text = text[4:]
-    return canonical_windows_path(text)
+        return "\\\\" + text[8:]
+    if text.startswith("\\\\?\\"):
+        return text[4:]
+    return text
+
+
+def _display_windows_path(path: str | Path) -> str:
+    """Return a canonical path without a Win32 extended-length prefix."""
+    return canonical_windows_path(_without_extended_prefix(path))
 
 
 def _extended_windows_path(path: str | Path) -> Path:
@@ -901,7 +1080,12 @@ def _directory_is_definitely_excluded(
         tuple[tuple[tuple[str, ...], tuple[str, ...]], ...],
     ],
 ) -> bool:
-    normalized = _display_windows_path(path).replace("\\", "/").rstrip("/")
+    # Lexical on purpose: the walk's paths come from os.scandir under a root that is
+    # already canonical, so their names are already the long ones, and asking Windows
+    # to expand each folder again cost about a millisecond per folder.
+    normalized = (
+        ntpath.normpath(_without_extended_prefix(path)).replace("\\", "/").rstrip("/")
+    )
     parts = tuple(
         component.casefold()
         for component in normalized.split("/")
@@ -1029,12 +1213,56 @@ def unarchivable_links_replaced(paths: list[str]) -> list[str]:
     return [path for path in paths if path in replaced]
 
 
+def resolve_excluded_paths(
+    config: dict[str, Any],
+) -> tuple[dict[str, list[str]], list[dict[str, str]]]:
+    """What a run leaves out: by protected folder, the paths below it; and the excluded paths kept in, with why.
+
+    Restic matches the line for an excluded path ignoring letter case, so one with a case twin beside it (or beside a
+    folder above it, below the protected folder) would also leave out the twin. Such an entry is backed up, as "case_twin".
+    """
+    applied: dict[str, list[str]] = {}
+    kept_in: list[dict[str, str]] = []
+    listings: dict[str, dict[str, int]] = {}
+
+    def has_case_twin(folder: str, names: list[str]) -> bool:
+        for name in names:
+            counts = listings.get(folder)
+            if counts is None:
+                counts = {}
+                try:
+                    with os.scandir(_extended_windows_path(folder)) as entries:
+                        for entry in entries:
+                            for key in _restic_case_keys(entry.name):
+                                counts[key] = counts.get(key, 0) + 1
+                except OSError:
+                    # A folder that is not there, or cannot be listed, shows no twin; Restic reads nothing in it either.
+                    counts = {}
+                listings[folder] = counts
+            if any(counts.get(key, 0) > 1 for key in _restic_case_keys(name)):
+                return True
+            folder = ntpath.join(folder, name)
+        return False
+
+    for path in config.get("excluded_paths") or []:
+        split = split_excluded_path(path, config["sources"])
+        if split is None:
+            raise ValueError(f"excluded_paths entry is not inside a protected folder: {path}")
+        source, names = split
+        if has_case_twin(source, names):
+            kept_in.append({"path": path, "reason": "case_twin"})
+        else:
+            applied.setdefault(source, []).append("\\".join(names))
+    return applied, kept_in
+
+
 def scan_cloud_placeholders(
     source: Path,
     *,
     sample_limit: int = SOURCE_PREFLIGHT_SAMPLE_LIMIT,
     exclude_file: Path | None = None,
     unarchivable_limit: int = UNARCHIVABLE_LINK_LIMIT,
+    left_out: list[str] | None = None,
 ) -> dict[str, Any]:
     """Classify a source tree from Windows attributes without opening file data.
 
@@ -1046,6 +1274,9 @@ def scan_cloud_placeholders(
     source_display = Path(_display_windows_path(source))
     source_io = _extended_windows_path(source_display)
     exclusion_rules = _literal_directory_exclusion_rules(exclude_file)
+    # The folders and files the person left out (paths below the source): the walk does not look at them, as Restic will not,
+    # so nothing in them can fail the run.
+    skipped = {restic_lowercase(relative) for relative in left_out or ()}
     unarchivable: dict[str, Any] = {
         # Every entry with one of the tags, and those of them that can be left
         # out: at most unarchivable_limit + 1 are kept, since a run with more
@@ -1066,6 +1297,9 @@ def scan_cloud_placeholders(
         "excluded_directories_skipped": 0,
         "vanished_entries_skipped": 0,
         "samples": [],
+        # Files and folders whose names end in a dot or a space: not in the backup.
+        "unreadable_name_count": 0,
+        "unreadable_names": [],
     }
 
     def record_sample(path: str | Path, classification: str, **details: Any) -> None:
@@ -1140,6 +1374,10 @@ def scan_cloud_placeholders(
                 for entry in entries:
                     for key in _restic_case_keys(entry.name):
                         name_keys[key] = name_keys.get(key, 0) + 1
+                    if skipped and restic_lowercase(
+                        ntpath.join(relative_directory, entry.name)
+                    ) in skipped:
+                        continue
                     try:
                         if (
                             entry.is_dir(follow_symlinks=False)
@@ -1174,6 +1412,17 @@ def scan_cloud_placeholders(
                                 winerror=getattr(error, "winerror", None),
                                 errno=getattr(error, "errno", None),
                             )
+                        continue
+                    # Restic asks Windows for each item by its full path, which drops dots and spaces at the end of a
+                    # name. So it never reads this one, and says nothing, or reads the item without them in its place.
+                    # (A WSL special file stays with the check below.)
+                    if entry.name.endswith((" ", ".")) and _unarchivable_reparse_tag(
+                        entry_stat, getattr(entry_stat, "st_file_attributes", None)
+                    ) is None:
+                        result["unreadable_name_count"] += 1
+                        if len(result["unreadable_names"]) < sample_limit:
+                            # As text only: canonicalizing it would drop the very characters that matter.
+                            result["unreadable_names"].append(_without_extended_prefix(entry.path))
                         continue
                     _classification, attributes = classify(entry.path, entry_stat)
                     special_tag = _unarchivable_reparse_tag(entry_stat, attributes)
@@ -1229,13 +1478,164 @@ def scan_cloud_placeholders(
     return result
 
 
+def _is_link(metadata: Any) -> bool:
+    """Whether a folder's own metadata (lstat) says it stands for another place."""
+    return stat.S_ISLNK(metadata.st_mode) or bool(
+        getattr(metadata, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT
+        and getattr(metadata, "st_reparse_tag", 0) & REPARSE_TAG_NAME_SURROGATE
+    )
+
+
+def first_link_in_path(path: str) -> str | None:
+    """The topmost folder from the drive root down to ``path`` that is a junction or a symbolic link, or None.
+
+    ``path`` is a canonical drive-letter path. Nothing is followed to get there: each folder is looked at only once
+    every folder above it is known to be an ordinary one. Raises OSError as os.lstat does.
+    """
+    drive, tail = ntpath.splitdrive(path)
+    prefix = "\\\\?\\" if re.fullmatch(r"[A-Za-z]:", drive) else ""
+    current = drive + "\\"
+    for part in (part for part in tail.split("\\") if part):
+        current = ntpath.join(current, part)
+        if _is_link(os.lstat(prefix + current)):
+            return current
+    return None
+
+
+def _source_folder_api():
+    import ctypes
+    from ctypes import wintypes
+    from types import SimpleNamespace
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel32.CreateFileW
+    create.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    create.restype = wintypes.HANDLE
+    close = kernel32.CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    final_path = kernel32.GetFinalPathNameByHandleW
+    final_path.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+    final_path.restype = wintypes.DWORD
+    volume = kernel32.GetVolumeInformationByHandleW
+    volume.argtypes = [
+        wintypes.HANDLE,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.DWORD),
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+    ]
+    volume.restype = wintypes.BOOL
+    return SimpleNamespace(create=create, close=close, final_path=final_path, volume=volume)
+
+
+class HeldSources(AbstractContextManager["HeldSources"]):
+    """The protected folders, held open without delete sharing until Restic has read them.
+
+    Windows then refuses to rename or delete a held folder or any folder above it, and a folder that holds something
+    cannot be turned into a junction, so nothing on the way to a held folder can be swapped for a link between the
+    check and the end of the backup. Programs can still read, write, add, rename and delete everything inside.
+    """
+
+    def __init__(self) -> None:
+        self._handles: list[tuple[int, Any]] = []
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
+        self.close()
+
+    def close(self) -> None:
+        while self._handles:
+            handle, api = self._handles.pop()
+            api.close(handle)
+
+    def _open(self, api: Any, path: str) -> int:
+        import ctypes
+
+        delays = iter(SOURCE_HOLD_RETRY_DELAYS)
+        while True:
+            handle = api.create(
+                "\\\\?\\" + path,
+                0x0001 | 0x0080,  # FILE_LIST_DIRECTORY (share modes are only enforced with it), FILE_READ_ATTRIBUTES
+                0x0001 | 0x0002,  # FILE_SHARE_READ | FILE_SHARE_WRITE, never FILE_SHARE_DELETE
+                None,
+                3,  # OPEN_EXISTING
+                0x02000000,  # FILE_FLAG_BACKUP_SEMANTICS
+                None,
+            )
+            if handle != ctypes.c_void_p(-1).value:
+                return handle
+            error = ctypes.get_last_error()
+            delay = next(delays, None) if error == 32 else None  # ERROR_SHARING_VIOLATION
+            if delay is None:
+                raise ctypes.WinError(error)
+            time.sleep(delay)
+
+    def _final_path(self, api: Any, handle: int) -> str:
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(32768)
+        # VOLUME_NAME_NT (\Device\...): the two paths are only compared with each other, and a volume whose driver does
+        # not use Windows' mount manager (some RAM and virtual disks) has no drive-letter form to ask for.
+        length = api.final_path(handle, buffer, len(buffer), 0x2)
+        if not 0 < length < len(buffer):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return ntpath.normcase(ntpath.normpath(buffer.value))
+
+    def hold(self, path: str) -> None:
+        """Hold the folder at the canonical drive-letter path ``path``; anything else (never a protected folder
+        Rewindle accepts) is left alone.
+
+        Raises SourceFolderLinked when what opens there is not the folder the path names (something on the way became
+        a link after it was checked), and OSError when the folder cannot be held.
+        """
+        import ctypes
+        from ctypes import wintypes
+
+        drive, tail = ntpath.splitdrive(path)
+        if os.name != "nt" or not re.fullmatch(r"[A-Za-z]:", drive):
+            return
+        api = _source_folder_api()
+        handle = self._open(api, path)
+        self._handles.append((handle, api))
+        # The configured drive, not what was opened on it, which a link may have taken elsewhere.
+        root = self._open(api, drive + "\\")
+        try:
+            flags = wintypes.DWORD()
+            if not api.volume(root, None, 0, None, None, ctypes.byref(flags), None, 0):
+                raise ctypes.WinError(ctypes.get_last_error())
+            # A file system without reparse points (FAT32, exFAT) cannot hold a junction or a symbolic link.
+            if not flags.value & FILE_SUPPORTS_REPARSE_POINTS:
+                return
+            # The drive letter's own final path, so that a letter that stands for a folder compares correctly.
+            expected = ntpath.join(self._final_path(api, root), tail.lstrip("\\"))
+        finally:
+            api.close(root)
+        if self._final_path(api, handle) != ntpath.normcase(ntpath.normpath(expected)):
+            raise SourceFolderLinked(f"source is reached through a link (junction or symbolic link): {path}")
+
+
 def preflight_sources(
     config: dict[str, Any],
     *,
     volume_serial_reader: Callable[[Path], str] | None = None,
     placeholder_scanner: Callable[[Path], dict[str, Any]] | None = None,
+    held: HeldSources | None = None,
 ) -> dict[str, Any]:
     """Return complete per-source readiness records without invoking Restic.
+
+    A source that is itself a junction or a symbolic link, or lies below one, fails with its "link_path": Restic
+    would follow a link above the folder and store a link at the folder as an empty entry. With ``held``, each source
+    is also held open (see HeldSources) so that stays true until the caller closes it.
 
     "unarchivable_links" lists, for each scanned source, the WSL special files
     the backup leaves out of this run and those it cannot (see
@@ -1243,6 +1643,7 @@ def preflight_sources(
     """
     read_serial = volume_serial_reader or volume_serial
     policy = str(config.get("cloud_placeholder_policy", "strict"))
+    left_out, kept_in = resolve_excluded_paths(config)
     records: list[dict[str, Any]] = []
     failures: list[str] = []
     found_links: list[tuple[str, dict[str, Any]]] = []
@@ -1276,8 +1677,12 @@ def preflight_sources(
             "overall_status": "pending",
         }
         source_path = Path(canonical)
+        link = None
+        source_stat = None
         try:
-            source_stat = os.stat(source_path, follow_symlinks=False)
+            link = first_link_in_path(canonical)
+            if link is None:
+                source_stat = os.stat(source_path, follow_symlinks=False)
         except FileNotFoundError:
             record["readiness"] = "missing"
             record["overall_status"] = "missing"
@@ -1292,6 +1697,36 @@ def preflight_sources(
                 "errno": getattr(error, "errno", None),
             }
             failures.append(f"source is inaccessible: {canonical}")
+            records.append(record)
+            continue
+        if held is not None and source_stat is not None and stat.S_ISDIR(source_stat.st_mode):
+            try:
+                held.hold(canonical)
+            except SourceFolderLinked:
+                link = canonical
+            except OSError as error:
+                record["readiness"] = "inaccessible"
+                record["overall_status"] = "inaccessible"
+                record["access_error"] = {
+                    "winerror": getattr(error, "winerror", None),
+                    "errno": getattr(error, "errno", None),
+                }
+                failures.append(
+                    f"source is in use by another program and could not be held open: {canonical}"
+                    if getattr(error, "winerror", None) == 32
+                    else f"source could not be held open: {canonical}"
+                )
+                records.append(record)
+                continue
+        if link is not None:
+            record["readiness"] = "linked"
+            record["overall_status"] = "link"
+            record["link_path"] = link
+            failures.append(
+                f"source folder is now a link (junction or symbolic link): {canonical}"
+                if ntpath.normcase(link) == ntpath.normcase(canonical)
+                else f"source is below a link (junction or symbolic link): {canonical} (the link is {link})"
+            )
             records.append(record)
             continue
         if not stat.S_ISDIR(source_stat.st_mode):
@@ -1337,6 +1772,7 @@ def preflight_sources(
                         if configured_excludes
                         else None
                     ),
+                    left_out=left_out.get(str(configured_source)),
                 )
             else:
                 cloud_scan = placeholder_scanner(source_path)
@@ -1385,7 +1821,7 @@ def preflight_sources(
             )
         records.append(record)
 
-    return {
+    result = {
         "schema_version": 1,
         "policy": policy,
         "status": "ready" if not failures else "failed",
@@ -1393,6 +1829,58 @@ def preflight_sources(
         "failures": failures,
         "unarchivable_links": _unarchivable_links_per_source(found_links),
     }
+    if config.get("excluded_paths"):
+        result["left_out"] = {"applied": left_out, "kept_in": kept_in}
+    return result
+
+
+def _is_whole_permissioned_drive(path: str) -> bool:
+    """Whether the path is the whole of an NTFS or ReFS drive.
+
+    Only those keep folders of Windows' own at the root that a backup cannot
+    open (the drives the folder chooser, the manager and Setup refuse whole).
+    False when the file system cannot be read.
+    """
+    drive, tail = ntpath.splitdrive(path)
+    if not drive or tail not in ("", "\\", "/"):
+        return False
+    try:
+        return windows_volume_metadata(Path(path)).filesystem in ("NTFS", "REFS")
+    except (OSError, ValueError):
+        return False
+
+
+def source_preflight_error(preflight: dict[str, Any]) -> SourcePreflightFailed:
+    """The failure a run records for a preflight that is not ready.
+
+    One problem is named, the one only its own words would explain: a different
+    drive, then a folder that is now reached through a link, then a protected
+    drive that cannot be walked because of Windows' own folders, then anything
+    else that is missing or unreadable, and online-only files when that is all
+    that is wrong.
+    """
+    message = "source preflight failed: " + "; ".join(preflight["failures"])
+    records = preflight["sources"]
+    if any(record["overall_status"] == "volume_mismatch" for record in records):
+        return SourceVolumeMismatch(message)
+    if any(record.get("link_path") for record in records):
+        return SourceFolderLinked(message)
+    if any(
+        record["overall_status"] == "cloud_classification_inaccessible"
+        and _is_whole_permissioned_drive(str(record.get("canonical_path", "")))
+        for record in records
+    ):
+        return SourceWholeDrive(message)
+    if any(record["overall_status"] not in ("ready", "cloud_only") for record in records):
+        return SourcePreflightFailed(message)
+    online_only = sum(
+        int((record.get("cloud_scan") or {}).get("cloud_only_count", 0))
+        for record in records
+        if record["overall_status"] == "cloud_only"
+    )
+    if online_only:
+        return SourceOnlineOnly(message, {"cloud_only_count": online_only})
+    return SourcePreflightFailed(message)
 
 
 def _unarchivable_links_per_source(
@@ -1829,10 +2317,16 @@ def _validate_drivefs_provider(
     cache_free = shutil.disk_usage(cache_directory).free
     minimum_cache_free = _minimum_drivefs_cache_free_bytes(config)
     if cache_free < minimum_cache_free:
-        raise RepositoryLowSpace(
-            "Google DriveFS cache free space is inadequate: "
+        cache_drive = ntpath.splitdrive(str(cache_directory))[0].upper()
+        raise DriveCacheLowSpace(
+            f"Google DriveFS cache free space is inadequate on {cache_drive}: "
             f"{cache_free / 1024**3:.1f} GiB available; "
-            f"{minimum_cache_free / 1024**3:.1f} GiB required"
+            f"{minimum_cache_free / 1024**3:.1f} GiB required",
+            {
+                "cache_drive": cache_drive,
+                "free_bytes": cache_free,
+                "required_bytes": minimum_cache_free,
+            },
         )
     return {
         "drivefs_root": str(drivefs_root),
@@ -1864,7 +2358,7 @@ def validate_repository_storage_readiness(
     )
     config_file = repository / "config"
     if not repository.is_dir() or not config_file.is_file():
-        raise RuntimeError(
+        raise RepositoryMissing(
             f"initialized Google DriveFS Restic repository is unavailable: {repository}"
         )
     try:
@@ -1912,6 +2406,86 @@ def read_recorded_repository_id(config: dict[str, Any]) -> str | None:
     ):
         return None
     return repository_id.lower()
+
+
+# Unusual changes that are waiting for the person to confirm them. A backup that holds for review writes this record
+# (backup.update_pending_anomaly_review), so a later backup, which compares itself with the changed files and finds nothing
+# unusual, cannot clear the question. Only a confirmation answers it (anomaly_review.py writes the acknowledgement), and the
+# next verified backup then removes it.
+PENDING_ANOMALY_REVIEW_NAME = "anomaly-pending.json"
+PENDING_ANOMALY_REVIEW_SCHEMA = "ResticBackuper.PendingAnomalyReview.v1"
+ANOMALY_ACKNOWLEDGEMENT_NAME = "anomaly-acknowledgement.json"
+MAX_ANOMALY_RECORD_BYTES = 256 * 1024
+
+
+def _read_state_record(path: Path) -> tuple[dict[str, Any], str] | None:
+    """One small JSON object from the protected state folder with the SHA-256 of its bytes, or None."""
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_ANOMALY_RECORD_BYTES:
+            return None
+        data = path.read_bytes()
+        value = json.loads(data.decode("utf-8-sig"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(value, dict):
+        return None
+    return value, hashlib.sha256(data).hexdigest()
+
+
+def read_pending_anomaly_review(
+    state_directory: Path, plan_id: Any, repository_id: Any
+) -> tuple[dict[str, Any], str] | None:
+    """The record of unconfirmed unusual changes for this plan and these backups, with its SHA-256, or None.
+
+    A record left by another plan or another set of backups says nothing about this one. The configuration
+    generation is deliberately not compared: a folder added since does not answer the question.
+    """
+    loaded = _read_state_record(state_directory / PENDING_ANOMALY_REVIEW_NAME)
+    if loaded is None:
+        return None
+    record = loaded[0]
+    if (
+        record.get("schema") != PENDING_ANOMALY_REVIEW_SCHEMA
+        or record.get("schema_version") != 1
+        or record.get("plan_id") != plan_id
+        or record.get("repository_id") != repository_id
+        or not isinstance(record.get("run_id"), str)
+        or not isinstance(record.get("snapshot_id"), str)
+        or not isinstance(record.get("change_anomaly"), dict)
+    ):
+        return None
+    return loaded
+
+
+def anomaly_review_confirmed(state_directory: Path, record: dict[str, Any], record_sha256: str) -> bool:
+    """Whether the person has confirmed this record: an approval of its exact bytes, or of its newest backup.
+
+    Counted only as the dashboard counts it (TrustedAcknowledgement and ApplyPendingAnomalyReview in Telemetry.cs): an
+    approval that nobody but Administrators or SYSTEM can change, for this plan and these backups.
+    """
+    path = state_directory / ANOMALY_ACKNOWLEDGEMENT_NAME
+    loaded = _read_state_record(path)
+    if loaded is None:
+        return False
+    try:
+        verify_admin_only_record(path)
+    except (OSError, RuntimeError):
+        return False
+    approval = loaded[0]
+    scope = approval.get("scope")
+    if (
+        approval.get("schema") != "ResticBackuper.AnomalyReview.v1"
+        or approval.get("decision") != "approved"
+        or not isinstance(scope, list)
+        or "anomaly_review_acknowledgement" not in scope
+        or approval.get("plan_id") != record.get("plan_id")
+        or approval.get("repository_id") != record.get("repository_id")
+    ):
+        return False
+    return approval.get("backup_evidence_sha256") == record_sha256 or (
+        approval.get("run_id") == record.get("run_id")
+        and approval.get("snapshot_id") == record.get("snapshot_id")
+    )
 
 
 def read_pinned_restic_version(config: dict[str, Any]) -> str | None:
@@ -2549,6 +3123,93 @@ def windows_directory() -> Path:
     return Path(buffer.value)
 
 
+def running_restic_processes(
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> list[int]:
+    """The IDs of every restic.exe that Windows says is running on this computer; raises when it can't be asked."""
+    # An elevated caller's SystemRoot comes from the user's profile; the Windows API names the real system folder.
+    tasklist = windows_directory() / "System32" / "tasklist.exe"
+    result = runner(
+        [str(tasklist), "/FI", "IMAGENAME eq restic.exe", "/FO", "CSV", "/NH"],
+        check=False,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        shell=False,
+        creationflags=CREATE_NO_WINDOW,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("Windows process inspection failed, so no repository lock was removed.")
+    processes: list[int] = []
+    for line in result.stdout.splitlines():
+        if not line.strip() or line.lstrip().startswith("INFO:"):
+            continue
+        try:
+            row = next(csv.reader([line]))
+        except (csv.Error, StopIteration) as error:
+            raise RuntimeError("Windows returned invalid process metadata.") from error
+        if len(row) < 2 or row[0].casefold() != "restic.exe":
+            continue
+        try:
+            processes.append(int(row[1].replace(",", "")))
+        except ValueError as error:
+            raise RuntimeError("Windows returned an invalid Restic process ID.") from error
+    return processes
+
+
+def repository_lock_files(repository: Path) -> int | None:
+    """How many Restic lock files the repository holds, or None when its locks folder can't be listed."""
+    try:
+        with os.scandir(Path(repository) / "locks") as entries:
+            return sum(1 for entry in entries if RESTIC_LOCK_NAME.fullmatch(entry.name))
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        return None
+
+
+def remove_stale_locks(
+    repository: Path,
+    unlock_command: list[str],
+    run: Callable[[list[str]], subprocess.CompletedProcess[str]],
+    *,
+    process_reader: Callable[[], list[int]] | None = None,
+) -> dict[str, Any] | None:
+    """Clear the locks that a Restic which was cut off (a power cut, a forced stop, a pulled drive) left behind.
+
+    Only a caller that holds run.lock calls this, before its first Restic command that needs a lock. `unlock_command` is
+    `restic ... unlock` without --remove-all, so Restic removes only the locks it judges stale itself: those older than 30
+    minutes, or made on this computer by a process that no longer runs. It runs only when a lock is there, and not while
+    any Restic process runs on this computer: a restore someone started by hand can look stale after a long sleep.
+
+    Returns what happened, for the caller's log, or None when the repository holds no lock. Nothing here fails the run: a
+    lock that stays is met by the next command, which says so.
+    """
+    found = repository_lock_files(repository)
+    if found == 0:
+        return None
+    event: dict[str, Any] = {"locks_found": found}
+    try:
+        running = (process_reader or running_restic_processes)()
+    except (OSError, RuntimeError) as error:
+        return {**event, "outcome": "not_attempted", "reason": str(error)}
+    if running:
+        return {**event, "outcome": "not_attempted", "reason": "a Restic process is running on this computer"}
+    try:
+        result = run(unlock_command)
+    except OSError as error:
+        return {**event, "outcome": "failed", "reason": str(error)}
+    return {
+        **event,
+        "outcome": "unlocked" if result.returncode == 0 else "failed",
+        "restic_exit_code": result.returncode,
+        "locks_left": repository_lock_files(repository),
+    }
+
+
 def _prepare_restic_temp_directory(command: list[str] | None) -> Path | None:
     """Create and return the protected folder for Restic's temporary packs.
 
@@ -2890,6 +3551,17 @@ def run_capture(
                 raise
 
 
+def _is_progress_line(line: str) -> bool:
+    """Whether a line of Restic's output is one of its --json progress updates."""
+    if '"status"' not in line:
+        return False
+    try:
+        value = json.loads(line)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(value, dict) and value.get("message_type") == "status"
+
+
 def stream_command(
     command: list[str],
     log_handle,
@@ -2899,7 +3571,12 @@ def stream_command(
     cancellation: CancellationToken | None = None,
     on_cancellation: CancellationCallback | None = None,
 ) -> int:
+    """Run a command and write its output to the run log, passing every line to on_line.
+
+    The log gets every line except most of Restic's progress updates (see PROGRESS_LOG_INTERVAL_SECONDS).
+    """
     cancellation_checkpoint(cancellation, on_cancellation)
+    progress_logged = float("-inf")
     with _WindowsCtrlBreakConsole(bool(cancellation and cancellation.enabled)) as console:
         with _WindowsKillOnCloseJob() as job:
             process = subprocess.Popen(
@@ -2923,8 +3600,16 @@ def stream_command(
                 assert process.stdout is not None
 
                 def consume(_stream_name: str, line: str) -> None:
-                    log_handle.write(line)
-                    log_handle.flush()
+                    nonlocal progress_logged
+                    keep = True
+                    if _is_progress_line(line):
+                        now = time.monotonic()
+                        keep = now - progress_logged >= PROGRESS_LOG_INTERVAL_SECONDS
+                        if keep:
+                            progress_logged = now
+                    if keep:
+                        log_handle.write(line)
+                        log_handle.flush()
                     if on_line is not None:
                         on_line(line.rstrip("\r\n"))
 
@@ -2946,8 +3631,18 @@ class RunLockUnavailable(RuntimeError):
     """Raised when another protected operation owns byte zero of run.lock."""
 
 
-class SourceUpdateJournalPresent(RuntimeError):
+class PendingJournalPresent(RuntimeError):
+    """Raised while an unfinished protected change (a move of the backup location, say) blocks everything that takes the
+    run lock."""
+
+    # What a backup that could not start records (backup.record_start_failure).
+    failure_code = "unfinished_change"
+
+
+class SourceUpdateJournalPresent(PendingJournalPresent):
     """Raised until the protected source manager reconciles an interrupted update."""
+
+    failure_code = "unfinished_folder_change"
 
 
 # Whoever holds byte zero of run.lock keeps every backup and protected change from
@@ -3325,6 +4020,15 @@ def _preliminary_state_directory(config_path: Path) -> Path:
     return Path(state_value).resolve(strict=False)
 
 
+def state_directory_for(config_path: Path) -> Path:
+    """The state folder a configuration names, also when the configuration itself can't be loaded.
+
+    Only for recording why a run could not start: the protected configuration's state folder is fixed, so it is found
+    even when the file is gone or damaged.
+    """
+    return _preliminary_state_directory(Path(os.path.abspath(str(config_path))))
+
+
 def load_config_under_lock(
     path: Path = DEFAULT_CONFIG,
     *,
@@ -3371,7 +4075,7 @@ def load_config_under_lock(
                 raise SourceUpdateJournalPresent(
                     "source-update recovery is pending; " + message
                 )
-            raise RuntimeError(message)
+            raise PendingJournalPresent(message)
         config = load_config(config_path, require_repository=require_repository)
         authoritative_state = Path(config["state_directory"]).resolve(strict=False)
         if not _same_windows_path(authoritative_state, lock_state):

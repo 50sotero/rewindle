@@ -19,7 +19,12 @@ SetupBridge ──▶ PlanRunner ──▶ powershell.exe Install-ResticBackuper
 
 Setup unpacks the release ZIP, the wizard's web files and the WebView2 libraries from its own resources into
 `%TEMP%\RewindleSetup-<guid>\`, serves the pages from there through a virtual host, and deletes the folder when it
-exits. Nothing on the PC is changed until **Install**, and then only by the installer.
+exits. Progress files go in folders of the same name under the profile's own `AppData\Local\Temp`, owned by the
+account, because the elevated scripts accept no other place (TEMP may have been moved). Nothing on the PC is changed
+until **Install**, and then only by the installer.
+
+Setup stops at the start when it runs as another account than the one signed in to Windows ("Run as administrator" or
+"Run as different user" with another account), since it would set up backups of the wrong files.
 
 ## Files
 
@@ -35,6 +40,7 @@ exits. Nothing on the PC is changed until **Install**, and then only by the inst
 | `PlanRunner.cs` | Plan mode: runs the installer without elevation and reads the plan it writes. |
 | `SetupOperation.cs`, `ProgressTail.cs` | Install and uninstall: the last check, the one elevated start, following the progress file. |
 | `FolderMeasurer.cs`, `FolderPicker.cs` | Cancellable folder sizes (links skipped, access denied counted) and the Windows folder chooser. |
+| `RecoveryKey.cs` | The recovery key of backups made on another PC: reading it, and the restricted temporary file the installer reads it from. |
 | `CommandLine.cs`, `Json.cs`, `ProjectLinks.cs`, `SystemTheme.cs`, `SetupLog.cs` | Small helpers. |
 | `build.ps1` | Builds the wizard and the host and embeds everything (called by `build\Build-Release.ps1`). |
 
@@ -52,9 +58,11 @@ only places that know the contract's shapes, so a change to `docs/setup-contract
   install carries it (the wizard sends the choice only for a location without backups), so the check judges the install
   as it will run. Then one elevated start (`runas`) with `-Unattended -ExpectedUserSid <sid>
   -ProgressPath <progress.jsonl in a folder Setup made> ...` and `-StartBackup` if asked. A declined Windows prompt is
-  a cancellation, not an error. Cancel works until Windows has been asked.
-- **Uninstall**: `Uninstall-ResticBackuper.ps1 -Unattended -ExpectedUserSid <sid> -ProgressPath ...`, from the installed
-  (administrator-protected) copy when there is one, otherwise from the bundle.
+  a cancellation, not an error. Cancel works until Windows has been asked. A failed result's code and detail go to
+  the log.
+- **Uninstall**: `Uninstall-ResticBackuper.ps1 -Unattended -ExpectedUserSid <sid> -ProgressPath ...`, from the bundle;
+  from the installed (administrator-protected) copy only for a release newer than Setup (see `uninstall` below and
+  Security).
 - The progress file is read line by line while another process writes it: it may not exist yet, a line may be half
   written, a character may be split, and the file starts with a byte-order mark. An installer that ends without a
   result line is a failure that says so.
@@ -72,14 +80,16 @@ dropped unless it comes from the page's own address, is a JSON object under 256 
 | `hello` | Host version, theme, contrast, motion, locale. |
 | `getPlan` | `inputs` are checked (absolute drive-letter paths without quotes, control characters or `..`; at most 64 folders, none containing `;`; a `HH:mm` time; known storage modes) and become an argument array. |
 | `browseFolder`, `browseRepositoryFolder` | The Windows folder chooser, shown after the message handler returns; the answer must be an existing folder. |
-| `measureFolders`, `cancelMeasure` | Up to 32 checked paths; sizes stream as events, two folders at a time; junctions and symbolic links are not followed. |
-| `install`, `uninstall`, `cancelInstall` | `choices` must be complete and valid; one operation at a time; cancel only before the Windows prompt. |
+| `setRecoveryKey` | The recovery key of backups already in the chosen folder: `file` shows the Windows file chooser (a key file under 64 KB with one `Password:` line), `password` takes the password typed or pasted (printable ASCII, no spaces, at least 40 characters), `none` forgets it. The password stays in the host: the answer holds only whether one is kept and the file's name. |
+| `measureFolders`, `cancelMeasure` | Up to 32 checked paths; sizes stream as events, two folders at a time; junctions and symbolic links are not followed, and what the plans say a continued backup plan leaves out (`resolved.left_out`) is skipped. |
+| `install`, `uninstall`, `cancelInstall` | `choices` must be complete and valid; one operation at a time; cancel only before the Windows prompt. `uninstall` with `reinstall: true` is the first half of a reinstall. It runs this setup's own uninstaller; the installed one is run only for a release newer than Setup, or one whose version can't be read, and then only when it speaks the progress contract and leaves running work alone. |
 | `openDashboard` | Starts the installed dashboard only: `ResticBackuperDashboard.exe` in `%ProgramFiles%\ResticBackuper`; a path the installer reported is not trusted beyond that. |
 | `saveRecoveryKeyCopy`, `showRecoveryKey` | Work on the key path the installer reported (a `.txt`, under 64 KB, not a link), never one the page names; the copy is read back and compared. If only administrators can read the key, the page is told to show it in Explorer instead. |
+| `setRecoveryKeySettled` | The page says whether the person has said they keep the new key (or has finished). Until then, closing the window asks first. |
 | `copyText` | At most 64 KB to the clipboard. |
 | `openUrl` | One of `readme`, `issues`, `license`, `requirements`, each a fixed address of the project's own. |
 | `setZoom` | `in`, `out` or `reset`. |
-| `close` | Closes the window, unless an elevated install is working. |
+| `close` | Closes the window, unless an elevated install is working. It asks first while a new recovery key is unsettled, and between the removal half of a reinstall and a successful install, because backups are off. |
 
 ## Security
 
@@ -99,7 +109,11 @@ dropped unless it comes from the page's own address, is a JSON object under 256 
 - `Program.Main` first limits where Windows looks for a DLL that Setup asks for by name to System32
   (`SetDefaultDllDirectories`, in `DllSearch.cs`), so a DLL left next to the downloaded setup program is never loaded in
   place of Windows' own. Everything else runs after that, in `Program.Start`.
-- The log (`%TEMP%\Rewindle-Setup.log`) holds what Setup did, never file contents, passwords or the recovery key.
+- The log (`%TEMP%\Rewindle-Setup.log`) holds what Setup did, never file contents, passwords or the recovery key. The
+  log of the run before is kept as `Rewindle-Setup.previous.log`.
+- A recovery key the person gave is kept in memory. For each plan and for the install, the installer reads it from a new
+  file in Setup's temporary folder that only this account, SYSTEM and Administrators can open, given by path
+  (`-RecoveryKeyFile`) and deleted when the installer ends.
 - The unpacked bundle sits in the user's temp folder, which any program the user runs can change, also while Windows'
   permission prompt is showing. So an elevated run of the installer (or of the bundled uninstaller) never runs it from
   there: `ElevatedBootstrap.cs` passes a short bootstrap as `-EncodedCommand` that first limits PowerShell's module path
@@ -108,9 +122,15 @@ dropped unless it comes from the page's own address, is a JSON object under 256 
   copies the script, the payload manifest and the payload into it (refusing links), checks the copies of the script and
   manifest against the SHA-256 values Setup took while unpacking its own resources, checks the argument file the same
   way, and only then runs the script from there; the installer verifies every payload file against that manifest.
-  Anything that doesn't match ends the run with exit code 70 before the script starts. The uninstaller installed in
-  Program Files is run where it is. The console path (`Install.cmd` from the ZIP) still runs from wherever the ZIP was
-  extracted.
+  Anything that doesn't match ends the run with exit code 70 before the script starts (71 when the protected folder
+  can't be made, 72 when a file can't be copied, 73 when the script can't be started); Setup says which, and that
+  nothing was changed. Setup runs its own bundled uninstaller, which carries this release's fixes, unless the installed
+  release is newer than Setup (or its version can't be read): then the uninstaller installed in Program Files is run
+  where it is, as long as it speaks the progress contract and leaves running work alone. The console path (`Install.cmd`
+  from the ZIP) still runs from wherever the ZIP was extracted.
+- Plan mode runs that unpacked script without elevating it, but a Setup started with "Run as administrator" runs it
+  with those rights. So `PlanRunner.cs` holds the script open with only reading shared, checks it against the SHA-256
+  taken at unpacking, and runs its resolved path while holding it.
 
 ## Build and test
 

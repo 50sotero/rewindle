@@ -4,6 +4,10 @@ Acknowledgement records that the operator reviewed the exact verified evidence.
 It does not pause or gate DriveFS upload. The anomaly record and maintenance
 hold remain intact for future destructive maintenance policy; no snapshot,
 repository file, or backup telemetry is rewritten by this workflow.
+
+The evidence is the last verified backup, or the record the backup keeps of
+unusual changes that are still waiting (anomaly-pending.json), which stays the
+question to answer after later backups have replaced last-success.json.
 """
 
 from __future__ import annotations
@@ -19,8 +23,20 @@ from typing import Any
 
 from credential_repair import sha256_file, validate_runtime_manifest
 from recovery_health import utc_now
-from restic_common import atomic_write_json, load_config_under_lock
-from secret_store import _current_user_sid, _security_sddl, restrict_acl, verify_restricted_acl
+from restic_common import (
+    PENDING_ANOMALY_REVIEW_NAME,
+    PENDING_ANOMALY_REVIEW_SCHEMA,
+    atomic_write_json,
+    load_config_under_lock,
+    read_recorded_repository_id,
+)
+from secret_store import (
+    _current_user_sid,
+    _security_sddl,
+    restrict_record_acl,
+    verify_record_acl,
+    verify_restricted_acl,
+)
 # The admin-only check lives in secret_store, so retention.py can use it without importing this module (and what it
 # imports). The names stay importable from here for the code and tests that use them.
 from secret_store import ADMIN_SIDS, RIGHT_TOKENS, WRITE_RIGHTS, _rights_mask, admin_only_writable_problem  # noqa: F401
@@ -69,7 +85,11 @@ def _verify_backup_evidence_acl(path: Path) -> None:
     except RuntimeError:
         pass
     for target, label in ((path, "file"), (path.parent, "folder")):
-        problem = admin_only_writable_problem(_security_sddl(target, include_owner=True))
+        # Where Windows makes the creator a file's owner, the backup's files belong to the user; the folder's OWNER RIGHTS
+        # entry still keeps them from being changed (see admin_only_writable_problem).
+        problem = admin_only_writable_problem(
+            _security_sddl(target, include_owner=True), owner_limited_by_owner_rights=True
+        )
         if problem:
             raise RuntimeError(f"The backup's evidence {label} is not protected ({problem}): {target}")
 
@@ -80,7 +100,7 @@ def _read_protected_object(path: Path, *, backup_evidence: bool = False) -> dict
     if backup_evidence:
         _verify_backup_evidence_acl(path)
     else:
-        verify_restricted_acl(path)
+        verify_record_acl(path)
     value = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(value, dict):
         raise RuntimeError(f"Protected review evidence is not one JSON object: {path.name}")
@@ -89,8 +109,7 @@ def _read_protected_object(path: Path, *, backup_evidence: bool = False) -> dict
 
 def _write_protected(path: Path, value: Any) -> None:
     atomic_write_json(path, value)
-    restrict_acl(path)
-    verify_restricted_acl(path)
+    restrict_record_acl(path)
 
 
 def _anomaly_sha256(anomaly: dict[str, Any]) -> str:
@@ -159,18 +178,35 @@ def approve(
         if "anomaly_review.py" not in names:
             raise RuntimeError("The protected runtime manifest does not authorize anomaly review.")
 
-    config, run_lock = load_config_under_lock(config_path)
+    # Only records in the state folder are read, so the person can confirm with the backup drive or Google Drive away.
+    config, run_lock = load_config_under_lock(config_path, require_repository=False)
     try:
         if sha256_file(config_path) != expected_config_sha256:
             raise RuntimeError("The protected configuration changed while waiting for anomaly review.")
         if config["plan_id"] != expected_plan_id or config["config_generation"] != expected_generation:
             raise RuntimeError("The anomaly-review request names another backup plan generation.")
         state = Path(config["state_directory"])
-        evidence_path = state / "last-success.json"
+        evidence_path = state / PENDING_ANOMALY_REVIEW_NAME
+        pending = _normal_file(evidence_path) and sha256_file(evidence_path) == expected_evidence_sha256
+        if not pending:
+            evidence_path = state / "last-success.json"
         evidence = _read_protected_object(evidence_path, backup_evidence=True)
         if sha256_file(evidence_path) != expected_evidence_sha256:
             raise RuntimeError("The latest verified backup changed after the anomaly was reviewed.")
-        if (
+        if pending:
+            # The backup that found the changes was verified when it wrote this record. Its plan generation is not
+            # compared: a folder added since does not answer the question.
+            recorded = read_recorded_repository_id(config)
+            if (
+                evidence.get("schema") != PENDING_ANOMALY_REVIEW_SCHEMA
+                or evidence.get("schema_version") != 1
+                or evidence.get("run_id") != expected_run_id
+                or evidence.get("snapshot_id") != expected_snapshot_id
+                or evidence.get("plan_id") != config["plan_id"]
+                or (recorded is not None and evidence.get("repository_id") != recorded)
+            ):
+                raise RuntimeError("The selected backup is not the one waiting for review.")
+        elif (
             evidence.get("state") not in {"success", "success_unchanged"}
             or evidence.get("verification_complete") is not True
             or evidence.get("maintenance_hold") is not True
@@ -226,6 +262,8 @@ def approve(
                 "anomaly_sha256",
             )
             if all(existing.get(name) == acknowledgement.get(name) for name in identity_fields):
+                # An older version left the record for the user to change, which the dashboard no longer believes.
+                restrict_record_acl(acknowledgement_path)
                 result = dict(existing)
                 result["state"] = "already_approved"
                 return result

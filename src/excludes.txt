@@ -80,6 +80,11 @@
 # Common sync-client scratch data
 **/.tmp.driveupload
 
+# Google Drive for desktop's own cache on this PC. With backups kept in Google
+# Drive it holds copies of their files, which a backup of the folder around it
+# would upload again every time.
+**/AppData/Local/Google/DriveFS
+
 # Intentionally NOT excluded: .git, worktrees, lockfiles, build, dist, out,
 # bin, obj, target, vendor, and ordinary project exports.
 #

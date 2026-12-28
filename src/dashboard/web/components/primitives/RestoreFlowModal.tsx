@@ -71,6 +71,10 @@ const capHint = (max: number) => `You can pick up to ${max} items. Select a pare
 const capNear = (max: number) => Math.max(1, max - 8);
 // A folder lists this many rows, and each "Show more" adds as many, so a folder of thousands of files does not draw them all at once.
 const ROW_CHUNK = 200;
+// How long typing in a cut-short folder's filter pauses before the host is asked to search the whole folder, and the longest
+// text it takes (FilterRestoreFlowFolder in DashboardWindow.RestoreFlow.cs).
+const FILTER_PAUSE_MS = 200;
+const FILTER_MAX_LENGTH = 260;
 // How many backed-up folders get a shortcut chip above the list.
 const MAX_JUMP_FOLDERS = 6;
 // What the footer says about the step. The main button points at it, so a button that waits says why.
@@ -124,6 +128,8 @@ const STAGE_LABELS: Record<string, string> = {
   preflight: 'Checking everything is ready',
   reading: 'Opening your backup',
   restoring: 'Copying and checking your files',
+  copying: 'Copying your files',
+  verifying: 'Checking your files',
   complete: 'Finished',
 };
 
@@ -322,8 +328,10 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
     }
     if (previousStepRef.current === activeStep) return;
     previousStepRef.current = activeStep;
-    // Focus is moved without scrolling, so a step opens at its top as well, not wherever the one before it was scrolled to.
+    // Focus is moved without scrolling, so a step opens at its top as well, not wherever the one before it was scrolled to. In a
+    // very short window it is the whole panel that scrolls, not the body (restore-flow.css).
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
+    if (panelRef.current) panelRef.current.scrollTop = 0;
     const frame = window.requestAnimationFrame(() => stepHeadingRef.current?.focus({ preventScroll: true }));
     return () => window.cancelAnimationFrame(frame);
   }, [activeStep]);
@@ -398,10 +406,12 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
   // a picker that was cancelled published nothing, so either way a later publish is no longer "the folder that was picked".
   useEffect(() => { destinationPickerPendingRef.current = false; }, [browseAnswered]);
 
+  // Set while the page itself closes the dialog, so that its close event is told apart from one the browser caused.
+  const closedByPageRef = useRef(false);
   const finishClose = useCallback(() => {
     if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
     closeTimerRef.current = null;
-    if (dialogRef.current?.open) dialogRef.current.close();
+    if (dialogRef.current?.open) { closedByPageRef.current = true; dialogRef.current.close(); }
     setClosing(false);
     setVisible(null);
     const returnFocus = returnFocusRef.current;
@@ -410,7 +420,8 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
   }, []);
 
   const close = useCallback(() => {
-    if (restoring || busy) return;
+    // A second press during the fade would ask the host to close a flow it has already closed, which it refuses.
+    if (restoring || busy || closing) return;
     setConfirmClose(false);
     // A refused command leaves its reason in the notice, which would otherwise outlive the dialog and show again in the next one.
     dismissNotice();
@@ -425,7 +436,7 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
       setClosing(false);
       if (flowRef.current?.open) setVisible(flowRef.current);
     });
-  }, [busy, dismissNotice, finishClose, reducedMotion, restoring, send]);
+  }, [busy, closing, dismissNotice, finishClose, reducedMotion, restoring, send]);
 
   // The close buttons and Escape: with choices made, the first asks "Close Restore?" and only a second, deliberate one closes.
   const requestClose = () => {
@@ -535,12 +546,25 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
   // How many entries the folder holds. The host sends the listing only on Choose files, and cuts a very large one short, so this is
   // also how the page knows the host still has a listing (going back to it must not read the backup again) and when it is not all here.
   const listedTotal = current?.tree?.total ?? entries.length;
+  // The host cuts a very large folder short; the page says so, so a shorter list is never taken for the whole folder. Such a
+  // folder cannot be filtered here, so the host filters all of it before it cuts it, once the typing pauses. Until it has, the
+  // rows are only narrowed from what was sent, and finding none says nothing about the folder yet.
+  const listingCut = !!current?.tree?.truncated;
+  const hostFilter = current?.tree?.filter ?? '';
+  const wantedFilter = listingCut ? fileQuery.trim() : '';
+  const filterWaiting = wantedFilter !== hostFilter;
   const visibleEntries = useMemo(() => {
     const query = fileQuery.trim().toLowerCase();
-    if (!query) return entries;
-    return entries.filter(entry => `${entry.name || ''} ${entry.path}`.toLowerCase().includes(query));
-  }, [entries, fileQuery]);
+    // What the host picked from the whole folder for this text is shown as it is.
+    if (!query || (listingCut && !filterWaiting)) return entries;
+    return entries.filter(entry => (entry.name || '').toLowerCase().includes(query));
+  }, [entries, fileQuery, listingCut, filterWaiting]);
   const shownEntries = useMemo(() => visibleEntries.slice(0, rowLimit), [visibleEntries, rowLimit]);
+  useEffect(() => {
+    if (!filterWaiting || !connected) return;
+    const timer = window.setTimeout(() => send('restoreFlowFilterFolder', { path: treePath, text: wantedFilter }), FILTER_PAUSE_MS);
+    return () => window.clearTimeout(timer);
+  }, [filterWaiting, wantedFilter, treePath, connected, send]);
 
   const sendSelection = useCallback((nextPaths: string[], nextWhole: boolean) => {
     if (!selectedId || !connected || busy) return;
@@ -606,7 +630,7 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
   };
 
   const browseDestination = () => {
-    if (!connected || busy) return;
+    if (!connected || busy || pending('restoreFlowBrowseDestination')) return;
     destinationPickerPendingRef.current = true;
     // The check that follows a chosen folder clears the validated path when its state arrives. A cancelled picker changes nothing,
     // so a folder that was already checked stays checked.
@@ -685,9 +709,18 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
   const canStart = canContinueFiles && destinationValid && !legacyPending && !busy && !startBlocked;
   const atCap = !wholeSnapshot && paths.length >= maxPaths;
   const capText = capHint(maxPaths);
-  // The host cuts a very large folder short; the page says so, so a shorter list is never taken for the whole folder.
-  const listingCut = !!current.tree?.truncated;
   const hiddenRows = visibleEntries.length - shownEntries.length;
+  // What a cut-short folder says above its list: that it is one, or what its filter found in all of it.
+  const searchingFolder = listingCut && filterWaiting;
+  const folderItems = `${listedTotal.toLocaleString()} items`;
+  const folderMatched = current.tree?.matched ?? listedTotal;
+  const cutNote = searchingFolder && fileQuery.trim()
+    ? `Searching all ${folderItems} in this folder…`
+    : !hostFilter || !fileQuery.trim()
+      ? `This folder holds ${folderItems} and the first ${entries.length.toLocaleString()} are listed, folders first. Filter this folder to search all of them, open a subfolder to narrow it down, or select this folder from the level above to restore everything in it.`
+      : folderMatched > entries.length
+        ? `${folderMatched.toLocaleString()} of the ${folderItems} in this folder match the filter, and the first ${entries.length.toLocaleString()} are listed, folders first. Type more of the name to narrow it down.`
+        : `${folderMatched.toLocaleString()} of the ${folderItems} in this folder ${folderMatched === 1 ? 'matches' : 'match'} the filter.`;
   // "Loading" with nothing under way (see `stalled`) is not shown as a spinner that never ends.
   const loadingBackups = current.status === 'loading' && !stalled;
   const filtersActive = !!(snapshotQuery || dateFrom || dateTo);
@@ -734,7 +767,8 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
   const stageToken = String(progress?.stage || '').toLowerCase();
   const stageLabel = awaitingApproval ? 'Waiting for Windows permission' : STAGE_LABELS[stageToken] || 'Restoring your files';
   const progressPercent = Math.max(0, Math.min(100, Math.round(typeof progress?.percent === 'number' ? progress.percent : 0)));
-  const indeterminate = awaitingApproval || stageToken === 'restoring' || progressPercent <= 5;
+  // While copying, the percentage is real from its first step; while checking the copies, Restic says nothing.
+  const indeterminate = awaitingApproval || stageToken === 'restoring' || stageToken === 'verifying' || (stageToken !== 'copying' && progressPercent <= 5);
   const progressMessage = progress?.message || 'Rewindle is copying your files and checking each one.';
 
   // What the result screen says. The host words a restore that ran; for anything else its own headline is used, and the page
@@ -808,7 +842,12 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
   </motion.div>;
 
   return <dialog ref={dialogRef} className={`restore-flow-dialog app-dialog ${closing ? 'is-closing' : ''}`} aria-labelledby="restore-flow-title" aria-describedby={detail ? 'restore-flow-description' : undefined}
-    onCancel={event => { event.preventDefault(); onEscape(); }} onKeyDown={onKeyDown} onClose={() => { if (!flow?.open) finishClose(); }}>
+    onCancel={event => { event.preventDefault(); onEscape(); }} onKeyDown={onKeyDown} onClose={() => {
+      if (closedByPageRef.current) { closedByPageRef.current = false; return; }
+      if (!flowRef.current?.open) { finishClose(); return; }
+      // The browser closed it on its own (a second Escape can, even with the first refused) while Restore is still open.
+      if (!closing) try { dialogRef.current?.showModal(); } catch { /* It is open again already. */ }
+    }}>
     <AnimatePresence initial={false} mode="wait">
       {visible && <motion.div ref={panelRef} className="restore-flow-panel" initial={{ opacity: 0, y: reducedMotion ? 0 : 16, scale: reducedMotion ? 1 : .98 }} animate={{ opacity: closing ? 0 : 1, y: closing && !reducedMotion ? 9 : 0, scale: 1 }} transition={{ duration: reducedMotion ? 0 : .2, ease: [.16, 1, .3, 1] }}>
         <header className="restore-flow-header">
@@ -878,24 +917,26 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
                   : <li key={crumb.path}><ChevronRight size={12} aria-hidden="true" />{index === trail.length - 1
                     ? <span className="restore-crumb is-current" aria-current="page" title={displayPath(crumb.path)}><span>{crumb.name}</span></span>
                     : <button type="button" className="restore-crumb" title={displayPath(crumb.path)} disabled={browseLocked} onClick={() => browseFiles(crumb.path)}><span>{crumb.name}</span></button>}</li>)}
-              </ol></nav><label className="restore-flow-search"><Search size={13} /><span className="sr-only">Search files</span><input value={fileQuery} onChange={event => setFileQuery(event.target.value)} onKeyDown={clearOnEscape(fileQuery, () => setFileQuery(''))} placeholder="Filter this folder…" /></label></div>}
-            {treeError && !current.tree?.loading && <div className="restore-tree-error" role="alert"><CircleAlert size={15} /><span><strong>That folder could not be opened.</strong> {treeError}</span><Button size="xs" disabled={busy || !connected} onClick={() => browseFiles(current.tree?.errorPath || currentPath)}><RotateCcw size={12} />Try again</Button></div>}
+              </ol></nav><label className="restore-flow-search"><Search size={13} /><span className="sr-only">Search files</span><input value={fileQuery} maxLength={FILTER_MAX_LENGTH} onChange={event => setFileQuery(event.target.value)} onKeyDown={clearOnEscape(fileQuery, () => setFileQuery(''))} placeholder="Filter this folder…" /></label></div>}
+            {treeError && !current.tree?.loading && <div className="restore-tree-error" role="alert"><CircleAlert size={15} /><span><strong>That folder could not be opened.</strong> {treeError}</span>{current.tree?.errorPath && <Button size="xs" disabled={busy || !connected} onClick={() => browseFiles(current.tree?.errorPath || currentPath)}><RotateCcw size={12} />Try again</Button>}</div>}
             {atCap && <div className="restore-flow-note is-above" role="status"><Info size={15} />{capText}</div>}
-            {listingCut && treeLoaded && !current.tree?.loading && <div className="restore-flow-note is-above" role="status"><Info size={15} />This folder holds {listedTotal.toLocaleString()} items and the first {entries.length.toLocaleString()} are listed, folders first. Open a subfolder to narrow it down, or select this folder from the level above to restore everything in it.</div>}
+            {listingCut && treeLoaded && !current.tree?.loading && <div className="restore-flow-note is-above" role="status"><Info size={15} />{cutNote}</div>}
             <div className="restore-tree" role="list" aria-label="Files in the backup" ref={treeRef} tabIndex={-1}>
               {current.tree?.loading && <div className="restore-flow-empty"><LoadingState label={approvalWaiting ? 'Waiting for Windows permission…' : 'Opening the folder…'} variant="Orbit" live={false} />{approvalWaiting && <ApprovalHint notice={approvalNotice} />}</div>}
               {/* Nothing of this backup has been read: restoring all of it needs no folder, and the root is read only on request. */}
-              {!current.tree?.loading && !treeLoaded && !treeError && <div className="restore-flow-empty restore-tree-browse"><FolderOpen size={20} /><strong>Look inside this backup</strong><Button size="sm" disabled={browseLocked} onClick={() => browseFiles('')}><FolderOpen size={14} />Browse files</Button></div>}
+              {!current.tree?.loading && !treeLoaded && <div className="restore-flow-empty restore-tree-browse"><FolderOpen size={20} /><strong>Look inside this backup</strong><Button size="sm" disabled={browseLocked} onClick={() => browseFiles('')}><FolderOpen size={14} />Browse files</Button></div>}
               {!current.tree?.loading && treeLoaded && shownEntries.map((entry, index) => { const selected = !wholeSnapshot && paths.includes(entry.path), directory = isDirectory(entry), capped = atCap && !selected, locked = wholeSnapshot || busy || !connected, inert = locked || capped, checkId = `${treeId}-${index}`, label = entryLabel(entry); return <div key={entry.path} className={`restore-tree-row ${selected ? 'is-selected' : ''}`} role="listitem">
                 <label className="restore-entry-check" title={capped ? capText : undefined}><input id={checkId} type="checkbox" aria-label={`Select ${label}`} checked={selected} disabled={inert} onChange={() => sendSelection(selected ? paths.filter(path => path !== entry.path) : [...paths, entry.path], false)} /></label>
                 {directory
                   ? <button type="button" className="restore-entry-name" title={displayPath(entry.path)} aria-label={`Open folder ${label}`} disabled={busy || !connected} onClick={() => browseFiles(entry.path)}><Folder size={16} /><span>{label}</span><ChevronRight size={14} /></button>
                   : <label htmlFor={checkId} className={`restore-entry-name${inert ? ' is-inert' : ''}`} title={displayPath(entry.path)}><File size={16} /><span>{label}</span></label>}
+                {entry.modified && <span className="restore-entry-date" title="Last changed">{backupWhenAt(entry.modified, '', locale)}</span>}
                 <span className="restore-entry-size">{entry.sizeDisplay || (directory ? 'Folder' : formatBytes(entry.size))}</span>
               </div>; })}
               {!current.tree?.loading && treeLoaded && hiddenRows > 0 && <div role="listitem" className="restore-tree-more"><Button size="sm" onClick={() => setRowLimit(limit => limit + ROW_CHUNK)}>Show more<span> · {hiddenRows.toLocaleString()} not shown</span></Button></div>}
-              {!current.tree?.loading && treeLoaded && visibleEntries.length === 0 && !treeError && <div className="restore-flow-empty"><FolderOpen size={20} /><strong>{entries.length ? 'No matching files' : 'Nothing in this folder'}</strong><p>{entries.length ? 'Try another filename or clear the filter.' : 'This folder is empty in this backup. Go up a level, or try a backup from an earlier date.'}</p></div>}
-              {!current.tree?.loading && visibleEntries.length === 0 && !!treeError && <div className="restore-flow-empty"><FolderOpen size={20} /><strong>{entries.length ? 'No matching files' : 'Nothing to show yet'}</strong><p>{entries.length ? 'Try another filename or clear the filter.' : 'Try opening the folder again, or go back and choose another backup.'}</p></div>}
+              {/* A folder with items and no rows has a filter that matches none of them; while the whole folder is still being searched, the note above says so. */}
+              {!current.tree?.loading && treeLoaded && visibleEntries.length === 0 && !searchingFolder && !treeError && <div className="restore-flow-empty"><FolderOpen size={20} /><strong>{listedTotal ? 'No matching files' : 'Nothing in this folder'}</strong><p>{listedTotal ? 'Try another filename or clear the filter.' : 'This folder is empty in this backup. Go up a level, or try a backup from an earlier date.'}</p></div>}
+              {!current.tree?.loading && treeLoaded && visibleEntries.length === 0 && !searchingFolder && !!treeError && <div className="restore-flow-empty"><FolderOpen size={20} /><strong>{listedTotal ? 'No matching files' : 'Nothing to show yet'}</strong><p>{listedTotal ? 'Try another filename or clear the filter.' : 'Try opening the folder again, or go back and choose another backup.'}</p></div>}
             </div>
           </section>}
 
@@ -903,7 +944,7 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
             <div className="restore-flow-section-heading"><div><span className="eyebrow">Step 3 of 4</span><h3 ref={stepHeadingRef} tabIndex={-1} id="restore-destination-heading">Choose a folder to restore into</h3><p>Rewindle puts the restored copies in a new, empty folder, so nothing you have now is overwritten. When you have checked them, copy them back with File Explorer.</p></div><HardDrive size={20} className="restore-flow-muted-icon" /></div>
             <form className="restore-destination-card" noValidate onSubmit={event => { event.preventDefault(); validateDestination(); }}>
               <label htmlFor="restore-destination-path">Folder to restore into</label>
-              <div className="restore-destination-entry"><FolderOpen size={17} /><input id="restore-destination-path" value={destinationDraft} maxLength={4096} onChange={event => { destinationPickerPendingRef.current = false; destinationDraftDirtyRef.current = true; setDestinationDraft(event.target.value); setValidatedDestinationPath(''); }} placeholder={'For example D:\\Restored files'} disabled={busy || !connected} spellCheck={false} autoComplete="off" aria-describedby="restore-destination-help restore-destination-result" aria-invalid={destinationFailure ? true : undefined} /><Button size="sm" type="button" onClick={browseDestination} disabled={busy || !connected}><FolderOpen size={14} />Browse…</Button></div>
+              <div className="restore-destination-entry"><FolderOpen size={17} /><input id="restore-destination-path" value={destinationDraft} maxLength={4096} onChange={event => { destinationPickerPendingRef.current = false; destinationDraftDirtyRef.current = true; setDestinationDraft(event.target.value); setValidatedDestinationPath(''); }} placeholder={'For example D:\\Restored files'} disabled={busy || !connected} spellCheck={false} autoComplete="off" aria-describedby="restore-destination-help restore-destination-result" aria-invalid={destinationFailure ? true : undefined} /><Button size="sm" type="button" onClick={browseDestination} disabled={busy || !connected || pending('restoreFlowBrowseDestination')}><FolderOpen size={14} />Browse…</Button></div>
               <div className="restore-destination-actions"><span id="restore-destination-help">A new folder, or an empty one. Press Enter to check it.</span><Button size="sm" type="submit" disabled={!draftPath || busy || !connected}>{destinationChecking ? <LoaderCircle size={14} className="restore-spin" /> : <Check size={14} />}Check folder</Button></div>
               <details className="restore-why"><summary>Why can&rsquo;t I restore to the original place?</summary><p>Restoring straight over your current files could replace newer work with older copies, so Rewindle never does it. A separate folder lets you look first, then copy back exactly what you want. Your files keep their original folder names inside it, starting with the drive (for example {exampleInside}).</p></details>
             </form>
@@ -932,13 +973,16 @@ export default function RestoreFlowModal({ flow, reducedMotion, availability, se
             {awaitingApproval && <ApprovalHint notice="" />}
             <div className="restore-progress-rail" role="progressbar" aria-label="Restore progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={indeterminate ? undefined : progressPercent}><motion.div className="progress-bar" animate={{ width: indeterminate ? '100%' : `${progressPercent}%`, opacity: indeterminate ? .5 : 1 }} transition={{ duration: reducedMotion ? 0 : .4 }} /></div>
             <span className="restore-progress-percent">{indeterminate ? 'Working…' : `${progressPercent}%`}<span aria-hidden="true"> · {formatElapsed(elapsedSeconds)} elapsed</span></span>
-            {/* One sentence that changes only when the step or its wording does, so the ticking clock and the bar are not announced. */}
-            <span className="sr-only" role="status">{stageLabel}. {progressMessage}</span>
+            {/* One sentence that changes only when the step or its wording does, so the ticking clock and the bar are not announced, nor the running count while copying. */}
+            <span className="sr-only" role="status">{stageLabel}.{stageToken === 'copying' ? '' : ` ${progressMessage}`}</span>
             <p className="restore-progress-wait">{wholeSize ? `Restoring about ${wholeSize}. ` : ''}Large restores can take many minutes. Nothing else is needed from you while it runs.</p>
             <p className="restore-progress-lock"><LockKeyhole size={13} />Please keep this window open until it finishes. Your current files are not touched.</p></div></section>}
 
           {/* One channel: the heading takes focus when the result arrives and carries the message as its description, so the section is not also a live region (that would read the result twice). */}
           {resultStep && <section className={`restore-flow-result is-${resultTone}`}><span className="restore-result-emblem">{resultTone === 'green' ? <CheckCircle2 size={28} /> : resultTone === 'accent' ? <Info size={28} /> : <CircleAlert size={28} />}</span><h3 ref={stepHeadingRef} tabIndex={-1} aria-describedby="restore-result-message">{resultTitle}</h3><p id="restore-result-message">{resultMessage}</p>{resultNext.map(line => <p key={line}>{line}</p>)}
+            {resultStatus === 'partial' && !!result?.failedItems?.length && <div className="restore-result-failed"><strong id="restore-result-failed-heading">Could not be restored</strong>
+              <ul aria-labelledby="restore-result-failed-heading">{result.failedItems.map((item, index) => <li key={`${index}|${item}`}><code title={item}>{item}</code></li>)}</ul>
+              {(result.failedCount ?? 0) > result.failedItems.length && <p>and {((result.failedCount ?? 0) - result.failedItems.length).toLocaleString()} more</p>}</div>}
             {(selectedSnapshot || showVerification) && <div className="restore-result-stats">{selectedSnapshot && <span><ArchiveRestore size={13} />Backup from {whenOf(selectedSnapshot)}</span>}{showVerification && <span className={result?.verified ? 'is-verified' : 'is-unverified'}>{result?.verified ? <ShieldCheck size={13} /> : <CircleAlert size={13} />}{result?.verified ? 'Every file checked' : 'Not fully checked'}</span>}</div>}
             {resultFolder && <div className="restore-result-folder"><span>{resultStatus === 'partial' ? 'Partly restored to' : 'Restored to'}</span><code className="restore-result-path">{resultFolder}</code><p className="restore-result-where">Your files are inside this folder, in the same folders they came from, starting with the drive letter (for example {exampleInside}). Look through them, then copy what you need back to where it belongs. Rewindle never replaces your current files.</p></div>}</section>}
         </div>

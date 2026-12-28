@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -19,6 +20,8 @@ namespace Rewindle.Setup
         string Locale { get; }
         // The chosen folder, or an empty string when the person cancelled.
         string PickFolder(string title, string okButtonLabel, string legacyDescription);
+        // The recovery key file the person chose, or an empty string when they cancelled.
+        string PickRecoveryKeyFile();
         // The file name to save under, or an empty string when the person cancelled.
         string PickSaveFile(string initialFolder, string suggestedName);
         void CopyToClipboard(string text);
@@ -52,6 +55,14 @@ namespace Rewindle.Setup
         public Func<string> CreateProgressFolder;
     }
 
+    // How an install or uninstall ended, for the plain screen shown when the page is gone.
+    internal sealed class EndedOperation
+    {
+        public string Kind;
+        public string Outcome;
+        public string Message;
+    }
+
     // Everything the wizard page can ask the program to do, and nothing else. Each command checks its own payload before it
     // acts, takes no path, address or command line from the page that it has not validated (the page never names a file to
     // copy, a program to start or a script to run), and answers exactly once. Long work runs on other threads and reports back
@@ -72,7 +83,17 @@ namespace Rewindle.Setup
         private CancellationTokenSource planCancellation;
         private SetupOperation operation;
         private ProgressLine installResult;
+        // Whether the running removal is the first half of a reinstall, and whether such a removal has happened with no install
+        // since.
+        private bool reinstallRemoval;
+        private bool removedForReinstall;
+        // What the installer's plans said a continued backup plan leaves out (resolved.left_out), for measuring folders.
+        private readonly HashSet<string> leftOut = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private bool recoveryKeySettled;
+        private EndedOperation ended;
         private string repositoryRoot;
+        // The password of the recovery key the person gave (see RecoveryKey), or null. It is never sent to the page or logged.
+        private string recoveryPassword;
         private volatile bool closing;
 
         public SetupBridge(IBridgeServices ui, BridgeEnvironment environment)
@@ -96,6 +117,18 @@ namespace Rewindle.Setup
             }
         }
 
+        // Rewindle was removed to be set up again, and isn't yet: backups are off, so closing the window is asked about.
+        public bool RemovedForReinstall
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return removedForReinstall;
+                }
+            }
+        }
+
         // The page is gone (its renderer failed). An install or uninstall still preparing is cancelled, since a reloaded page
         // could not follow it; returns whether one is still running anyway (Windows was already asked, or it is working).
         public bool StopForLostPage()
@@ -110,6 +143,55 @@ namespace Rewindle.Setup
                 return false;
             }
             return !current.Cancel();
+        }
+
+        // How the last install or uninstall ended, or null while none has.
+        public EndedOperation Ended
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return ended;
+                }
+            }
+        }
+
+        // Raised on the UI thread after an install or uninstall ends.
+        public event Action OperationEnded;
+
+        // The recovery key the last install made and what it said about it; null when there is none to speak of.
+        public ProgressLine InstalledKey
+        {
+            get
+            {
+                ProgressLine reported;
+                lock (gate)
+                {
+                    reported = installResult;
+                }
+                return reported == null || string.IsNullOrEmpty(reported.RecoveryKeyPath) ||
+                    string.Equals(reported.RepositoryAccess, InstallerContract.AccessNone, StringComparison.Ordinal)
+                    ? null
+                    : reported;
+            }
+        }
+
+        // True after an install that made a recovery key until the page says it has been seen to: the box that says it is saved
+        // is ticked, or the person has gone on to the last page.
+        public bool IsRecoveryKeyUnsaved
+        {
+            get
+            {
+                lock (gate)
+                {
+                    if (recoveryKeySettled)
+                    {
+                        return false;
+                    }
+                }
+                return InstalledKey != null;
+            }
         }
 
         // The window is closing: nothing more is answered, and whatever can still be stopped is stopped.
@@ -191,6 +273,9 @@ namespace Rewindle.Setup
                 case "browseRepositoryFolder":
                     BrowseFolder(request, "Choose where to keep backups", "Use this folder", "Choose where to keep your backups.");
                     break;
+                case "setRecoveryKey":
+                    SetRecoveryKey(request);
+                    break;
                 case "measureFolders":
                     MeasureFolders(request);
                     break;
@@ -214,6 +299,9 @@ namespace Rewindle.Setup
                     break;
                 case "showRecoveryKey":
                     ShowRecoveryKey(request);
+                    break;
+                case "setRecoveryKeySettled":
+                    SetRecoveryKeySettled(request);
                     break;
                 case "copyText":
                     CopyText(request);
@@ -317,6 +405,7 @@ namespace Rewindle.Setup
             {
                 throw new SetupFailure("invalid_inputs", problem);
             }
+            AttachRecoveryKey(inputs);
             CancellationTokenSource mine = new CancellationTokenSource();
             CancellationTokenSource previous;
             lock (gate)
@@ -333,8 +422,15 @@ namespace Rewindle.Setup
                     try
                     {
                         WaitForBundle(mine.Token);
+                        if (inputs.RecoveryPassword != null)
+                        {
+                            inputs.RecoveryKeyFile =
+                                RecoveryKey.Write(environment.CreateProgressFolder(), inputs.Repository, inputs.RecoveryPassword);
+                        }
                         // Not for an install: the wizard's plans describe the location alone and never carry the password choice.
                         IDictionary<string, object> plan = environment.Plans.GetPlan(inputs, false, mine.Token);
+                        // Before the page hears of the plan, so that a measurement it then asks for skips them.
+                        RememberLeftOut(plan);
                         Respond(id, plan);
                     }
                     catch (OperationCanceledException)
@@ -350,10 +446,34 @@ namespace Rewindle.Setup
                         SetupLog.Write("Plan request failed", error);
                         Fail(id, "plan_failed", "Setup couldn’t check this PC. Try again.");
                     }
+                    finally
+                    {
+                        RecoveryKey.Delete(inputs.RecoveryKeyFile);
+                    }
                 },
                 CancellationToken.None,
                 TaskCreationOptions.LongRunning,
                 TaskScheduler.Default);
+        }
+
+        private void RememberLeftOut(IDictionary<string, object> plan)
+        {
+            IList<object> list = Json.AsList(Json.Get(Json.AsObject(Json.Get(plan, "resolved")), "left_out"));
+            if (list == null)
+            {
+                return;
+            }
+            lock (gate)
+            {
+                foreach (object item in list)
+                {
+                    string path = item as string;
+                    if (path != null)
+                    {
+                        leftOut.Add(path);
+                    }
+                }
+            }
         }
 
         private void WaitForBundle(CancellationToken cancel)
@@ -408,6 +528,93 @@ namespace Rewindle.Setup
             });
         }
 
+        private void AttachRecoveryKey(InstallerInputs inputs)
+        {
+            if (!inputs.UseRecoveryKey)
+            {
+                return;
+            }
+            lock (gate)
+            {
+                inputs.RecoveryPassword = recoveryPassword;
+            }
+            if (inputs.RecoveryPassword == null || inputs.Repository == null)
+            {
+                throw new SetupFailure("recovery_key_missing", "Give Setup your recovery key again.");
+            }
+        }
+
+        // The recovery key of backups made on another PC: "file" asks the person to choose one, "password" takes what they typed
+        // or pasted, "none" forgets it. The answer says whether one is kept, and the chosen file's name; never the key.
+        private void SetRecoveryKey(BridgeRequest request)
+        {
+            string from = Json.String(request.Payload, "from", 16);
+            if (from == "none")
+            {
+                KeepRecoveryKey(request.Id, null, null);
+                return;
+            }
+            if (from == "password")
+            {
+                string typed = RecoveryKey.FromText(Json.String(request.Payload, "password", RecoveryKey.MaximumLength));
+                if (typed == null)
+                {
+                    throw new SetupFailure(
+                        "recovery_key_invalid",
+                        "That isn’t the password from a Rewindle recovery key. It is the long text after “Password:”, with no spaces.");
+                }
+                KeepRecoveryKey(request.Id, typed, null);
+                return;
+            }
+            if (from != "file")
+            {
+                throw new SetupFailure("invalid_request", "Setup can’t take a recovery key that way.");
+            }
+            string id = request.Id;
+            ui.Post(delegate
+            {
+                try
+                {
+                    string chosen = ui.PickRecoveryKeyFile();
+                    if (string.IsNullOrEmpty(chosen))
+                    {
+                        Dictionary<string, object> result = new Dictionary<string, object>();
+                        result["given"] = false;
+                        result["name"] = null;
+                        Respond(id, result);
+                        return;
+                    }
+                    string password = RecoveryKey.FromFile(chosen);
+                    if (password == null)
+                    {
+                        Fail(id, "recovery_key_invalid",
+                            "That file isn’t a recovery key. Choose ResticBackuper-RecoveryKey.txt, or your copy of it.");
+                        return;
+                    }
+                    KeepRecoveryKey(id, password, Path.GetFileName(chosen));
+                }
+                catch (Exception error)
+                {
+                    // The message of a failed read names the file at most, never what is in it.
+                    SetupLog.Write("Reading a recovery key failed", error);
+                    Fail(id, "recovery_key_unreadable",
+                        "Setup can’t open that file. Copy it somewhere your account can open, then choose it again.");
+                }
+            });
+        }
+
+        private void KeepRecoveryKey(string id, string password, string name)
+        {
+            lock (gate)
+            {
+                recoveryPassword = password;
+            }
+            Dictionary<string, object> result = new Dictionary<string, object>();
+            result["given"] = password != null;
+            result["name"] = name;
+            Respond(id, result);
+        }
+
         private void MeasureFolders(BridgeRequest request)
         {
             string token = Json.String(request.Payload, "request", 64);
@@ -429,10 +636,12 @@ namespace Rewindle.Setup
 
             CancellationTokenSource source = new CancellationTokenSource();
             CancellationTokenSource replaced = null;
+            HashSet<string> skipped;
             lock (gate)
             {
                 measurements.TryGetValue(token, out replaced);
                 measurements[token] = source;
+                skipped = new HashSet<string>(leftOut, leftOut.Comparer);
             }
             Cancel(replaced);
 
@@ -460,7 +669,7 @@ namespace Rewindle.Setup
                         {
                             try
                             {
-                                FolderMeasurer.Measure(path, exclusions, source.Token, delegate(FolderTotals totals, bool done, string error)
+                                FolderMeasurer.Measure(path, exclusions, skipped, source.Token, delegate(FolderTotals totals, bool done, string error)
                                 {
                                     Emit("measure", MeasureFields(token, path, totals, done, error));
                                 });
@@ -547,6 +756,7 @@ namespace Rewindle.Setup
                 {
                     throw new SetupFailure("invalid_choices", problem);
                 }
+                AttachRecoveryKey(inputs);
             }
 
             SetupOperation next;
@@ -570,7 +780,12 @@ namespace Rewindle.Setup
                 operation = next;
                 if (inputs != null)
                 {
+                    recoveryKeySettled = false;
                     repositoryRoot = Path.GetPathRoot(inputs.Repository);
+                }
+                else
+                {
+                    reinstallRemoval = Json.Bool(request.Payload, "reinstall") == true;
                 }
             }
 
@@ -584,14 +799,86 @@ namespace Rewindle.Setup
                 TaskScheduler.Default);
         }
 
-        // The installed uninstaller sits in the protected install folder, where only administrators can change it, so it is the
-        // one to run elevated, as long as it speaks the progress contract this setup reads. An uninstaller installed by an earlier
-        // release (0.2.0-alpha.1) has no -ProgressPath and would refuse the call; then, as when there is none (a broken install),
-        // the copy in this setup's own bundle is used.
+        // An update runs the uninstaller first, so this setup's own copy is the one to run: it has this release's fixes (an older
+        // uninstaller refuses an installation that has moved its backups off Google Drive, for one) and is checked against what
+        // this program unpacked before it runs elevated. The installed uninstaller, in the protected install folder where only
+        // administrators can change it, runs only for an installation of a newer release than this setup, which may hold things
+        // this release's uninstaller doesn't know, or one whose version can't be read. Even then it must speak the progress
+        // contract this setup reads (0.2.0-alpha.1 has no -ProgressPath and would refuse the call) and take the care this
+        // setup's own does with running work.
         private string UninstallScriptPath()
         {
-            string installed = Path.Combine(environment.ProgramFilesFolder, InstalledProductFolder, InstallerContract.UninstallScript);
-            return File.Exists(installed) && SupportsProgressFeed(installed) ? installed : environment.BundledUninstallScriptPath;
+            string installRoot = Path.Combine(environment.ProgramFilesFolder, InstalledProductFolder);
+            string installed = Path.Combine(installRoot, InstallerContract.UninstallScript);
+            if (!File.Exists(installed) || !SupportsProgressFeed(installed) || !WaitsForRunningWork(installed))
+            {
+                return environment.BundledUninstallScriptPath;
+            }
+            int? order = CompareReleaseVersions(ReadInstalledVersion(installRoot), environment.ProductVersion);
+            return order.HasValue && order.Value <= 0 ? environment.BundledUninstallScriptPath : installed;
+        }
+
+        private static string ReadInstalledVersion(string installRoot)
+        {
+            try
+            {
+                FileInfo file = new FileInfo(Path.Combine(installRoot, "VERSION"));
+                return file.Exists && file.Length <= 256 ? File.ReadAllText(file.FullName).Trim() : null;
+            }
+            catch (IOException)
+            {
+                return null;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+
+        private static readonly Regex ReleaseVersion =
+            new Regex(@"^([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})(?:-([0-9A-Za-z.-]+))?\z", RegexOptions.CultureInvariant);
+
+        // How two release versions (major.minor.patch with an optional pre-release, as the VERSION file holds them) are ordered:
+        // below zero, zero or above zero; null when either is not one.
+        internal static int? CompareReleaseVersions(string left, string right)
+        {
+            Match first = ReleaseVersion.Match(left ?? string.Empty);
+            Match second = ReleaseVersion.Match(right ?? string.Empty);
+            if (!first.Success || !second.Success)
+            {
+                return null;
+            }
+            for (int part = 1; part <= 3; part++)
+            {
+                int order = int.Parse(first.Groups[part].Value).CompareTo(int.Parse(second.Groups[part].Value));
+                if (order != 0)
+                {
+                    return order;
+                }
+            }
+            // A release comes after its pre-releases; pre-releases compare identifier by identifier, numbers as numbers.
+            if (!first.Groups[4].Success || !second.Groups[4].Success)
+            {
+                return second.Groups[4].Success.CompareTo(first.Groups[4].Success);
+            }
+            string[] mine = first.Groups[4].Value.Split('.');
+            string[] theirs = second.Groups[4].Value.Split('.');
+            for (int index = 0; index < Math.Min(mine.Length, theirs.Length); index++)
+            {
+                long myNumber;
+                long theirNumber;
+                bool myNumeric = long.TryParse(mine[index], NumberStyles.None, CultureInfo.InvariantCulture, out myNumber);
+                bool theirNumeric = long.TryParse(theirs[index], NumberStyles.None, CultureInfo.InvariantCulture, out theirNumber);
+                int order = myNumeric && theirNumeric ? myNumber.CompareTo(theirNumber)
+                    : myNumeric ? -1
+                    : theirNumeric ? 1
+                    : string.CompareOrdinal(mine[index], theirs[index]);
+                if (order != 0)
+                {
+                    return order;
+                }
+            }
+            return mine.Length.CompareTo(theirs.Length);
         }
 
         // How to run a script elevated when it comes from this setup's own unpacked bundle; null for the uninstaller installed in
@@ -632,6 +919,20 @@ namespace Rewindle.Setup
         // Reads at most 512 KB; a file that can't be read counts as not supporting it.
         internal static bool SupportsProgressFeed(string scriptPath)
         {
+            string text = ScriptText(scriptPath);
+            return Regex.IsMatch(text, @"\[string\]\s*\$ProgressPath\b", RegexOptions.IgnoreCase) &&
+                text.IndexOf(InstallerContract.ProgressSchema, StringComparison.Ordinal) >= 0;
+        }
+
+        // Whether an uninstaller leaves everything in place while a restore or move is running (it then also removes the program
+        // folder so that a removal cut short can be run again, and notes the folders for the next setup).
+        internal static bool WaitsForRunningWork(string scriptPath)
+        {
+            return ScriptText(scriptPath).IndexOf("-Code 'operation_running'", StringComparison.Ordinal) >= 0;
+        }
+
+        private static string ScriptText(string scriptPath)
+        {
             try
             {
                 using (FileStream stream = new FileStream(scriptPath, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -639,32 +940,65 @@ namespace Rewindle.Setup
                 {
                     char[] buffer = new char[512 * 1024];
                     int read = reader.ReadBlock(buffer, 0, buffer.Length);
-                    string text = new string(buffer, 0, read);
-                    return Regex.IsMatch(text, @"\[string\]\s*\$ProgressPath\b", RegexOptions.IgnoreCase) &&
-                        text.IndexOf(InstallerContract.ProgressSchema, StringComparison.Ordinal) >= 0;
+                    return new string(buffer, 0, read);
                 }
             }
             catch (Exception)
             {
-                return false;
+                return string.Empty;
             }
         }
 
         private void OnOperationEvent(string name, Dictionary<string, object> data)
         {
+            if (name == "operationLine")
+            {
+                // A reinstall's removal that has taken the scheduled tasks has turned the backups off, however it ends.
+                object line;
+                IDictionary<string, object> fields = data.TryGetValue("line", out line) ? Json.AsObject(line) : null;
+                if (fields != null && Json.String(fields, "phase", 64) == "tasks" && Json.String(fields, "state", 64) == "completed")
+                {
+                    lock (gate)
+                    {
+                        removedForReinstall |= operation != null && operation.Kind == SetupOperation.Uninstall && reinstallRemoval;
+                    }
+                }
+            }
             if (name == "operationFinished")
             {
                 lock (gate)
                 {
                     object outcome;
-                    if (operation != null && operation.Kind == SetupOperation.Install &&
-                        data.TryGetValue("outcome", out outcome) && "succeeded".Equals(outcome))
+                    if (operation != null && data.TryGetValue("outcome", out outcome) && "succeeded".Equals(outcome))
                     {
-                        installResult = operation.Result;
+                        if (operation.Kind == SetupOperation.Install)
+                        {
+                            installResult = operation.Result;
+                            removedForReinstall = false;
+                        }
+                        else if (reinstallRemoval)
+                        {
+                            removedForReinstall = true;
+                        }
                     }
+                    ended = new EndedOperation();
+                    ended.Kind = Json.String(data, "operation", 32);
+                    ended.Outcome = Json.String(data, "outcome", 32);
+                    ended.Message = Json.String(data, "message", 4096);
                 }
             }
             Emit(name, data);
+            if (name == "operationFinished")
+            {
+                ui.Post(delegate
+                {
+                    Action notify = OperationEnded;
+                    if (notify != null && !closing)
+                    {
+                        notify();
+                    }
+                });
+            }
         }
 
         private void CancelInstall(BridgeRequest request)
@@ -887,6 +1221,16 @@ namespace Rewindle.Setup
         {
             ProgressLine reported = RecoveryKeyReport();
             ui.RevealFile(reported.RecoveryKeyPath);
+            Respond(request.Id, Done());
+        }
+
+        private void SetRecoveryKeySettled(BridgeRequest request)
+        {
+            bool? settled = Json.Bool(request.Payload, "settled");
+            lock (gate)
+            {
+                recoveryKeySettled = settled.HasValue && settled.Value;
+            }
             Respond(request.Id, Done());
         }
 

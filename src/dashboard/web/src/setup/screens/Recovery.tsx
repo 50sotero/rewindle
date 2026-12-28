@@ -5,7 +5,7 @@ import { messageOf } from '../bridge';
 import type { PlanVolume } from '../contract';
 import { driveRoot, samePath } from '../format';
 import { Callout } from '../ui';
-import type { Wizard } from '../useWizard';
+import { recoveryKeyOf, type Wizard } from '../useWizard';
 
 export interface RecoveryState { acknowledged: boolean; savedTo: string | null }
 
@@ -67,6 +67,7 @@ export function Recovery({ wizard, state, onChange }: { wizard: Wizard; state: R
         <span className="key-emblem"><KeyRound size={26} aria-hidden="true" /></span>
         <div>
           <p>Your backups are encrypted. The recovery key is the only way to open them if this PC is lost, broken or reset, for example to restore your files on a new PC.</p>
+          {wizard.choices && recoveryKeyOf(wizard.choices) && <p>Setup carried on with your earlier backups, so this key has the same password as the one you gave it. It names the backup folder as it is on this PC.</p>}
           <p>Rewindle keeps a copy on this PC, but that copy disappears with the PC. <strong>Save a copy somewhere else</strong>, like a USB drive you keep in a drawer, a password manager, or a printout in a safe place.</p>
         </div>
       </div>

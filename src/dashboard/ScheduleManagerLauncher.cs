@@ -13,6 +13,19 @@ using System.Web.Script.Serialization;
 
 namespace ResticBackuper.Dashboard
 {
+    // What a change that did not succeed left of the schedule, as far as it is known.
+    internal enum ScheduleChangeOutcome
+    {
+        // Nothing was registered.
+        NotChanged = 0,
+        // The new schedule was registered, failed its check, and the previous one was put back and verified.
+        Restored,
+        // The previous schedule was being put back and could not be verified.
+        RestoreFailed,
+        // The manager did not report, or what it reported can't be confirmed.
+        Unknown
+    }
+
     internal sealed class ScheduleManagerResult
     {
         public bool Succeeded { get; private set; }
@@ -21,6 +34,7 @@ namespace ResticBackuper.Dashboard
         public int ExitCode { get; private set; }
         public string ErrorMessage { get; private set; }
         public TaskSchedule InstalledSchedule { get; private set; }
+        public ScheduleChangeOutcome Outcome { get; private set; }
 
         public static ScheduleManagerResult Success(bool changed, TaskSchedule installedSchedule)
         {
@@ -40,10 +54,16 @@ namespace ResticBackuper.Dashboard
 
         public static ScheduleManagerResult Failure(string message, int exitCode)
         {
+            return Failure(message, exitCode, ScheduleChangeOutcome.NotChanged);
+        }
+
+        public static ScheduleManagerResult Failure(string message, int exitCode, ScheduleChangeOutcome outcome)
+        {
             return new ScheduleManagerResult
             {
                 ErrorMessage = message,
-                ExitCode = exitCode
+                ExitCode = exitCode,
+                Outcome = outcome
             };
         }
     }
@@ -186,6 +206,8 @@ namespace ResticBackuper.Dashboard
             startInfo.WindowStyle = ProcessWindowStyle.Hidden;
             startInfo.ErrorDialog = false;
 
+            // Once the manager is running, a failure without its report says nothing about what became of the task.
+            bool started = false;
             try
             {
                 int exitCode;
@@ -197,6 +219,7 @@ namespace ResticBackuper.Dashboard
                             "Windows did not start the protected schedule manager.",
                             -1);
                     }
+                    started = true;
                     if (onElevatedProcessStarted != null)
                     {
                         try { onElevatedProcessStarted(); }
@@ -208,7 +231,8 @@ namespace ResticBackuper.Dashboard
                         catch { }
                         return ScheduleManagerResult.Failure(
                             "The protected schedule manager did not finish in time.",
-                            -1);
+                            -1,
+                            ScheduleChangeOutcome.Unknown);
                     }
                     process.WaitForExit();
                     exitCode = process.ExitCode;
@@ -227,11 +251,14 @@ namespace ResticBackuper.Dashboard
                     out validated,
                     out resultError))
                 {
-                    return ScheduleManagerResult.Failure(resultError, exitCode);
+                    return ScheduleManagerResult.Failure(resultError, exitCode, ScheduleChangeOutcome.Unknown);
                 }
                 if (!validated.Ok)
                 {
-                    return ScheduleManagerResult.Failure(validated.ErrorMessage, exitCode);
+                    return ScheduleManagerResult.Failure(
+                        validated.ErrorMessage,
+                        exitCode,
+                        DescribeFailedChange(validated, baseline.SemanticFingerprint));
                 }
 
                 // Treat the protected process result only as a claim. A fresh,
@@ -243,7 +270,8 @@ namespace ResticBackuper.Dashboard
                     return ScheduleManagerResult.Failure(
                         "The updated schedule could not be independently verified: " +
                             (installedResult.ErrorMessage ?? "unknown verification error"),
-                        exitCode);
+                        exitCode,
+                        ScheduleChangeOutcome.Unknown);
                 }
                 TaskSchedule installed = installedResult.Schedule;
                 if (!installed.Matches(desired) || !installed.AllowDemandStart ||
@@ -251,7 +279,8 @@ namespace ResticBackuper.Dashboard
                 {
                     return ScheduleManagerResult.Failure(
                         "The installed schedule does not exactly match the approved settings.",
-                        exitCode);
+                        exitCode,
+                        ScheduleChangeOutcome.Unknown);
                 }
                 return ScheduleManagerResult.Success(validated.Changed, installed);
             }
@@ -263,14 +292,32 @@ namespace ResticBackuper.Dashboard
                 }
                 return ScheduleManagerResult.Failure(
                     TaskScheduleReader.SanitizeError(error.Message),
-                    error.NativeErrorCode);
+                    error.NativeErrorCode,
+                    started ? ScheduleChangeOutcome.Unknown : ScheduleChangeOutcome.NotChanged);
             }
             catch (Exception error)
             {
                 return ScheduleManagerResult.Failure(
                     TaskScheduleReader.SanitizeError(error.Message),
-                    -1);
+                    -1,
+                    started ? ScheduleChangeOutcome.Unknown : ScheduleChangeOutcome.NotChanged);
             }
+        }
+
+        private static ScheduleChangeOutcome DescribeFailedChange(
+            ValidatedScheduleResult failed,
+            string baselineFingerprint)
+        {
+            if (failed.RollbackPerformed)
+            {
+                return failed.RollbackVerified
+                    ? ScheduleChangeOutcome.Restored
+                    : ScheduleChangeOutcome.RestoreFailed;
+            }
+            return string.IsNullOrEmpty(failed.InstalledFingerprint) ||
+                ElevatedRequestSecurity.FixedEquals(failed.InstalledFingerprint, baselineFingerprint)
+                ? ScheduleChangeOutcome.NotChanged
+                : ScheduleChangeOutcome.Unknown;
         }
 
         private static bool ValidateRequest(
@@ -495,7 +542,8 @@ namespace ResticBackuper.Dashboard
                 }
 
                 if (backupStarted || (ok && exitCode != 0) || (!ok && exitCode == 0) ||
-                    (rollbackPerformed && !rollbackVerified) ||
+                    // A failure may report that putting the old task back could not be verified; a success may not.
+                    (ok && rollbackPerformed && !rollbackVerified) ||
                     (ok && (!IsLowerHexDigest(installedFingerprint) ||
                         !ResultScheduleMatches(scheduleValue, desired))) ||
                     (!ok && scheduleValue != null) ||

@@ -2,17 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace Rewindle.Setup
 {
-    // The folders Setup works in: %TEMP%\RewindleSetup-<guid>, made by this (normal, not elevated) process and so owned by the
-    // person running it. The release bundle (the installer script and the payload it copies) and the WebView2 libraries are
-    // unpacked from the program's own resources into it (the wizard's pages are not: see WebContent), the installer's progress
-    // files go in sibling folders of the same kind, and everything is deleted when Setup exits.
+    // The folders Setup works in: %TEMP%\RewindleSetup-<guid>, made by this process and owned by the person running it. The
+    // release bundle (the installer script and the payload it copies) and the WebView2 libraries are unpacked from the
+    // program's own resources into it (the wizard's pages are not: see WebContent). The installer's progress files go in folders
+    // of the same name pattern in the profile's own temporary folder (ProgressParent), and everything is deleted when Setup exits.
     internal sealed class SetupWorkspace : IDisposable
     {
         public const string BundleResource = "REWINDLE_BUNDLE";
@@ -32,7 +34,7 @@ namespace Rewindle.Setup
         };
 
         private readonly Func<string, Stream> openResource;
-        private readonly string parent;
+        private readonly string progressParent;
         private readonly object gate = new object();
         private readonly List<string> extraFolders = new List<string>();
         private Task bundleTask;
@@ -49,9 +51,14 @@ namespace Rewindle.Setup
         public readonly string Root;
 
         public SetupWorkspace(Func<string, Stream> openResource, string parentFolder)
+            : this(openResource, parentFolder, parentFolder)
+        {
+        }
+
+        public SetupWorkspace(Func<string, Stream> openResource, string parentFolder, string progressFolderParent)
         {
             this.openResource = openResource;
-            parent = parentFolder;
+            progressParent = progressFolderParent;
             Root = Path.Combine(parentFolder, NewFolderName());
             Directory.CreateDirectory(Root);
         }
@@ -59,7 +66,14 @@ namespace Rewindle.Setup
         public static SetupWorkspace Create()
         {
             Assembly assembly = Assembly.GetExecutingAssembly();
-            return new SetupWorkspace(delegate(string name) { return assembly.GetManifestResourceStream(name); }, Path.GetTempPath());
+            return new SetupWorkspace(delegate(string name) { return assembly.GetManifestResourceStream(name); }, Path.GetTempPath(), ProgressParent());
+        }
+
+        // Where progress folders go: the profile's own temporary folder. The installer accepts it whatever TEMP says, and
+        // refuses a TEMP that has been moved outside the profile (docs/setup-contract.md).
+        public static string ProgressParent()
+        {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Temp");
         }
 
         private static string NewFolderName()
@@ -92,7 +106,7 @@ namespace Rewindle.Setup
             get { return Path.Combine(BundleFolder, InstallerContract.InstallScript); }
         }
 
-        // The uninstaller of the release this setup carries: the fallback when no installed copy is there to run.
+        // The uninstaller of the release this setup carries: the one Setup runs, unless the installed release is newer.
         public string BundledUninstallScriptPath
         {
             get { return Path.Combine(BundleFolder, "payload", InstallerContract.UninstallScript); }
@@ -305,13 +319,31 @@ namespace Rewindle.Setup
         // (elevated) writes to it, this program (not) reads it. Each attempt gets its own, so an old file is never read as new.
         public string CreateProgressFolder()
         {
-            string folder = Path.Combine(parent, NewFolderName());
+            string folder = Path.Combine(progressParent, NewFolderName());
             Directory.CreateDirectory(folder);
+            OwnByThisAccount(folder);
             lock (gate)
             {
                 extraFolders.Add(folder);
             }
             return folder;
+        }
+
+        // The installer writes its report only into a folder owned by the account that started Setup. Windows gives what an
+        // elevated process creates to the Administrators group instead, so a Setup started with "Run as administrator" says
+        // who the owner is.
+        private static void OwnByThisAccount(string folder)
+        {
+            DirectorySecurity security = Directory.GetAccessControl(folder, AccessControlSections.Owner);
+            using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+            {
+                if (identity.User.Equals(security.GetOwner(typeof(SecurityIdentifier))))
+                {
+                    return;
+                }
+                security.SetOwner(identity.User);
+            }
+            Directory.SetAccessControl(folder, security);
         }
 
         private Stream OpenRequired(string name)

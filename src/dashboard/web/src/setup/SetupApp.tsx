@@ -7,8 +7,8 @@ import { ArrowLeft, ArrowRight, Check, LayoutDashboard, RotateCcw, X } from 'luc
 import { Button } from '@/components/atoms/Button';
 import { bridge } from './bridge';
 import LoadingState from '@/components/primitives/LoadingState';
-import { issuesFor, keptWords, SCHEDULE_PATTERN, welcomeIssues } from './contract';
-import { formatBytes, formatCount, plural } from './format';
+import { issuesFor, keptWords, overlapIssues, refusedAsLink, SCHEDULE_PATTERN, welcomeIssues } from './contract';
+import { formatBytes, formatCount, plural, samePath } from './format';
 import { ConfirmDialog, ShieldIcon, Spinner } from './ui';
 import {
   CHOICE_STEPS, accessOfOperation, onlineOnlyPaths, phaseTitle, selectedPaths, selectedTotal, stepNumber, useWizard, type Screen, type Wizard,
@@ -51,12 +51,14 @@ function headerFor(wizard: Wizard): Header {
   // Numbered from the same steps as the rail (Welcome is the first of them and has no number of its own).
   const step = wizard.screen !== 'welcome' && CHOICE_STEPS.includes(wizard.screen) ? stepNumber(wizard.steps, wizard.screen) : undefined;
   const eyebrow = step ? `Step ${step} of ${wizard.steps.length}` : undefined;
+  // Folders OneDrive keeps are not chosen, so the first two pages don't say that everything usual already is.
+  const oneDrive = issuesFor(wizard.validation.plan, 'sources').warnings.some(issue => issue.code === 'onedrive_folders_left_out');
   switch (wizard.screen) {
     case 'hostError': return { title: 'Setup couldn’t start' };
     case 'unsupported': return { title: 'Rewindle can’t be installed on this PC', lead: 'This PC doesn’t meet Rewindle’s requirements.' };
     case 'maintenance': return { eyebrow: 'Rewindle Setup', title: 'Rewindle is already on this PC', lead: 'Open it, set it up again, or remove it.' };
-    case 'welcome': return { eyebrow: 'Rewindle Setup', title: 'Backup you can verify', lead: 'Set up daily backups of your files in a few minutes. An external USB drive is the best place to keep them. The suggestions on each page suit most people, so you can just choose Next.' };
-    case 'folders': return { eyebrow, title: 'What should Rewindle protect?', lead: 'Your main folders are already chosen. Add anything else you’d hate to lose.' };
+    case 'welcome': return { eyebrow: 'Rewindle Setup', title: 'Backup you can verify', lead: `Set up daily backups of your files in a few minutes. An external USB drive is the best place to keep them. ${oneDrive ? 'OneDrive keeps some of your folders, so check which ones are ticked on the next page.' : 'The suggestions on each page suit most people, so you can just choose Next.'}` };
+    case 'folders': return { eyebrow, title: 'What should Rewindle protect?', lead: oneDrive ? 'OneDrive keeps some of your main folders, so they aren’t chosen. Add anything else you’d hate to lose.' : 'Your main folders are already chosen. Add anything else you’d hate to lose.' };
     case 'location': return { eyebrow, title: 'Where should backups be kept?', lead: 'Choose a drive. A separate drive, like an external USB drive, keeps your files safest.' };
     case 'password': return passwordHeader(wizard, eyebrow);
     case 'schedule': return { eyebrow, title: 'When should Rewindle back up?', lead: 'Rewindle backs up once a day and copies only what changed since the last time.' };
@@ -89,6 +91,12 @@ export default function SetupApp() {
   const wizard = useWizard();
   const { screen, choices, operation } = wizard;
   const [recovery, setRecovery] = useState<RecoveryState>({ acknowledged: false, savedTo: null });
+  // Closing Setup while a new recovery key is still only on this PC asks first (the host does). The box ticked, or the last page
+  // reached, means the person has dealt with it.
+  const keySettled = recovery.acknowledged || screen === 'done';
+  useEffect(() => {
+    bridge.request('setRecoveryKeySettled', { settled: keySettled }).catch(() => undefined);
+  }, [keySettled]);
   const [confirmUninstall, setConfirmUninstall] = useState(false);
   const [confirmReinstall, setConfirmReinstall] = useState(false);
   const [confirmSkip, setConfirmSkip] = useState(false);
@@ -142,17 +150,22 @@ export default function SetupApp() {
       case 'folders': {
         const total = selectedTotal(choices!, wizard.sizes);
         const count = selectedPaths(choices!).length;
-        const errors = issuesFor(plan, 'sources').errors.length > 0;
-        const onlineOnly = onlineOnlyPaths(choices!, wizard.sizes).length > 0;
+        // An overlap with the backup location is settled on the next page (or here), so it doesn't keep the person from going there.
+        const errors = issuesFor(plan, 'sources').errors.some(issue => issue.code !== 'source_overlaps_repository');
+        // A folder setup refuses as a link says so itself, whatever is on this PC.
+        const refused = refusedAsLink(issuesFor(plan, 'sources').errors);
+        const onlineOnly = onlineOnlyPaths(choices!, wizard.sizes).some(path => !refused.some(item => samePath(item, path)));
+        // The hint is read aloud as it changes, so a figure that moves while folders are measured is kept out of that (aria-hidden):
+        // the Folders page says the totals once, when measuring ends.
         return {
           back: back('welcome'), next: next('location', count === 0 || errors || onlineOnly),
-          hint: count === 0 ? 'Choose at least one folder' : onlineOnly ? 'Fix the OneDrive files above to continue' : <>{total.measuring && <Spinner size={12} />}<span>{plural(count, 'folder', 'folders')} · {formatBytes(total.bytes, wizard.host?.locale)}</span></>,
+          hint: count === 0 ? 'Choose at least one folder' : onlineOnly ? 'Fix the OneDrive files above to continue' : errors ? 'Fix the problem above to continue' : <>{total.measuring && <Spinner size={12} />}<span>{plural(count, 'folder', 'folders')}<span aria-hidden="true"> · {formatBytes(total.bytes, wizard.host?.locale)}</span></span></>,
         };
       }
       case 'location': {
         // The installer checks every change a moment later (a PowerShell run): Next waits for that, and says so, instead of going on
         // with the last answer. A disabled Next always says why, because the finding itself can be below the fold.
-        const errors = issuesFor(plan, 'repository', 'storage_mode').errors.length > 0;
+        const errors = issuesFor(plan, 'repository', 'storage_mode').errors.length > 0 || overlapIssues(plan).length > 0;
         const checking = wizard.validation.checking;
         return {
           back: back('folders'), next: next('password', !choices?.repository || errors || checking),
@@ -193,8 +206,8 @@ export default function SetupApp() {
           next: { label: 'Install', icon: <ShieldIcon size={16} />, onClick: () => wizard.install(), disabled: problems || scanning || checking, variant: 'primary' },
           hint: checking ? <><Spinner size={12} /><span>Checking this location…</span></>
             : problems ? 'Fix the problems above to install'
-            // The count is what shows a long scan (a big photo library) is moving.
-            : wizard.checkingBeforeInstall ? <><Spinner size={12} /><span>Checking your folders once more… {formatCount(scan.files, wizard.host?.locale)} files so far</span></>
+            // The count is what shows a long scan (a big photo library) is moving. It is not read aloud each time it changes.
+            : wizard.checkingBeforeInstall ? <><Spinner size={12} /><span>Checking your folders once more…<span aria-hidden="true"> {formatCount(scan.files, wizard.host?.locale)} files so far</span></span></>
               : scanning ? <><Spinner size={12} /><span>Checking your folders for files that are only in OneDrive…</span></>
                 : 'Windows will ask for permission once',
         };
@@ -278,7 +291,8 @@ export default function SetupApp() {
     const finished = operation.finished;
     if (finished) {
       const text = finished.outcome === 'succeeded' ? (operation.operation === 'install' ? 'Rewindle is installed.' : 'Rewindle was removed.')
-        : finished.outcome === 'cancelled' ? 'Nothing was changed.' : `Setup couldn’t finish. ${operation.result?.error?.message ?? finished.message}`;
+        : finished.outcome === 'cancelled' ? (wizard.removed ? 'Rewindle is not installed, so backups are off.' : 'Nothing was changed.')
+          : `Setup couldn’t finish. ${operation.result?.error?.message ?? finished.message}`;
       setSpoken(finished.outcome === 'failed' ? { polite: '', assertive: text } : { polite: text, assertive: '' });
       return;
     }
@@ -387,6 +401,9 @@ export default function SetupApp() {
                   <h1 id="screen-title" ref={titleRef} tabIndex={-1} className="screen-title">{header.title}</h1>
                   {header.lead && <p className="screen-lead">{header.lead}</p>}
                 </header>
+                {wizard.removed && CHOICE_STEPS.includes(screen) && (
+                  <p className="callout is-info" role="status"><span>Rewindle was removed, so backups are off until you finish Setup.</span></p>
+                )}
                 {body}
                 {openError && (screen === 'done' || screen === 'maintenance') && <p className="callout is-error" role="alert"><span>{openError}</span></p>}
               </motion.main>
@@ -422,7 +439,9 @@ export default function SetupApp() {
         <ConfirmDialog open={confirmReinstall} title="Set up Rewindle again?" confirm="Remove and set up again" cancel="Keep Rewindle" confirmIcon={<ShieldIcon size={15} />}
           onCancel={() => setConfirmReinstall(false)} onConfirm={() => { setConfirmReinstall(false); void wizard.reinstall(); }}>
           <p>Setup removes the Rewindle app and its scheduled backups first, then takes you through the setup steps again. Windows asks for your permission again when the new install starts.</p>
-          <p><strong>{keptWords(keptAccess)}.</strong> Setup picks your existing backup location again if its drive is connected. Your folders and schedule start from the suggestions, so check them as you go.</p>
+          <p><strong>{keptWords(keptAccess)}.</strong> Setup picks your existing backup location again if its drive is connected. {wizard.base?.environment.existingInstall.previousChoices
+            ? 'Your folders and schedule are filled in as they are now.'
+            : 'Your folders and schedule start from the suggestions, so check them as you go.'}</p>
         </ConfirmDialog>
         <ConfirmDialog open={confirmSkip} title="Skip saving your recovery key?" confirm="Skip for now" cancel="Go back"
           onCancel={() => setConfirmSkip(false)} onConfirm={() => { setConfirmSkip(false); wizard.goTo('done'); }}>

@@ -1,6 +1,7 @@
 // Figures and names as the wizard writes them. Sizes use the same binary units as the dashboard (KiB, MiB, GiB), shown the
 // way Windows Explorer shows them (KB, MB, GB): a person comparing the wizard with Explorer sees the same numbers.
 import { formatClock } from '../when';
+import { WEEKDAYS, type ScheduleChoices, type Weekday } from './contract';
 
 const UNITS = ['bytes', 'KB', 'MB', 'GB', 'TB', 'PB'];
 
@@ -51,10 +52,35 @@ export function formatTime(hhmm: string, locale?: string): string {
   return formatClock(new Date(2026, 0, 1, h, m).toISOString(), locale, hhmm);
 }
 
-/** "today" when the clock time `hhmm` is still ahead of `now`, otherwise "tomorrow": the day a daily backup at that time next runs. */
-export function nextRunDay(hhmm: string, now: Date = new Date()): 'today' | 'tomorrow' {
+const DAY_NAMES: Record<Weekday, string> = { Sun: 'Sunday', Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday', Fri: 'Friday', Sat: 'Saturday' };
+
+/** The days a backup runs: "every day", or "Monday and Friday". */
+export function formatDays(days: Weekday[] | null | undefined): string {
+  if (!days || days.length === WEEKDAYS.length) return 'every day';
+  const names = days.map(day => DAY_NAMES[day]);
+  return names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/** What an earlier schedule chose that differs from Rewindle's usual, in words (the days and time are said apart). */
+export function keptConditions(kept: ScheduleChoices | null): string[] {
+  if (!kept) return [];
+  return [
+    !kept.startWhenAvailable && 'a missed backup isn’t caught up',
+    !kept.wakeToRun && 'a sleeping PC isn’t woken',
+    !kept.allowStartOnBatteries && 'backups don’t start on battery',
+    kept.stopIfGoingOnBatteries && 'a backup stops if the PC goes on battery',
+  ].filter((note): note is string => !!note);
+}
+
+/** "today", "tomorrow" or "on Monday": the day a backup at clock time `hhmm`, on `days` (null for every day), next runs. */
+export function nextRunDay(hhmm: string, days: Weekday[] | null | undefined = null, now: Date = new Date()): string {
   const [h, m] = hhmm.split(':').map(Number);
-  return h * 60 + m > now.getHours() * 60 + now.getMinutes() ? 'today' : 'tomorrow';
+  const stillToday = h * 60 + m > now.getHours() * 60 + now.getMinutes();
+  for (let ahead = stillToday ? 0 : 1; ahead <= WEEKDAYS.length; ahead++) {
+    const day = WEEKDAYS[(now.getDay() + ahead) % WEEKDAYS.length];
+    if (!days || days.includes(day)) return ahead === 0 ? 'today' : ahead === 1 ? 'tomorrow' : `on ${DAY_NAMES[day]}`;
+  }
+  return 'tomorrow';
 }
 
 /** Whether a path is acceptable to send to the installer: absolute, on a drive letter, nothing the command line cannot carry. */

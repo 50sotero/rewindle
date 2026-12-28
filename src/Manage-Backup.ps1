@@ -36,6 +36,23 @@ $taskName = 'ResticBackuper'
 $taskPath = '\'
 $taskNamespace = 'http://schemas.microsoft.com/windows/2004/02/mit/task'
 $taskFingerprintDomain = 'ResticBackuper.TaskXml.v1'
+# Task Scheduler leaves an element that holds its default out of the XML it exports, so a missing element means the value
+# here, as it does in Manage-Schedule.ps1 and the dashboard (TaskSchedule.cs).
+$settingDefaults = @{
+    AllowHardTerminate = 'true'
+    AllowStartOnDemand = 'true'
+    DisallowStartIfOnBatteries = 'true'
+    Enabled = 'true'
+    ExecutionTimeLimit = 'PT72H'
+    Hidden = 'false'
+    MultipleInstancesPolicy = 'IgnoreNew'
+    Priority = '7'
+    RunOnlyIfIdle = 'false'
+    RunOnlyIfNetworkAvailable = 'false'
+    StartWhenAvailable = 'false'
+    StopIfGoingOnBatteries = 'true'
+    WakeToRun = 'false'
+}
 $requestDomain = 'ResticBackuper.BackupControlRequest.v1'
 $cancelEventPrefix = 'Local\ResticBackuper.Cancel.'
 $activeStates = @(
@@ -619,20 +636,12 @@ function Get-RequiredTaskNode {
     return [Xml.XmlNode]$nodes[0]
 }
 
-function Get-TaskBoolean {
-    param(
-        [Xml.XmlNode]$Context,
-        [string]$XPath,
-        [Xml.XmlNamespaceManager]$NamespaceManager,
-        [string]$Description
-    )
-    $node = Get-RequiredTaskNode -Context $Context -XPath $XPath `
-        -NamespaceManager $NamespaceManager -Description $Description
-    $text = $node.InnerText.Trim().ToLowerInvariant()
-    if ($text -notin @('true', 'false')) {
-        throw "The protected task Boolean is invalid: $Description"
-    }
-    return $text -eq 'true'
+function Get-TaskSettingText {
+    param([Xml.XmlNode]$Settings, [Xml.XmlNamespaceManager]$NamespaceManager, [string]$Name)
+    $nodes = @($Settings.SelectNodes("t:$Name", $NamespaceManager))
+    if ($nodes.Count -gt 1) { throw "The protected task contains more than one Settings/$Name." }
+    if ($nodes.Count -eq 0) { return [string]$settingDefaults[$Name] }
+    return $nodes[0].InnerText.Trim()
 }
 
 function Resolve-TaskSid {
@@ -725,9 +734,8 @@ function Assert-StrictProtectedTask {
         Priority = '7'
     }
     foreach ($entry in $fixedSettings.GetEnumerator()) {
-        $node = Get-RequiredTaskNode -Context $settings -XPath ("t:{0}" -f $entry.Key) `
-            -NamespaceManager $namespaceManager -Description ("Settings/{0}" -f $entry.Key)
-        if ($node.InnerText.Trim() -ne [string]$entry.Value) {
+        $value = Get-TaskSettingText -Settings $settings -NamespaceManager $namespaceManager -Name $entry.Key
+        if ($value -ne [string]$entry.Value) {
             throw "The protected task has an unsafe Settings/$($entry.Key) value."
         }
     }
@@ -738,8 +746,10 @@ function Assert-StrictProtectedTask {
         'DisallowStartIfOnBatteries',
         'StopIfGoingOnBatteries'
     )) {
-        [void](Get-TaskBoolean -Context $settings -XPath "t:$name" `
-            -NamespaceManager $namespaceManager -Description "Settings/$name")
+        $value = Get-TaskSettingText -Settings $settings -NamespaceManager $namespaceManager -Name $name
+        if ($value.ToLowerInvariant() -notin @('true', 'false')) {
+            throw "The protected task Boolean is invalid: Settings/$name"
+        }
     }
 
     $triggers = @($root.SelectNodes('t:Triggers/*', $namespaceManager))
@@ -749,8 +759,9 @@ function Assert-StrictProtectedTask {
     $trigger = [Xml.XmlNode]$triggers[0]
     $start = Get-RequiredTaskNode -Context $trigger -XPath 't:StartBoundary' `
         -NamespaceManager $namespaceManager -Description 'calendar StartBoundary'
-    if (-not (Get-TaskBoolean -Context $trigger -XPath 't:Enabled' `
-        -NamespaceManager $namespaceManager -Description 'calendar Enabled')) {
+    $triggerEnabled = @($trigger.SelectNodes('t:Enabled', $namespaceManager))
+    if ($triggerEnabled.Count -gt 1 -or
+        ($triggerEnabled.Count -eq 1 -and $triggerEnabled[0].InnerText.Trim() -ne 'true')) {
         throw 'The protected calendar trigger is disabled unexpectedly.'
     }
     $parsedStart = [DateTime]::MinValue
@@ -763,7 +774,11 @@ function Assert-StrictProtectedTask {
         throw 'The protected calendar trigger start time is invalid.'
     }
     $scheduleNodes = @($trigger.SelectNodes('t:ScheduleByDay | t:ScheduleByWeek', $namespaceManager))
-    if ($scheduleNodes.Count -ne 1 -or @($trigger.SelectNodes('*')).Count -ne 3) {
+    $otherChildren = @($trigger.SelectNodes('*') | Where-Object {
+        $_.NamespaceURI -ne $taskNamespace -or
+        $_.LocalName -notin @('StartBoundary', 'Enabled', 'ScheduleByDay', 'ScheduleByWeek')
+    })
+    if ($scheduleNodes.Count -ne 1 -or $otherChildren.Count -ne 0) {
         throw 'The protected calendar trigger shape is invalid.'
     }
     $schedule = [Xml.XmlNode]$scheduleNodes[0]

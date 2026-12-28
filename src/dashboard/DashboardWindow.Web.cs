@@ -99,6 +99,10 @@ namespace ResticBackuper.Dashboard
             new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         private long webSourceExistenceNextProbeAt;
         private bool webSourceExistenceProbeInFlight;
+        // The serial of the volume that answers at each protected folder's drive letter, probed with the above ("" when none
+        // answers): a folder on another drive than the one it was protected on is offered "This is the new drive".
+        private Dictionary<string, string> webSourceDriveSerial =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         private void MountWebPresentation(Grid shell, FrameworkElement nativeRoot)
         {
@@ -210,6 +214,27 @@ namespace ResticBackuper.Dashboard
             catch (InvalidOperationException)
             {
                 return null;
+            }
+        }
+
+        // A window nobody can see has the browser give its memory back to Windows until it is shown again: measured with the
+        // window hidden, about 78 MB of private memory in use at Normal and 22 MB at Low, and it paints again at once.
+        private void UpdateWebPresentationMemoryTarget()
+        {
+            try
+            {
+                CoreWebView2 core = WebPresentationCore();
+                if (core == null)
+                {
+                    return;
+                }
+                core.MemoryUsageTargetLevel = IsVisible && WindowState != WindowState.Minimized
+                    ? CoreWebView2MemoryUsageTargetLevel.Normal
+                    : CoreWebView2MemoryUsageTargetLevel.Low;
+            }
+            catch (Exception)
+            {
+                // An older WebView2 Runtime has no such setting, and memory is all it would change.
             }
         }
 
@@ -1003,7 +1028,8 @@ namespace ResticBackuper.Dashboard
                 }
                 return ExecuteRestoreFlowCommand(command, payload, out error);
             }
-            if (webRunDetails != null && command != "refresh")
+            // Closing the list of old backups always gets through: run details can't be closed while that list is open.
+            if (webRunDetails != null && command != "refresh" && command != "retentionCloseReview")
             {
                 error = "Close run details before using other dashboard controls.";
                 return false;
@@ -1013,10 +1039,15 @@ namespace ResticBackuper.Dashboard
                  string.Equals(command, "cancelBackup", StringComparison.Ordinal) ||
                  string.Equals(command, "togglePreview", StringComparison.Ordinal) ||
                  string.Equals(command, "removeSource", StringComparison.Ordinal) ||
+                 string.Equals(command, "leaveOut", StringComparison.Ordinal) ||
+                 string.Equals(command, "includeAgain", StringComparison.Ordinal) ||
+                 string.Equals(command, "acceptDrive", StringComparison.Ordinal) ||
                  string.Equals(command, "editSchedule", StringComparison.Ordinal) ||
                  string.Equals(command, "changeRepository", StringComparison.Ordinal) ||
                  string.Equals(command, "repairRepository", StringComparison.Ordinal) ||
+                 string.Equals(command, "repairFolderChange", StringComparison.Ordinal) ||
                  string.Equals(command, "reviewChanges", StringComparison.Ordinal) ||
+                 string.Equals(command, "seeChanges", StringComparison.Ordinal) ||
                  string.Equals(command, "openRestore", StringComparison.Ordinal) ||
                  string.Equals(command, "checkReadiness", StringComparison.Ordinal)))
             {
@@ -1043,7 +1074,7 @@ namespace ResticBackuper.Dashboard
             {
                 string page = WebReadString(payload, "page", 32);
                 if (page != "Protection" && page != "Activity" &&
-                    page != "Restore" && page != "Settings")
+                    page != "Restore" && page != "Settings" && page != "Guides")
                 {
                     error = "The requested dashboard page is invalid.";
                     return false;
@@ -1056,6 +1087,16 @@ namespace ResticBackuper.Dashboard
             {
                 // Settings > About. Like the other open-location commands it takes no path from the page.
                 return OpenLicensesFolder(out error);
+            }
+            if (string.Equals(command, "showRecoveryKey", StringComparison.Ordinal))
+            {
+                // Settings > Recovery key. It takes no path from the page: the configuration's own is shown.
+                if (currentSourceConfiguration == null)
+                {
+                    error = "Rewindle can't read its settings just now, so it can't show the recovery key.";
+                    return false;
+                }
+                return currentSourceConfiguration.ShowRecoveryKey(out error);
             }
             if (string.Equals(command, "setTheme", StringComparison.Ordinal))
             {
@@ -1207,6 +1248,54 @@ namespace ResticBackuper.Dashboard
                 OnRemoveSourceClick(remove, new RoutedEventArgs());
                 return true;
             }
+            // Only Rewindle's folder tool takes these two; the earlier personal edition's would stop without saying why.
+            if ((string.Equals(command, "leaveOut", StringComparison.Ordinal) ||
+                    string.Equals(command, "includeAgain", StringComparison.Ordinal)) &&
+                !EngineProfile.Current.LeavesItemsOut)
+            {
+                error = "Leaving things out isn't available with this backup program.";
+                return false;
+            }
+            // The add button is off for exactly as long as any change to the protected folders has to wait, so it gates these two.
+            if (string.Equals(command, "leaveOut", StringComparison.Ordinal))
+            {
+                if (!CheckWebAction(addSourceButton, out error)) return false;
+                BackupSourceView source = FindProtectedSource(WebReadString(payload, "path", 4096));
+                string kind = WebReadString(payload, "kind", 16);
+                if (source == null || (kind != "folder" && kind != "file"))
+                {
+                    error = "That folder is not one of your protected folders.";
+                    return false;
+                }
+                LeaveOutFromSource(source, kind == "file");
+                return true;
+            }
+            if (string.Equals(command, "includeAgain", StringComparison.Ordinal))
+            {
+                if (!CheckWebAction(addSourceButton, out error)) return false;
+                string path = WebReadString(payload, "path", 4096);
+                if (string.IsNullOrWhiteSpace(path) || currentSourceConfiguration == null ||
+                    !currentSourceConfiguration.IsLeftOut(path))
+                {
+                    error = "That is not in the list of folders and files left out.";
+                    return false;
+                }
+                IncludeAgain(SourceConfiguration.NormalizePath(path));
+                return true;
+            }
+            if (string.Equals(command, "acceptDrive", StringComparison.Ordinal))
+            {
+                string path = WebReadString(payload, "path", 4096);
+                if (!EngineProfile.Current.AcceptsNewDrive)
+                {
+                    error = "This backup program can't record a new drive for a folder.";
+                    return false;
+                }
+                // The same things hold a folder change back as for Add folder.
+                if (!CheckWebAction(addSourceButton, out error)) return false;
+                OnAcceptNewDrive(path);
+                return true;
+            }
             if (string.Equals(command, "retrySourceChange", StringComparison.Ordinal))
             {
                 actionButton = sourceOperationRetryButton;
@@ -1247,6 +1336,20 @@ namespace ResticBackuper.Dashboard
                     : settingsRepositoryRecoveryButton;
                 if (!CheckWebAction(actionButton, out error)) return false;
                 OnRepairRepositoryClick(actionButton, new RoutedEventArgs());
+                return true;
+            }
+            if (string.Equals(command, "repairFolderChange", StringComparison.Ordinal))
+            {
+                actionButton = repairFolderChangeButton;
+                if (!CheckWebAction(actionButton, out error)) return false;
+                OnRepairFolderChangeClick(actionButton, new RoutedEventArgs());
+                return true;
+            }
+            if (string.Equals(command, "seeChanges", StringComparison.Ordinal))
+            {
+                actionButton = seeChangesButton;
+                if (!CheckWebAction(actionButton, out error)) return false;
+                OnSeeChangesClick(actionButton, new RoutedEventArgs());
                 return true;
             }
             if (string.Equals(command, "reviewChanges", StringComparison.Ordinal))
@@ -1627,6 +1730,7 @@ namespace ResticBackuper.Dashboard
                 { "snapshotId", details.SnapshotId },
                 { "failure", details.Failure },
                 { "remediation", details.Remediation },
+                { "note", details.Note ?? string.Empty },
                 { "affectedPaths", details.AffectedPaths },
                 { "events", details.Events },
                 { "eventsTruncated", details.EventsTruncated },
@@ -1710,6 +1814,8 @@ namespace ResticBackuper.Dashboard
             webPresentationPublishQueued = false;
             webPresentationLastPostedState = null;
             PostWebPresentationState(true);
+            // A quiet start (--minimized) hides the window before there is a browser to tell.
+            UpdateWebPresentationMemoryTarget();
         }
 
         // Builds the state and posts it to the page. `force` sends it in full even if it has not changed and the window is
@@ -1815,6 +1921,13 @@ namespace ResticBackuper.Dashboard
             state["subtitle"] = headerSubtitle == null ? string.Empty : headerSubtitle.Text ?? string.Empty;
             state["status"] = BuildWebStatusState(snapshot);
             state["sources"] = BuildWebSourceStates();
+            state["movedFolders"] = currentSourceConfiguration == null || currentSourceConfiguration.Sources == null
+                ? new List<Dictionary<string, object>>()
+                : FindMovedKnownFolders(currentSourceConfiguration.Sources);
+            // Names the latest verified backup lacks (see TelemetrySnapshot.NamesLeftOut); null when there are none.
+            state["namesLeftOut"] = snapshot == null || snapshot.NamesLeftOutCount <= 0
+                ? null
+                : new Dictionary<string, object> { { "count", snapshot.NamesLeftOutCount }, { "paths", snapshot.NamesLeftOut } };
             state["sourceStatus"] = sourceStatus == null ? string.Empty : sourceStatus.Text ?? string.Empty;
             state["sourceNotice"] = BuildWebSourceNoticeState();
             state["sourceOperation"] = BuildWebSourceOperationState();
@@ -1947,6 +2060,9 @@ namespace ResticBackuper.Dashboard
             status["progress"] = displayedProgress;
             status["estimated"] = presentationPreview || snapshot != null && snapshot.ProgressIsEstimated;
             status["runId"] = snapshot == null ? string.Empty : snapshot.RunId ?? string.Empty;
+            // The unusual changes waiting to be confirmed are of an earlier backup, not the latest one.
+            status["reviewEarlier"] = !presentationPreview && snapshot != null && snapshot.NeedsAnomalyReview
+                && snapshot.ReviewIsEarlierRun;
             status["files"] = filesValue == null ? string.Empty : filesValue.Text ?? string.Empty;
             status["bytes"] = bytesValue == null ? string.Empty : bytesValue.Text ?? string.Empty;
             status["speed"] = speedValue == null ? string.Empty : speedValue.Text ?? string.Empty;
@@ -1958,6 +2074,10 @@ namespace ResticBackuper.Dashboard
             // Set once a requested backup never started (see UpdateBackupButton); the page shows it beside the Back up now button and
             // clears it with the next run. Empty otherwise.
             status["backupNote"] = backupNotStartedText ?? string.Empty;
+            // Windows did start this one and is only slow to report, which is news and not a warning (see ShowBackupNotStarted).
+            status["backupStarting"] = backupNotStartedText == BackupRequestOutcome.StillStarting;
+            // What became of the last Cancel backup, shown beside the button (see SetCancellationStatus).
+            status["cancelNotice"] = BuildWebCancelNoticeState();
             if (!string.IsNullOrEmpty(webTelemetryError))
             {
                 status["title"] = "Backup status can\u2019t be read right now";
@@ -1990,7 +2110,32 @@ namespace ResticBackuper.Dashboard
                 item["canRemove"] = !source.IsProtectedCanary &&
                     FindRemoveSourceButton(source.SourcePath) != null &&
                     FindRemoveSourceButton(source.SourcePath).IsEnabled;
+                string serial;
+                bool driveChanged = exists &&
+                    webSourceDriveSerial.TryGetValue(source.SourcePath ?? string.Empty, out serial) && serial.Length > 0 &&
+                    !string.Equals(serial, source.ExpectedVolumeSerial, StringComparison.OrdinalIgnoreCase);
+                item["driveChanged"] = driveChanged;
+                // A clean-up step leaves the Add folder button itself as it is, so it is asked about here too.
+                item["canAcceptDrive"] = driveChanged && EngineProfile.Current.AcceptsNewDrive &&
+                    !retentionOperationInProgress && addSourceButton != null && addSourceButton.IsEnabled;
                 item["detail"] = source.RoleLabel + "  •  " + source.ShortPath;
+                // What the person left out of this folder, each with its path inside it, and whether that list can be changed now.
+                // The earlier personal edition cannot leave anything out, so the page offers nothing for it.
+                if (EngineProfile.Current.LeavesItemsOut)
+                {
+                    int prefix = (source.SourcePath ?? string.Empty).TrimEnd(Path.DirectorySeparatorChar).Length + 1;
+                    item["leftOut"] = source.LeftOut.Select(path => new Dictionary<string, object>
+                    {
+                        { "path", path },
+                        { "relative", path.Substring(prefix) }
+                    }).ToList();
+                    item["canLeaveOut"] = !source.IsProtectedCanary && !retentionOperationInProgress &&
+                        addSourceButton != null && addSourceButton.IsEnabled;
+                }
+                else
+                {
+                    item["leaveOutUnsupported"] = true;
+                }
                 result.Add(item);
             }
             return result;
@@ -2034,6 +2179,7 @@ namespace ResticBackuper.Dashboard
         {
             webSourceExistenceProbeInFlight = true;
             Dictionary<string, bool> probed = null;
+            Dictionary<string, string> serials = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 probed = await Task.Run(delegate
@@ -2052,6 +2198,7 @@ namespace ResticBackuper.Dashboard
                             exists = false;
                         }
                         values[path] = exists;
+                        serials[path] = exists ? SourceConfiguration.ReadVolumeSerial(path) : string.Empty;
                     }
                     return values;
                 });
@@ -2072,13 +2219,19 @@ namespace ResticBackuper.Dashboard
             bool changed = false;
             foreach (KeyValuePair<string, bool> item in probed)
             {
-                if (IsWebSourceAvailable(item.Key) != item.Value)
+                string serial;
+                string previous;
+                serials.TryGetValue(item.Key, out serial);
+                webSourceDriveSerial.TryGetValue(item.Key, out previous);
+                if (IsWebSourceAvailable(item.Key) != item.Value ||
+                    !string.Equals(serial ?? string.Empty, previous ?? string.Empty, StringComparison.Ordinal))
                 {
                     changed = true;
                     break;
                 }
             }
             webSourceExistence = probed;
+            webSourceDriveSerial = serials;
             if (changed)
             {
                 PublishWebPresentationState();
@@ -2096,6 +2249,23 @@ namespace ResticBackuper.Dashboard
             Dictionary<string, object> notice = new Dictionary<string, object>();
             notice["text"] = sourceNoticeText;
             notice["tone"] = sourceNoticeTone;
+            return notice;
+        }
+
+        private Dictionary<string, object> BuildWebCancelNoticeState()
+        {
+            if (string.IsNullOrWhiteSpace(cancellationNotice) ||
+                (cancellationNoticeExpiresAt != MonotonicNever && MonotonicReached(cancellationNoticeExpiresAt)))
+            {
+                return null;
+            }
+            Dictionary<string, object> notice = new Dictionary<string, object>();
+            notice["text"] = cancellationNotice;
+            notice["tone"] = cancellationNoticeColor == Rose
+                ? "error"
+                : cancellationNoticeColor == Amber
+                    ? "warning"
+                    : cancellationNoticeColor == Green ? "success" : "info";
             return notice;
         }
 
@@ -2146,6 +2316,10 @@ namespace ResticBackuper.Dashboard
                 if (run.HasChangeCounts)
                 {
                     item["changesDisplay"] = run.ChangesDisplay;
+                }
+                if (run.UnusualChanges)
+                {
+                    item["unusualChanges"] = true;
                 }
                 result.Add(item);
             }
@@ -2224,6 +2398,10 @@ namespace ResticBackuper.Dashboard
             repository["repositoryAccess"] = currentSourceConfiguration == null
                 ? null
                 : currentSourceConfiguration.RepositoryAccess;
+            // Settings shows where the recovery key was saved; null without a password, or when it isn't known.
+            repository["recoveryKeyPath"] = currentSourceConfiguration == null
+                ? null
+                : currentSourceConfiguration.RecoveryKeyPath;
             return repository;
         }
 
@@ -2284,9 +2462,9 @@ namespace ResticBackuper.Dashboard
                 : settingsOffsiteEvidence.Text ?? string.Empty;
             OffsiteStatusView status = snapshot == null || !string.IsNullOrEmpty(webTelemetryError)
                 ? null : snapshot.OffsiteStatus;
-            // The page shows a failed check's next step on a line of its own (nextStep below), so the details go without the next
-            // step the settings card adds to them, which the page would otherwise show twice.
-            offsite["detail"] = status != null && status.Kind == OffsiteStatusKind.Failed
+            // The page shows a failed or unscheduled check's next step on a line of its own (nextStep below), so the details go
+            // without the next step the settings card adds to them, which the page would otherwise show twice.
+            offsite["detail"] = status != null && (status.Kind == OffsiteStatusKind.Failed || status.CheckNotScheduled)
                 ? status.StatusDetail ?? string.Empty
                 : settingsOffsiteDetail == null ? string.Empty : settingsOffsiteDetail.Text ?? string.Empty;
             offsite["kind"] = status == null ? "StatusUnavailable" : status.Kind.ToString();
@@ -2295,12 +2473,14 @@ namespace ResticBackuper.Dashboard
                 : string.Empty;
             // A check that is waiting or running, but none has worked for about two days (see OffsiteStatusView.CheckOverdue).
             offsite["checkOverdue"] = status != null && status.CheckOverdue;
+            offsite["checkNotScheduled"] = status != null && status.CheckNotScheduled;
             offsite["providerConfirmed"] = status != null && status.ProviderUploadConfirmed;
             offsite["restoreVerified"] = status != null && status.RestoreVerified;
             // The provider is named only when the evidence names one (a direct My Drive proof is Google Drive's); the page
             // otherwise says "off-site copy" and nothing more.
             offsite["provider"] = status == null ? string.Empty : status.ProviderLabel ?? string.Empty;
-            // What to do about a check that failed (empty for every other state); the page words its own when it is empty.
+            // What to do about a check that failed or isn't scheduled (empty for every other state); the page words its own when it
+            // is empty.
             offsite["nextStep"] = status == null ? string.Empty : status.NextStep ?? string.Empty;
             return offsite;
         }
@@ -2328,6 +2508,8 @@ namespace ResticBackuper.Dashboard
                 : readinessDetail;
             recovery["repairNeeded"] = status.Exists && !moveRunning;
             recovery["moveRunning"] = moveRunning;
+            // A folder or key change that stopped part-way (null when none is shown).
+            recovery["pendingChange"] = BuildWebPendingChangeState();
             // What the Restore page offers while restoring is unavailable ("refresh", "setup", "wait" or empty).
             recovery["next"] = restoreReadinessNext ?? string.Empty;
             recovery["repairMessage"] = protectionRepositoryRecoveryMessage == null
@@ -2358,7 +2540,9 @@ namespace ResticBackuper.Dashboard
                 protectionRepositoryRecoveryButton != null && protectionRepositoryRecoveryButton.IsEnabled
                     ? protectionRepositoryRecoveryButton
                     : settingsRepositoryRecoveryButton);
+            actions["repairFolderChange"] = BuildWebActionState(repairFolderChangeButton);
             actions["reviewChanges"] = BuildWebActionState(reviewChangesButton);
+            actions["seeChanges"] = BuildWebActionState(seeChangesButton);
             actions["openRestore"] = BuildWebActionState(openRestoreCenterButton);
             actions["checkReadiness"] = BuildWebActionState(checkRecoveryReadinessButton);
             actions["viewRunDetails"] = BuildWebActionState(viewRunDetailsButton);

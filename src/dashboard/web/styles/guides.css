@@ -1,0 +1,57 @@
+/* The Guides page: the list, and the text of a guide (HTML that guides.plugin.ts makes from the .md files). */
+.guide-list, .guide-reader { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+.guide-list .section-title { margin-bottom: 12px; }
+.guide-rows, .guide-matches { margin: 0; padding: 0; list-style: none; }
+.guide-rows { overflow: hidden; }
+.guide-rows > li + li { border-top: 1px solid var(--line); }
+.guide-row { display: flex; width: 100%; align-items: center; gap: 12px; padding: 13px 16px; border: 0; background: transparent; color: var(--ink-3); text-align: left; }
+.guide-row:hover { background: var(--hover); }
+.guide-row:focus-visible, .guide-matches button:focus-visible { outline-offset: -2px; }
+.guide-row > svg { flex: 0 0 auto; }
+.guide-row > span { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; color: var(--ink-2); font-size: var(--type-sm); line-height: 1.5; }
+.guide-row strong { color: var(--ink); font-size: var(--type-base); font-weight: 550; }
+.guide-matches { padding: 0 16px 10px 44px; font-size: var(--type-sm); }
+.guide-matches button { padding: 4px 0; border: 0; background: transparent; color: var(--accent-ink); text-align: left; }
+.guide-matches button:hover { text-decoration: underline; }
+.guide-more { padding: 4px 0; color: var(--ink-3); }
+
+.guide-reader .page-title:focus, .guide-text :is(h2, h3, h4, h5, h6):focus { outline: none; }
+.guide-failed { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.guide-sections { padding: 12px 16px; font-size: var(--type-sm); }
+.guide-sections summary { cursor: pointer; font-weight: 550; }
+.guide-sections ul { columns: 2 240px; margin: 10px 0 0; padding: 0; list-style: none; }
+.guide-sections li { padding: 3px 0; break-inside: avoid; }
+
+.guide-text { max-width: 760px; min-width: 0; color: var(--ink); font-size: var(--type-md); line-height: 1.7; overflow-wrap: anywhere; user-select: text; }
+.guide-text > :first-child { margin-top: 0; }
+.guide-text :is(p, ul, ol, pre, table, blockquote, details) { margin: 0 0 14px; }
+.guide-text :is(h2, h3, h4, h5, h6) { margin: 26px 0 10px; font-weight: 600; line-height: 1.35; scroll-margin-top: 14px; }
+.guide-text h2 { margin-top: 36px; padding-bottom: 7px; border-bottom: 1px solid var(--line); font-size: var(--type-xl); letter-spacing: -.3px; }
+.guide-text h3 { font-size: 17px; }
+.guide-text :is(h4, h5, h6) { font-size: var(--type-md); }
+.guide-text ul { padding-left: 22px; list-style: disc; }
+.guide-text ol { padding-left: 24px; list-style: decimal; }
+.guide-text li { margin: 4px 0; }
+.guide-text li > :is(ul, ol) { margin: 4px 0; }
+.guide-text li > p { margin-bottom: 8px; }
+.guide-text li::marker { color: var(--ink-3); }
+.guide-text li:has(> input) { list-style: none; }
+.guide-text strong { font-weight: 600; }
+:is(.guide-text, .guide-sections) a { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; }
+:is(.guide-text, .guide-sections) a:hover { text-decoration-thickness: 2px; }
+.guide-text :is(code, kbd) { padding: 1px 5px; border-radius: 5px; background: var(--field); font-family: var(--font-mono-face), monospace; font-size: .87em; }
+.guide-text pre { padding: 13px 15px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--inset); line-height: 1.6; }
+.guide-text pre code { padding: 0; background: none; font-size: var(--type-sm); overflow-wrap: normal; white-space: pre; }
+.guide-text blockquote { padding: 2px 0 2px 14px; border-left: 3px solid var(--line-strong); color: var(--ink-2); }
+.guide-text blockquote > :last-child { margin-bottom: 0; }
+.guide-text .guide-alert { padding: 11px 14px; border-left-color: var(--accent); border-radius: var(--r-chip); background: var(--inset); }
+.guide-text .guide-alert:is([data-kind="warning"], [data-kind="caution"]) { border-left-color: var(--orange-ink); }
+.guide-text .guide-alert-title { margin-bottom: 2px; color: var(--accent-ink); font-size: var(--type-sm); font-weight: 600; }
+.guide-text .guide-alert:is([data-kind="warning"], [data-kind="caution"]) .guide-alert-title { color: var(--orange-ink); }
+.guide-text .guide-diagram { margin-bottom: 6px; color: var(--ink-2); font-size: var(--type-sm); }
+.guide-text table { display: block; width: fit-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: var(--type-sm); line-height: 1.55; overflow-wrap: break-word; }
+.guide-text :is(th, td) { min-width: 90px; padding: 7px 11px; border: 1px solid var(--line-strong); text-align: left; vertical-align: top; }
+.guide-text th { background: var(--field); font-weight: 600; }
+.guide-text img { display: inline-block; max-width: 100%; height: auto; }
+.guide-text hr { margin: 24px 0; border: 0; border-top: 1px solid var(--line); }
+.guide-text summary { cursor: pointer; }

@@ -59,14 +59,15 @@ namespace ResticBackuper.Dashboard
         private static readonly string[] RetentionBusyBlockedCommands =
         {
             "backupNow", "addSource", "browseSourcePicker", "validateSourcePath", "confirmSourcePicker", "removeSource",
-            "retrySourceChange", "editSchedule", "changeRepository", "repairRepository", "reviewChanges", "openRestore",
-            "restoreFlowOpen", "checkReadiness", "togglePreview"
+            "leaveOut", "includeAgain",
+            "retrySourceChange", "editSchedule", "changeRepository", "repairRepository", "reviewChanges", "seeChanges", "openRestore",
+            "restoreFlowOpen", "checkReadiness", "togglePreview", "repairFolderChange", "acceptDrive"
         };
 
         private static readonly string[] RetentionBusyBlockedActions =
         {
             "togglePreview", "backupNow", "addSource", "retrySourceChange", "editSchedule", "changeRepository",
-            "repairRepository", "reviewChanges", "openRestore", "checkReadiness"
+            "repairRepository", "reviewChanges", "seeChanges", "openRestore", "checkReadiness", "repairFolderChange"
         };
 
         private bool IsRetentionCommand(string command)
@@ -768,7 +769,9 @@ namespace ResticBackuper.Dashboard
                 return;
             }
             bool ready = view != null && view.Mode == "on" && view.PreviewStatus == "ready";
-            if (result.State == "configured")
+            // Run details opened while the list was being made stay in front: with both dialogs up, each would wait for the
+            // other to close. The notice further down then says where the list is.
+            if (result.State == "configured" && (webRunDetails == null || !ready || view.RemoveCount == 0))
             {
                 if (ready && view.RemoveCount > 0)
                 {
@@ -893,6 +896,7 @@ namespace ResticBackuper.Dashboard
                 case "policy_inactive": return "clean-up is off";
                 case "preview_mismatch": return "the list is out of date";
                 case "earlier_changes_not_confirmed": return "your files need checking first";
+                case "repository_locked": return "your backups are locked";
                 default: return "something it needs wasn't ready";
             }
         }
@@ -914,6 +918,7 @@ namespace ResticBackuper.Dashboard
                 case "policy_inactive": return "Turn it on again to use it.";
                 case "preview_mismatch": return "Close the list and choose Check now.";
                 case "earlier_changes_not_confirmed": return "Tick the box to say your files look right, then try again.";
+                case "repository_locked": return "Try again later. If it keeps happening, choose Check recovery readiness on Protection, then Repair stale locks.";
                 default: return "Try again later.";
             }
         }
@@ -1038,14 +1043,19 @@ namespace ResticBackuper.Dashboard
             string status = view.PreviewStatus;
             string blocked = view.BlockedReason ?? string.Empty;
             // The dashboard knows some reasons before the engine is asked again: a list made before the latest backup is
-            // not offered when that backup already shows why clean-up has to wait.
+            // not offered when that backup already shows why clean-up has to wait. A backup that stopped because the drive
+            // was too full is not one of them: it made no backup, and clean-up is how the drive gets room again. The
+            // engine checks the runs before it too. Nor are unconfirmed changes of an earlier backup: the engine holds
+            // clean-up for the latest backup only, and its list asks about the earlier ones.
             TelemetrySnapshot snapshot = lastSnapshot;
             string live = string.Empty;
             if (snapshot != null && !snapshot.IsActive)
             {
+                bool failed = snapshot.IsFailure &&
+                    !string.Equals(snapshot.FailureCode, "repository_low_space", StringComparison.Ordinal);
                 live = snapshot.LastVerifiedFinishedUtc == null ? "no_verified_backup"
-                    : snapshot.IsFailure || snapshot.IsCancelled ? "last_backup_not_verified"
-                    : snapshot.HasMaintenanceHold ? "change_review_open"
+                    : failed || snapshot.IsCancelled ? "last_backup_not_verified"
+                    : snapshot.HasMaintenanceHold && !snapshot.ReviewIsEarlierRun ? "change_review_open"
                     : string.Empty;
             }
             if (live.Length > 0 && status != "error" && status != "blocked")
@@ -1078,7 +1088,7 @@ namespace ResticBackuper.Dashboard
             return preview;
         }
 
-        // Each earlier backup to look over with its kind, newest first as the engine lists them. The page words a "hold" as
+        // Each earlier backup to look over with its kind, in the engine's order (unusual changes first). The page words a "hold" as
         // unusual changes and the other kinds as backups that could not be compared (retention.ts filesCheckSentence).
         private static object[] BuildWebRetentionEarlierChanges(List<RetentionEarlierChange> changes)
         {
@@ -1139,6 +1149,8 @@ namespace ResticBackuper.Dashboard
             review["pruneOnly"] = capture.RemoveCount == 0 && capture.PrunePending;
             review["changed"] = retentionReviewChanged;
             review["running"] = retentionOperationInProgress && retentionOperationAction == "apply";
+            // Why Remove would be refused right now (a backup started while the list was being read), or empty.
+            review["busy"] = retentionOperationInProgress ? string.Empty : RetentionBusyReason();
             review["captureKey"] = capture.PreviewSha256 == null ? string.Empty : capture.PreviewSha256.Substring(0, 12);
             // Each backup belongs to the month of its own recorded time, as the engine counts it.
             List<object> months = new List<object>();

@@ -148,7 +148,7 @@ namespace ResticBackuper.Dashboard
             {
                 return false;
             }
-            if (RestoreFlowBackupDueSoon())
+            if (RestoreFlowBackupDueSoon(RestoreFlowSearchBackupDueWindow))
             {
                 error = RestoreFlowSearchBackupDueMessage;
                 return false;
@@ -157,9 +157,9 @@ namespace ResticBackuper.Dashboard
             return true;
         }
 
-        // Whether a scheduled backup is about to run: Windows is catching up on one it missed, or the next run is less than two
-        // minutes away (or started a moment ago).
-        private bool RestoreFlowBackupDueSoon()
+        // Whether a scheduled backup is about to run: Windows is catching up on one it missed, or the next run is less than
+        // `window` away (or started a moment ago).
+        private bool RestoreFlowBackupDueSoon(TimeSpan window)
         {
             TaskSchedule schedule = currentTaskSchedule;
             TelemetrySnapshot snapshot = string.IsNullOrEmpty(webTelemetryError) ? lastSnapshot : null;
@@ -183,7 +183,7 @@ namespace ResticBackuper.Dashboard
                 return false;
             }
             TimeSpan until = nextRun.ToUniversalTime() - DateTime.UtcNow;
-            return until > TimeSpan.FromMinutes(-1) && until < RestoreFlowSearchBackupDueWindow;
+            return until > TimeSpan.FromMinutes(-1) && until < window;
         }
 
         private bool BeginRestoreFlowFind(IDictionary<string, object> payload, out string error)
@@ -278,12 +278,14 @@ namespace ResticBackuper.Dashboard
             return TryGetFreshRestoreFlowConfiguration(out fresh, out error) && CheckRestoreFlowSearchGuards(out error);
         }
 
-        // Whether the last page left somewhere to go on from: older backups not yet searched (more), or the same backup again
-        // after a page that could look through none in its time (tooSlow).
+        // Whether there is somewhere to go on from: older backups not yet searched (more), the same backup again after a page
+        // that could look through none in its time (tooSlow), or where a later page that failed was to start. A list that
+        // changed under the search has to be read again, so nothing goes on from it.
         private static bool RestoreFlowSearchCanGoOn(RestoreFlowSearchState state)
         {
-            return state.Status == "done" && (state.Outcome == "more" || state.Outcome == "tooSlow") &&
-                !string.IsNullOrEmpty(state.NextFromSnapshotId);
+            bool stoppedPartWay = state.Status == "failed" && !state.ListChanged;
+            bool pageLeftMore = state.Status == "done" && (state.Outcome == "more" || state.Outcome == "tooSlow");
+            return (stoppedPartWay || pageLeftMore) && !string.IsNullOrEmpty(state.NextFromSnapshotId);
         }
 
         private bool ClearRestoreFlowFind(out string error)
@@ -394,7 +396,7 @@ namespace ResticBackuper.Dashboard
             if (restoreFlowCancelRequested)
             {
                 restoreFlowCancelRequested = false;
-                FailRestoreFlowFind(RestoreFlowSearchStoppedMessage, false);
+                FailRestoreFlowFind(append ? RestoreFlowSearchStoppedLaterMessage : RestoreFlowSearchStoppedMessage, false);
                 return;
             }
             SourceConfiguration fresh;
@@ -416,7 +418,7 @@ namespace ResticBackuper.Dashboard
             }
             if (result.UserCancelled)
             {
-                FailRestoreFlowFind(RestoreFlowSearchDeclinedMessage, false);
+                FailRestoreFlowFind(append ? RestoreFlowSearchDeclinedLaterMessage : RestoreFlowSearchDeclinedMessage, false);
                 return;
             }
             if (!result.Succeeded || result.FileSearch == null)
@@ -781,6 +783,11 @@ namespace ResticBackuper.Dashboard
         private const string RestoreFlowSearchDeclinedMessage =
             "Windows permission was not given, so nothing was searched. Choose Find to be asked again.";
         private const string RestoreFlowSearchStoppedMessage = "The search was stopped. Nothing was changed. Choose Find to search again.";
+        // The same two after a later round (Look further back): the earlier results stay, and Try again goes on.
+        private const string RestoreFlowSearchDeclinedLaterMessage =
+            "Windows permission was not given, so no older backups were searched. Choose Try again to be asked again.";
+        private const string RestoreFlowSearchStoppedLaterMessage =
+            "The search was stopped. Nothing was changed. Choose Try again to search the older backups.";
         private const string RestoreFlowSearchRunLockMessage =
             "A backup or another change started, so Rewindle could not search just now. Nothing was changed. Search again when it has finished.";
         private const string RestoreFlowSearchTooLongMessage =

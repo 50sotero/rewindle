@@ -819,7 +819,7 @@ Assert-Equal 'none' (Explain 'state=Running;last=2026-07-21T02:00;result=66') 'N
 
 # A missing backup drive comes first, even over a run record; it names the drive and is red.
 Assert-Equal "driveMissing|danger|$slot|" (Explain 'drivemissing=1;drive=D:;history=failed@2026-07-21T02:01;last=2026-07-21T02:00;result=1') 'An unplugged backup drive must win.'
-Assert-Equal "The backup drive (D:) isn${q}t connected, so the backup due today at 02:00 couldn${q}t run. / Plug it back in, then choose Back up now." (
+Assert-Equal "The backup drive (D:) isn${q}t connected, so the backup due today at 02:00 couldn${q}t run. / Plug it back in, then choose Back up now. If Windows gave the drive a new letter, choose Change location and pick your backup folder on it." (
     $H::PageWords('drivemissing=1;drive=D:')) 'The drive sentence must name the drive and the next step.'
 Assert-Equal 'D:' ($H::DriveOf('d:\Backups\Plan')) 'The drive letter must be read from the backup location.'
 Assert-Equal '' ($H::DriveOf('\\server\share\Backups')) 'A network share names no drive.'

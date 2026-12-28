@@ -37,6 +37,9 @@ namespace ResticBackuper.Dashboard
             FileSystemRights.ChangePermissions |
             FileSystemRights.TakeOwnership;
 
+        // GENERIC_ALL, GENERIC_WRITE and MAXIMUM_ALLOWED, which an access rule can hold as they are.
+        private const int GenericWriteRights = 0x10000000 | 0x40000000 | 0x02000000;
+
         // Quotes one argument so CommandLineToArgvW reads it back unchanged. A NUL would cut the command line short, so it
         // is refused, as is null: no caller has a reason to send either to an elevated process.
         internal static string QuoteWindowsArgument(string value)
@@ -131,6 +134,58 @@ namespace ResticBackuper.Dashboard
                 difference |= left[index] ^ right[index];
             }
             return difference == 0;
+        }
+
+        // Whether only Administrators or SYSTEM can change a record in the protected state folder, and the folder that
+        // holds it. Unlike a result, a record may have inherited entries: an update or reinstall resets every record to
+        // the state folder's. The engine judges the same way (secret_store.py, admin_only_writable_problem).
+        internal static bool IsAdminOnlyWritableRecord(string path)
+        {
+            try
+            {
+                FileInfo file = new FileInfo(path);
+                const AccessControlSections Sections = AccessControlSections.Owner | AccessControlSections.Access;
+                return IsAdminOnlyWritable(file.GetAccessControl(Sections)) &&
+                    IsAdminOnlyWritable(file.Directory.GetAccessControl(Sections));
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        // Only allow entries of others than SYSTEM and Administrators matter, and none may let them change the object. An
+        // owner who is neither is accepted when an OWNER RIGHTS entry applies: Windows then gives the owner only that.
+        internal static bool IsAdminOnlyWritable(FileSystemSecurity security)
+        {
+            SecurityIdentifier owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            if (owner == null)
+            {
+                return false;
+            }
+            bool entries = false;
+            bool ownerLimited = false;
+            foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+            {
+                entries = true;
+                if (rule.AccessControlType != AccessControlType.Allow ||
+                    (rule.PropagationFlags & PropagationFlags.InheritOnly) != 0)
+                {
+                    continue;
+                }
+                string sid = rule.IdentityReference.Value;
+                if (sid == SystemSid || sid == AdministratorsSid)
+                {
+                    continue;
+                }
+                if ((rule.FileSystemRights & ForbiddenReaderRights) != 0 ||
+                    ((int)rule.FileSystemRights & GenericWriteRights) != 0)
+                {
+                    return false;
+                }
+                ownerLimited |= sid == OwnerRightsSid;
+            }
+            return entries && (owner.Value == AdministratorsSid || owner.Value == SystemSid || ownerLimited);
         }
 
         internal static bool HasProtectedResultAcl(string path, string userSid, bool directory)

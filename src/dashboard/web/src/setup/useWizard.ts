@@ -2,13 +2,14 @@
 // install or uninstall that is running. The screens only read it and call its actions.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ContractError, INSTALL_PHASES, NO_PASSWORD_PHASE_TITLES, UNINSTALL_PHASES, accessToSend, installAccess, isUnsupported, keptEntriesOf,
-  locationMayHaveChanged, parsePlan, parseProgressLine, passwordPageFor, plannedAccess, recoveryNeededFor, reviewIssues,
+  ContractError, INSTALL_PHASES, NO_PASSWORD_PHASE_TITLES, UNINSTALL_PHASES, accessToSend, asksForRecoveryKey, installAccess, isUnsupported,
+  keptEntriesOf, keptGone, locationMayHaveChanged, lowOnSpace, parsePlan, parseProgressLine, passwordPageFor, planFor, plannedAccess, recoveryNeededFor,
+  reinstallProblem, reviewIssues, keptSchedule,
   type InstallPlan, type InstallResult, type KnownFolderKey, type PasswordPage, type PlanInputs, type PlanVolume, type ProgressPhase,
   type RepositoryAccess, type StorageMode,
 } from './contract';
 import {
-  bridge, messageOf, type HostEvent, type HostInfo, type MeasureUpdate, type Operation, type OperationFinished,
+  bridge, BridgeError, messageOf, type HostEvent, type HostInfo, type MeasureUpdate, type Operation, type OperationFinished,
   type OperationStage, type ProjectLink, type ThemeInfo,
 } from './bridge';
 import { driveRoot, folderName, isUsablePath, isWithin, joinPath, samePath } from './format';
@@ -62,7 +63,24 @@ export interface Choices {
    * accessToSend, at Install.
    */
   repositoryAccess: RepositoryAccess;
+  /**
+   * The recovery key given for the backups in `repository`, which the host keeps: `name` is the chosen file's, or null for a
+   * password that was typed. It counts only while that folder is the chosen one (recoveryKeyOf).
+   */
+  recoveryKey?: { repository: string; name: string | null } | null;
+  /**
+   * The folder where an install last stopped asking for the recovery key (asksForRecoveryKey). The key is asked for there even when
+   * the plan finds nothing to ask: this PC may have a saved password, of other backups.
+   */
+  recoveryKeyAskedFor?: string | null;
 }
+
+/** Whether an install asked for the recovery key of the backups in the folder chosen now. */
+export const recoveryKeyAsked = (choices: Choices) => !!choices.recoveryKeyAskedFor && samePath(choices.recoveryKeyAskedFor, choices.repository);
+
+/** The recovery key given for the folder chosen now, or null. */
+export const recoveryKeyOf = (choices: Choices) =>
+  choices.recoveryKey && samePath(choices.recoveryKey.repository, choices.repository) ? choices.recoveryKey : null;
 
 export interface FolderSize {
   bytes: number; files: number; placeholderFiles: number; placeholderBytes: number; skippedFolders: number; done: boolean; error: string | null;
@@ -79,6 +97,10 @@ export interface FolderSize {
 const MAX_SOURCE_LIST_LENGTH = 16384;
 const SOURCE_LIST_TOO_LONG = 'Together, the protected folders’ paths would be too long for Windows to hand to the installer. Untick a folder, or choose one with a shorter path.';
 const tooLongTogether = (paths: string[]) => paths.join(';').length > MAX_SOURCE_LIST_LENGTH;
+// A folder with a semicolon in its name can't be in that list at all. The dashboard takes one, so an earlier installation may
+// have backed it up.
+export const setupCanTake = (path: string) => !path.includes(';');
+const SEMICOLON_FOLDER = 'Setup can’t take a folder with a semicolon (;) in its name. Add it in Rewindle after installing.';
 
 // The host measures at most this many folders per request (SetupBridge.MaximumMeasuredPaths); the wizard allows 64.
 const MEASURE_BATCH = 32;
@@ -116,8 +138,8 @@ export interface Validation {
   blocked: boolean;
 }
 
-/** A message shown on one page only. */
-export interface Notice { screen: Screen; text: string }
+/** A message shown on one page only. `about` sets apart what went wrong with the recovery key from the rest. */
+export interface Notice { screen: Screen; text: string; about?: 'recoveryKey' }
 
 // A parent folder of its own: the installer creates RecoveryTools beside the backup folder, so both stay inside <drive>\Rewindle.
 const DEFAULT_FOLDER_NAME = 'Rewindle\\Backups';
@@ -135,6 +157,7 @@ export function inputsOf(choices: Choices, plan: InstallPlan | null): PlanInputs
     sources: selectedPaths(choices),
     schedule: choices.schedule,
     vss: choices.vss,
+    ...(recoveryKeyOf(choices) ? { useRecoveryKey: true } : {}),
   };
 }
 
@@ -158,7 +181,8 @@ export function keptPlace(plan: InstallPlan, kept: string): LocationChoice | nul
   if (myDrive && isWithin(kept, myDrive) && !samePath(kept, myDrive)) {
     return { storageMode: 'google_drivefs_stream', driveRoot: '', repository: kept, customRepository: true };
   }
-  const drive = plan.environment.volumes.find(volume => volume.eligible && samePath(volume.root, driveRoot(kept)));
+  // A drive short of space still holds its backups: the installer connects them and warns (new ones it refuses there).
+  const drive = plan.environment.volumes.find(volume => (volume.eligible || volume.ineligibleReason === 'low_free_space') && samePath(volume.root, driveRoot(kept)));
   return drive ? { storageMode: 'local_ntfs', driveRoot: drive.root, repository: kept, customRepository: true } : null;
 }
 
@@ -174,12 +198,15 @@ function initialDrive(plan: InstallPlan): PlanVolume | undefined {
 
 function initialChoices(plan: InstallPlan, preferredRepository?: string): Choices {
   const defaults = plan.defaults.sources;
+  // Setting Rewindle up again starts from what it backed up before, not from the suggestions.
+  const previous = plan.environment.existingInstall.previousChoices;
+  const backedUp = (path: string) => !!previous && previous.folders.some(folder => samePath(folder.path, path));
   const folders: FolderChoice[] = plan.environment.knownFolders.map(folder => ({
     path: folder.path, key: folder.key, exists: folder.exists, custom: false,
-    selected: folder.exists && (folder.defaultSelected || defaults.some(path => samePath(path, folder.path))),
+    selected: folder.exists && setupCanTake(folder.path) && (previous ? backedUp(folder.path) : folder.defaultSelected || defaults.some(path => samePath(path, folder.path))),
   }));
-  for (const path of defaults) {
-    if (!folders.some(folder => samePath(folder.path, path))) folders.push({ path, key: null, exists: true, custom: true, selected: true });
+  for (const { path, exists } of previous?.folders ?? defaults.map(path => ({ path, exists: true }))) {
+    if (!folders.some(folder => samePath(folder.path, path))) folders.push({ path, key: null, exists, custom: true, selected: exists && setupCanTake(path) });
   }
   // A reinstall carries on with the backups an earlier copy kept, when the drive that holds them is there.
   const keptLocation = preferredRepository ? keptPlace(plan, preferredRepository) : null;
@@ -187,7 +214,20 @@ function initialChoices(plan: InstallPlan, preferredRepository?: string): Choice
   const location: LocationChoice = keptLocation ?? {
     storageMode: 'local_ntfs', driveRoot: drive?.root ?? '', repository: drive ? defaultRepositoryFor(drive.root, plan) : '', customRepository: false,
   };
-  return { folders: folders.slice(0, MAX_SOURCES), ...location, schedule: plan.defaults.schedule, vss: true, startBackup: true, repositoryAccess: 'password' };
+  return {
+    folders: folders.slice(0, MAX_SOURCES), ...location,
+    schedule: previous?.schedule ?? plan.defaults.schedule, vss: previous?.vss ?? true, startBackup: true, repositoryAccess: 'password',
+  };
+}
+
+/** What a reinstall is checked with before anything is removed: what setup would propose, at the kept backup location. */
+function reinstallInputs(plan: InstallPlan): PlanInputs {
+  const kept = plan.environment.existingInstall.keptRepository ?? undefined;
+  const inputs = inputsOf(initialChoices(plan, kept), plan);
+  if (!kept || keptPlace(plan, kept)) return inputs;
+  // The kept location is checked also when its drive isn't here, where setup would propose another.
+  const myDrive = /^[A-Za-z]:\\My Drive(?=\\)/i.exec(kept)?.[0];
+  return { ...inputs, repository: kept, ...(myDrive ? { storageMode: 'google_drivefs_stream' as const, driveFsMyDriveRoot: myDrive } : {}) };
 }
 
 function firstScreen(plan: InstallPlan): Screen {
@@ -273,6 +313,11 @@ export function useWizard() {
   // the one the installer found in the state an uninstall keeps. Location says when that drive is not there, or when another
   // place is chosen.
   const [keptRepository, setKeptRepository] = useState<string | null>(null);
+  // Set once the installer, asked about that folder, found no backups in it (see keptGone): the folder is gone or emptied, or
+  // another drive has that letter now. Setup then treats those backups as missing. The ref is true while that folder is chosen
+  // only because Setup preselected it, until the installer has answered for it.
+  const [keptAbsent, setKeptAbsent] = useState<ReturnType<typeof keptGone>>(null);
+  const keptPreselected = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshNote, setRefreshNote] = useState<string | null>(null);
   // Whether the time field on the Schedule page currently holds a valid time; choices.schedule keeps the last valid one.
@@ -290,6 +335,9 @@ export function useWizard() {
   const latestMeasure = useRef(new Map<string, string>());
   // Set when the uninstall under way is the first half of a reinstall (read in the host's events, so a ref).
   const reinstalling = useRef(false);
+  // True from a reinstall's removal until an install succeeds: backups are off meanwhile.
+  const [removed, setRemoved] = useState(false);
+  const [checkingReinstall, setCheckingReinstall] = useState(false);
 
   const setScreen = useCallback((next: Screen) => {
     setScreenState(next);
@@ -356,6 +404,7 @@ export function useWizard() {
       } else if (finished.outcome === 'succeeded' && finished.operation === 'uninstall') {
         const parsed = finished.result ? parseProgressLine(finished.result) : null;
         const removal = parsed?.kind === 'result' ? parsed.result : null;
+        if (reinstalling.current) setRemoved(true);
         if (reinstalling.current && keptEntriesOf(removal).length > 0) {
           // The uninstaller kept a Start menu shortcut or Installed apps entry that wasn't provably Rewindle's, and a new setup
           // won't run over it: stop on the removal's page, which names what was kept and what to do about it.
@@ -371,6 +420,8 @@ export function useWizard() {
         }
       } else if (finished.operation === 'uninstall') {
         reinstalling.current = false;
+      } else if (finished.outcome === 'succeeded') {
+        setRemoved(false);
       }
     }
   }), [setScreen]);
@@ -407,6 +458,10 @@ export function useWizard() {
     }
   }, []);
 
+  // The host skips what the installer's latest plans say stays left out of a continued backup plan. A folder measured before
+  // a plan named one of those inside it (a plan covers the chosen folders only) is measured again.
+  const leftOut = useRef<string[]>([]);
+
   const startRef = useRef<(preferredRepository?: string) => Promise<void>>(async () => undefined);
   const start = useCallback(async (preferredRepository?: string) => {
     setHostError(null);
@@ -427,12 +482,15 @@ export function useWizard() {
       activeMeasures.current.clear();
       latestMeasure.current.clear();
       measured.current.clear();
+      leftOut.current = plan.resolved.leftOut;
       setSizes({});
       setChoices(initial);
       // The plan above was asked about no choices, so it describes the installer's own suggestion, not the folder chosen here. The
       // choices may be the same as before (Try again, or a reinstall that keeps its folder), and then nothing else would ask about them.
       setRevalidation(count => count + 1);
       setKeptRepository(kept ?? null);
+      setKeptAbsent(null);
+      keptPreselected.current = !!kept && samePath(initial.repository, kept);
       setValidation({ plan, checking: false, error: null, blocked: false });
       setScreen(firstScreen(plan));
       setMaintenance(!!plan.environment.existingInstall.rewindle);
@@ -469,6 +527,15 @@ export function useWizard() {
   // An install that ended failed or cancelled may have left the backups it made at the location (Setup keeps them), and neither the
   // choices nor the drives changed, so nothing else would ask again. Without this the Password page would still offer a choice for
   // backups that now exist, and the pick would be sent for them (accessToSend reads the latest plan).
+  // An install that stopped for want of the recovery key, or for a wrong one, has the key asked for under that folder from then on.
+  // A wrong key is forgotten, so that the next try can't go on with it.
+  const installError = operation?.result?.error?.code;
+  useEffect(() => {
+    if (!asksForRecoveryKey(installError)) return;
+    const forget = installError === 'recovery_key_rejected' ? { recoveryKey: null } : {};
+    setChoices(current => current ? { ...current, ...forget, recoveryKeyAskedFor: current.repository } : current);
+  }, [installError]);
+
   const locationChanged = locationMayHaveChanged(operation);
   useEffect(() => {
     if (locationChanged) setRevalidation(count => count + 1);
@@ -488,7 +555,34 @@ export function useWizard() {
     });
   }, []);
 
+  useEffect(() => {
+    const added = (validation.plan?.resolved.leftOut ?? []).filter(path => !leftOut.current.some(known => samePath(known, path)));
+    if (added.length === 0) return;
+    leftOut.current = [...leftOut.current, ...added];
+    const again = Array.from(measured.current).filter(folder => added.some(path => isWithin(path, folder)));
+    forgetMeasurement(again);
+    measure(again);
+  }, [forgetMeasurement, measure, validation.plan]);
+
   const update = useCallback((change: (current: Choices) => Choices) => setChoices(current => current ? change(current) : current), []);
+
+  // A location the person moves to is theirs: Setup moves nobody off it, even back on the kept folder.
+  useEffect(() => {
+    if (choices && keptRepository && !samePath(choices.repository, keptRepository)) keptPreselected.current = false;
+  }, [choices, keptRepository]);
+
+  // Only the installer's answer for the kept folder says whether the backups are still there: the record it comes from doesn't.
+  useEffect(() => {
+    const answer = keptRepository ? planFor(validation.plan, keptRepository) : null;
+    if (!keptRepository || !answer) return;
+    const absent = keptGone(answer);
+    setKeptAbsent(absent);
+    // As when its drive isn't there at all, a drive with room is preselected instead when this one can't start new backups (the
+    // Location page says why). Where it can, the folder stays chosen.
+    const drive = absent === 'full' && keptPreselected.current && base ? initialDrive(base) : undefined;
+    keptPreselected.current = false;
+    if (drive) update(current => ({ ...current, storageMode: 'local_ntfs', driveRoot: drive.root, repository: defaultRepositoryFor(drive.root, base), customRepository: false }));
+  }, [base, keptRepository, update, validation.plan]);
 
   const actions = useMemo(() => ({
     retry: () => void start(),
@@ -496,6 +590,10 @@ export function useWizard() {
     toggleFolder: (path: string) => {
       // The limit is on the folders that are protected (ticked), the same count the installer checks.
       const folder = choices?.folders.find(item => samePath(item.path, path) && item.exists);
+      if (folder && !folder.selected && !setupCanTake(folder.path)) {
+        setNotice({ screen: 'folders', text: SEMICOLON_FOLDER });
+        return;
+      }
       if (choices && folder && !folder.selected && selectedPaths(choices).length >= MAX_SOURCES) {
         setNotice({ screen: 'folders', text: `Rewindle can protect up to ${MAX_SOURCES} folders. Untick or remove one before adding another.` });
         return;
@@ -546,7 +644,9 @@ export function useWizard() {
       } catch (error) { setNotice({ screen: 'folders', text: messageOf(error) }); }
     },
     chooseDrive: (root: string) => update(current => ({
-      ...current, storageMode: 'local_ntfs', driveRoot: root, customRepository: false, repository: defaultRepositoryFor(root, base),
+      // A nearly full drive is only chosen on purpose, for the backups on it: looking for drives again must not move off it.
+      ...current, storageMode: 'local_ntfs', driveRoot: root, repository: defaultRepositoryFor(root, base),
+      customRepository: !!base?.environment.volumes.some(volume => volume.ineligibleReason === 'low_free_space' && samePath(volume.root, root)),
     })),
     /** Asks the installer to describe this PC again, for a drive that was connected after Setup started. */
     refreshDrives: async () => {
@@ -557,6 +657,8 @@ export function useWizard() {
         const after = plan.environment.volumes.filter(volume => volume.eligible).length;
         setBase(plan);
         setRevalidation(count => count + 1);
+        // The drive with the earlier backups may be connected now; they are asked about again when their folder is next chosen.
+        if (keptRepository && choices && !samePath(choices.repository, keptRepository)) setKeptAbsent(null);
         // Unless the person chose a folder themselves, a drive that is now better than the one chosen (a separate one, not Windows') is taken.
         update(current => {
           if (current.storageMode !== 'local_ntfs' || current.customRepository) return current;
@@ -627,6 +729,24 @@ export function useWizard() {
         setRevalidation(count => count + 1);
       }
     },
+    /**
+     * Gives the host the recovery key of the backups in the chosen folder: a file the person picks in the host's dialog, a password
+     * they typed or pasted, or none (which forgets it). The installer is asked about the folder again with it. Returns whether
+     * the host took it.
+     */
+    setRecoveryKey: async (from: 'file' | 'password' | 'none', password?: string): Promise<boolean> => {
+      const repository = choices?.repository ?? '';
+      setNotice(null);
+      try {
+        const answer = await bridge.request<{ given: boolean; name: string | null }>('setRecoveryKey', { from, ...(password === undefined ? {} : { password }) });
+        if (answer.given) update(current => ({ ...current, recoveryKey: { repository, name: answer.name } }));
+        else if (from === 'none') update(current => ({ ...current, recoveryKey: null }));
+        return answer.given;
+      } catch (error) {
+        setNotice({ screen: 'location', about: 'recoveryKey', text: messageOf(error) });
+        return false;
+      }
+    },
     dismissNotice: () => setNotice(null),
   }), [base, choices, forgetMeasurement, keptRepository, measure, setScreen, start, update, validation.blocked]);
 
@@ -634,8 +754,11 @@ export function useWizard() {
     if (!choices) return;
     setNotice(null);
     reinstalling.current = kind === 'uninstall' && !!options.reinstall;
+    // A backup drive short of space would refuse the first backup at once, so none is asked for (Done says when backups start).
+    // Nor can one start while automatic backups stay paused, as an earlier installation left them.
+    const startBackup = choices.startBackup && !lowOnSpace(validation.plan, choices.repository) && keptSchedule(base)?.enabled !== false;
     setOperation({
-      operation: kind, stage: 'preparing', phases: [], lines: [], result: null, finished: null, cancelling: false, startBackup: choices.startBackup,
+      operation: kind, stage: 'preparing', phases: [], lines: [], result: null, finished: null, cancelling: false, startBackup,
       reinstall: reinstalling.current, access: plannedAccess(validation.plan, choices.repository, choices.repositoryAccess),
     });
     setScreenState(kind === 'install' ? 'installing' : 'uninstalling');
@@ -645,8 +768,11 @@ export function useWizard() {
         // already there keep the mode the installer recorded for them or finds out itself.
         const repositoryAccess = accessToSend(validation.plan, choices.repository, choices.repositoryAccess);
         await bridge.request('install', {
-          choices: { ...inputsOf(choices, base), ...(repositoryAccess ? { repositoryAccess } : {}), startBackup: choices.startBackup },
+          choices: { ...inputsOf(choices, base), ...(repositoryAccess ? { repositoryAccess } : {}), startBackup },
         });
+      } else if (reinstalling.current) {
+        // The host asks before it is closed while Rewindle is removed and not yet set up again.
+        await bridge.request('uninstall', { reinstall: true });
       } else {
         await bridge.request('uninstall');
       }
@@ -657,6 +783,37 @@ export function useWizard() {
       } : current);
     }
   }, [base, choices, validation.plan]);
+
+  // A reinstall removes the installed copy first, so it is planned before anything is removed.
+  const reinstall = useCallback(async () => {
+    if (base?.errors.some(issue => issue.code === 'already_installed')) {
+      setNotice(null);
+      setOperation(null);
+      setScreen('maintenance');
+      setCheckingReinstall(true);
+      // The host drops a plan when a newer one is asked for, so the background check is set aside, and this one is asked
+      // again if a check that was about to start replaced it.
+      planSequence.current += 1;
+      let problem: string | null = null;
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          const planned = parsePlan(await bridge.request('getPlan', { inputs: reinstallInputs(base) }));
+          problem = reinstallProblem(planned, !!base.environment.existingInstall.keptRepository);
+        } catch (error) {
+          if (attempt < 3 && error instanceof BridgeError && error.code === 'superseded') continue;
+          problem = messageOf(error);
+        }
+        break;
+      }
+      setCheckingReinstall(false);
+      if (problem) {
+        setRevalidation(count => count + 1);
+        setNotice({ screen: 'maintenance', text: problem });
+        return;
+      }
+    }
+    await runOperation('uninstall', { reinstall: true });
+  }, [base, runOperation, setScreen]);
 
   // The Password page, the steps and the Recovery key step all follow the same facts: what the installer found at the chosen folder,
   // the person's pick, and, once an install runs, what that install reports.
@@ -722,7 +879,7 @@ export function useWizard() {
 
   return {
     host, theme, screen, furthest, base, hostError, choices, validation, sizes, operation, notice, maintenance, refreshing, refreshNote,
-    scheduleDraftValid, keptRepository,
+    scheduleDraftValid, keptRepository, keptAbsent,
     /** The Password page's state: the choice, what existing backups have, or a wait. */
     passwordPage,
     /** The mode the backups have or will have, as far as is known (null when the installer finds that out itself). */
@@ -741,7 +898,11 @@ export function useWizard() {
     checkingBeforeInstall: finalCheck !== null,
     uninstall: () => runOperation('uninstall'),
     /** Removes the installed copy (keeping backups and the recovery key), then goes through the setup steps again. */
-    reinstall: () => runOperation('uninstall', { reinstall: true }),
+    reinstall,
+    /** True while that check runs, before anything is removed. */
+    checkingReinstall,
+    /** True between a reinstall's removal and a successful install. */
+    removed,
     cancelOperation,
     clearOperation: () => setOperation(null),
     request: bridge.request.bind(bridge),

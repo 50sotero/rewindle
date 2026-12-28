@@ -75,6 +75,7 @@ const RESULTS: Record<string, { label: string; hint: string }> = {
   cancelled: { label: 'Cancelled', hint: 'You stopped this run before it finished.' },
   canceled: { label: 'Cancelled', hint: 'You stopped this run before it finished.' },
   'cancellation failed': { label: 'Could not stop', hint: 'A request to stop this run did not go through.' },
+  interrupted: { label: 'Interrupted', hint: 'The backup was cut short, for example by a shutdown or power cut, so it did not finish.' },
 };
 /** The host's result in plain words ("Unchanged" reads "Up to date"). A result nobody has a word for is shown as it came. */
 export const resultLabel = (result: string) => RESULTS[result.trim().toLowerCase()]?.label ?? (result.trim() || 'No result');
@@ -87,6 +88,7 @@ export const isUnchanged = (result: string) => /^unchanged$/i.test(result.trim()
 const OUTCOMES: Record<string, string> = {
   failed: 'failed', canceled: 'cancelled', cancelled: 'cancelled', incomplete: 'was incomplete',
   'source errors': 'found files it could not read', 'cancellation failed': 'could not be cancelled', 'needs attention': 'needs attention',
+  interrupted: 'was cut short',
 };
 /** A known result as a verb phrase, or undefined. */
 export const knownOutcome = (result: string): string | undefined => OUTCOMES[result.trim().toLowerCase()];

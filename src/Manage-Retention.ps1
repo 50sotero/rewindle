@@ -121,7 +121,7 @@ $outcome = $null
 $countBounds = @{ daily = @(7, 90); weekly = @(4, 104); monthly = @(6, 120) }
 $refusalCodes = @('busy', 'google_drive_not_supported', 'pending_change', 'no_verified_backup', 'last_backup_not_verified',
     'folders_changed', 'change_review_open', 'clock_problem', 'future_dated_backup', 'backup_location_unavailable',
-    'policy_inactive', 'preview_mismatch', 'earlier_changes_not_confirmed')
+    'policy_inactive', 'preview_mismatch', 'earlier_changes_not_confirmed', 'repository_locked')
 
 function Test-Administrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -286,16 +286,26 @@ function Assert-ResultAcl {
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $dangerous = [Security.AccessControl.FileSystemRights]::WriteData -bor `
         [Security.AccessControl.FileSystemRights]::AppendData -bor `
+        [Security.AccessControl.FileSystemRights]::WriteAttributes -bor `
+        [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor `
         [Security.AccessControl.FileSystemRights]::Delete -bor `
+        [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor `
         [Security.AccessControl.FileSystemRights]::ChangePermissions -bor `
         [Security.AccessControl.FileSystemRights]::TakeOwnership
     foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
         $sid = $rule.IdentityReference.Value
         if ($rule.IsInherited -or $rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
             $sid -notin $allowed) { throw "Protected clean-up result ACL contains unexpected identity: $sid" }
-        if ($sid -notin @('S-1-5-18', 'S-1-5-32-544') -and
-            ($rule.FileSystemRights -band $dangerous) -ne 0) {
-            throw "Protected clean-up result ACL grants write rights to $sid"
+        if ($sid -in @('S-1-5-18', 'S-1-5-32-544')) {
+            if (($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -ne
+                [Security.AccessControl.FileSystemRights]::FullControl) {
+                throw "Protected clean-up result ACL lacks full control for $sid"
+            }
+        }
+        elseif (($rule.FileSystemRights -band $dangerous) -ne 0 -or
+            ($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadAndExecute) -ne
+                [Security.AccessControl.FileSystemRights]::ReadAndExecute) {
+            throw "Protected clean-up result ACL grants unsafe or insufficient rights to $sid"
         }
         [void]$seen.Add($sid)
     }
@@ -348,9 +358,17 @@ function Initialize-ResultChannel {
     Assert-NormalDirectoryChain -Directory $resultRoot
     Assert-ResultAcl -Path $resultRoot -UserSid $currentSid
     foreach ($entry in Microsoft.PowerShell.Management\Get-ChildItem -LiteralPath $resultRoot -Force) {
+        # A half-written file of a run that was stopped (power lost, a restart): one of the temporary names Write-ProtectedJson
+        # and Windows' own file replacement use.
+        $leftover = $entry.Name -match '^(\.retention-result-[0-9a-f]{32}\.tmp|[0-9a-f]{64}\.json(\.progress\.json)?~RF[0-9a-f]+\.tmp)$'
         if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-            $entry.Name -notmatch '^[0-9a-f]{64}(\.json|\.json\.progress\.json)$') {
+            (-not $leftover -and $entry.Name -notmatch '^[0-9a-f]{64}(\.json|\.json\.progress\.json)$')) {
             throw "Protected clean-up result directory contains an unexpected entry: $($entry.Name)"
+        }
+        if ($leftover) {
+            # Nothing ever reads it. A young one may belong to a manager that is still writing it.
+            if ($entry.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddHours(-1)) { try { [IO.File]::Delete($entry.FullName) } catch { } }
+            continue
         }
         Assert-ResultAcl -Path $entry.FullName -UserSid $currentSid
         if ($entry.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddDays(-7)) { [IO.File]::Delete($entry.FullName) }
@@ -492,6 +510,8 @@ function Test-RunLockSecurity {
 
 function Protect-RunLock {
     param([string]$File, [Security.AccessControl.FileSecurity]$Policy)
+    # An older run.lock, or one an ACL reset touched, may still be readable by the user. Repair it before taking the
+    # lock, so a handle that blocks the lock now cannot be opened again later.
     $sections = [Security.AccessControl.AccessControlSections]::Owner -bor [Security.AccessControl.AccessControlSections]::Access
     if (Test-RunLockSecurity -Acl ([IO.File]::GetAccessControl($File, $sections))) { return }
     [IO.File]::SetAccessControl($File, $Policy)
@@ -508,6 +528,7 @@ function Open-RunLockFile {
     if ($isTestMode) {
         return [IO.File]::Open($File, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
     }
+    # A new run.lock is created with its final permissions, so the user can never open it, not even for a moment.
     try {
         $stream = [IO.FileStream]::new($File, [IO.FileMode]::OpenOrCreate,
             ([Security.AccessControl.FileSystemRights]::Read -bor [Security.AccessControl.FileSystemRights]::Write),
@@ -515,6 +536,9 @@ function Open-RunLockFile {
     }
     catch {
         $openFailure = $_
+        # A program that holds an older, user-readable run.lock open without sharing blocks this open, but not a
+        # repair: changing permissions needs no access to the contents. Repair it anyway, so that program cannot open
+        # the file again once it lets go, then report the failed open.
         if (Microsoft.PowerShell.Management\Test-Path -LiteralPath $File -PathType Leaf) {
             Protect-RunLock -File $File -Policy (New-RunLockSecurity)
         }
@@ -713,6 +737,33 @@ function New-RetentionBackendEnvironment {
         $environment['TEMP'] = $temporary; $environment['TMP'] = $temporary
     }
     return $environment
+}
+
+$script:powerNative = $null
+
+function Get-PowerNativeMethods {
+    # SetThreadExecutionState, emitted in memory (Reflection.Emit, run only) and never compiled: csc.exe would work through
+    # files in %TEMP%, which the requesting account's unelevated programs can change while this manager runs elevated.
+    if ($null -ne $script:powerNative) { return $script:powerNative }
+    $assemblyName = [Reflection.AssemblyName]::new('ResticBackuper.RetentionManager.Native.' + [Guid]::NewGuid().ToString('N'))
+    $assembly = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly($assemblyName, [Reflection.Emit.AssemblyBuilderAccess]::Run)
+    $module = $assembly.DefineDynamicModule($assemblyName.Name)
+    $type = $module.DefineType('ResticBackuper.RetentionManager.NativeMethods', [Reflection.TypeAttributes]'Public, Class, Sealed, Abstract')
+    $method = $type.DefinePInvokeMethod('SetThreadExecutionState', 'kernel32.dll',
+        [Reflection.MethodAttributes]'Public, Static, PinvokeImpl', [Reflection.CallingConventions]::Standard,
+        [uint32], [Type[]]@([uint32]), [Runtime.InteropServices.CallingConvention]::Winapi,
+        [Runtime.InteropServices.CharSet]::Unicode)
+    $method.SetImplementationFlags([Reflection.MethodImplAttributes]::PreserveSig)
+    $script:powerNative = $type.CreateType()
+    return $script:powerNative
+}
+
+function Set-SystemKeptAwake {
+    # Asks Windows not to sleep on its own while this manager works, and lets go afterwards. A sleep the person asks for
+    # still happens, and the screen is left alone. The request belongs to this thread, so it ends with the manager.
+    param([bool]$Awake)
+    [uint32]$flags = if ($Awake) { 2147483649 } else { 2147483648 }  # ES_CONTINUOUS, with ES_SYSTEM_REQUIRED to hold
+    [void](Get-PowerNativeMethods)::SetThreadExecutionState($flags)
 }
 
 function Stop-ProcessTree {
@@ -1007,6 +1058,7 @@ function Invoke-RetentionApply {
     $needsPrune = -not $unverified -and ($removedCount -gt 0 -or ($forget.State -ceq 'nothing_to_remove' -and $prunePending))
     $finalState = $forget.State
     $failure = $null
+    $checkFoundProblem = $false
     try {
         if ($unverified) {
             # The backups could not be listed again after removing: nothing more runs; the next clean-up frees the space.
@@ -1025,8 +1077,16 @@ function Invoke-RetentionApply {
                 Write-ProgressResult -Stage 'verifying' -Message 'Checking the remaining backups.' -Percent 90 -Count $removedCount
                 $check = Invoke-RetentionStep -Step 'apply-check'
                 $values.check_completed = [bool](Get-StepValue -Step $check -Name 'check_completed')
+                # Restic exit code 11: the backups were locked, so the check never ran and found nothing wrong. After a
+                # partial removal that stays 'partial' (the dashboard takes this mark on 'check_failed' only). A check that
+                # found a problem is said whatever the removal did.
+                if (-not $values.check_completed) {
+                    $locked = (Get-StepValue -Step $check -Name 'restic_exit_code') -eq 11
+                    $checkFoundProblem = -not $locked
+                    if ($locked -and $forget.State -cne 'partial') { $values.check_unfinished = $true }
+                }
             }
-            if ($forget.State -ceq 'partial') { $finalState = 'partial' }
+            if ($forget.State -ceq 'partial' -and -not $checkFoundProblem) { $finalState = 'partial' }
             elseif (-not $values.prune_completed) { $finalState = 'space_pending' }
             elseif (-not $values.check_completed) { $finalState = 'check_failed' }
             elseif ($forget.State -ceq 'nothing_to_remove') { $finalState = 'nothing_to_remove' }
@@ -1070,6 +1130,8 @@ function Invoke-RetentionOperation {
             Set-Outcome -State 'refused' -ExitCode 2 -RefusalCode 'busy'
             return
         }
+        # Removing and tidying up can take hours; the person may walk away meanwhile.
+        Set-SystemKeptAwake -Awake $true
         $disabling = $Action -ceq 'configure' -and $Enabled -ceq '0'
         $configuration = Get-ValidatedConfiguration -Light:$disabling
         if (-not $disabling) {
@@ -1120,7 +1182,10 @@ function Invoke-RetentionOperation {
         Set-Outcome -State 'failed' -ExitCode 1 -ErrorMessage $failure -BackendExitCode -1
     }
     finally {
-        if ($null -ne $lockStream) { Exit-RunLock -Stream $lockStream }
+        if ($null -ne $lockStream) {
+            Set-SystemKeptAwake -Awake $false
+            Exit-RunLock -Stream $lockStream
+        }
     }
 }
 

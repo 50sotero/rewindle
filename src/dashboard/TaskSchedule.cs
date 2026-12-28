@@ -9,7 +9,6 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
-using System.Threading;
 using System.Xml;
 
 namespace ResticBackuper.Dashboard
@@ -596,6 +595,33 @@ namespace ResticBackuper.Dashboard
         }
     }
 
+    // The answer of TaskScheduleReader.IsCloudCheckScheduled for the Off-site copy card, asked at most every 30 seconds: the
+    // card is read about once a second.
+    internal sealed class CloudCheckTaskProbe
+    {
+        private static readonly TimeSpan KeepFor = TimeSpan.FromSeconds(30);
+        private readonly string taskName;
+        private readonly string assetsManifestPath;
+        private Stopwatch age;
+        private bool? answer;
+
+        internal CloudCheckTaskProbe(string taskName, string assetsManifestPath)
+        {
+            this.taskName = taskName;
+            this.assetsManifestPath = assetsManifestPath;
+        }
+
+        internal bool? Read()
+        {
+            if (age == null || age.Elapsed >= KeepFor)
+            {
+                answer = TaskScheduleReader.IsCloudCheckScheduled(taskName, assetsManifestPath);
+                age = Stopwatch.StartNew();
+            }
+            return answer;
+        }
+    }
+
     internal static class TaskScheduleReader
     {
         // The engine's identities (task, install folder, launcher) come from the active engine profile.
@@ -616,8 +642,6 @@ namespace ResticBackuper.Dashboard
 
         internal const string TaskNamespace = "http://schemas.microsoft.com/windows/2004/02/mit/task";
         internal const int MaximumTaskXmlCharacters = 256 * 1024;
-        private const int MaximumErrorCharacters = 32 * 1024;
-        private const int QueryTimeoutMilliseconds = 15000;
 
         public static TaskScheduleReadResult ReadInstalled()
         {
@@ -629,27 +653,20 @@ namespace ResticBackuper.Dashboard
                     return TaskScheduleReadResult.Failure(
                         "The current Windows user SID could not be determined.");
                 }
-                string systemDirectory = Environment.GetFolderPath(Environment.SpecialFolder.System);
-                string schtasks = Path.Combine(systemDirectory, "schtasks.exe");
                 string installRoot = EngineProfile.Current.InstallRoot();
                 string expectedLauncher = Path.Combine(installRoot, LauncherFileName);
 
                 string pathError;
-                if (!ValidateProtectedInputs(schtasks, expectedLauncher, installRoot, out pathError))
+                if (!ValidateProtectedInputs(expectedLauncher, installRoot, out pathError))
                 {
                     return TaskScheduleReadResult.Failure(pathError);
                 }
 
-                string xml;
-                string queryError;
-                if (!TryQueryTaskXml(schtasks, systemDirectory, out xml, out queryError))
-                {
-                    return TaskScheduleReadResult.Failure(queryError);
-                }
-
+                // The definition and the run state come from one look at the task, with no process started for it.
                 TaskScheduleRuntimeInfo runtime;
+                string xml;
                 string runtimeError;
-                if (!TryReadRuntimeInfo(out runtime, out runtimeError))
+                if (!TryReadRuntimeInfo(out runtime, out xml, out runtimeError))
                 {
                     return TaskScheduleReadResult.Failure(runtimeError);
                 }
@@ -1061,17 +1078,11 @@ namespace ResticBackuper.Dashboard
         }
 
         private static bool ValidateProtectedInputs(
-            string schtasks,
             string expectedLauncher,
             string installRoot,
             out string error)
         {
             error = null;
-            if (!File.Exists(schtasks))
-            {
-                error = "Windows Task Scheduler is unavailable in System32.";
-                return false;
-            }
             if (!Directory.Exists(installRoot) ||
                 (File.GetAttributes(installRoot) & FileAttributes.ReparsePoint) != 0)
             {
@@ -1087,86 +1098,13 @@ namespace ResticBackuper.Dashboard
             return true;
         }
 
-        private static bool TryQueryTaskXml(
-            string schtasks,
-            string systemDirectory,
+        private static bool TryReadRuntimeInfo(
+            out TaskScheduleRuntimeInfo runtime,
             out string xml,
             out string error)
         {
-            xml = null;
-            error = null;
-            ProcessStartInfo startInfo = new ProcessStartInfo();
-            startInfo.FileName = schtasks;
-            startInfo.Arguments = "/Query /TN \"" + TaskName + "\" /XML";
-            startInfo.WorkingDirectory = systemDirectory;
-            startInfo.UseShellExecute = false;
-            startInfo.CreateNoWindow = true;
-            startInfo.RedirectStandardOutput = true;
-            startInfo.RedirectStandardError = true;
-
-            try
-            {
-                using (Process process = Process.Start(startInfo))
-                {
-                    if (process == null)
-                    {
-                        error = "Windows did not open the installed backup task.";
-                        return false;
-                    }
-                    BoundedTextCapture output = new BoundedTextCapture(
-                        process.StandardOutput,
-                        MaximumTaskXmlCharacters);
-                    BoundedTextCapture errors = new BoundedTextCapture(
-                        process.StandardError,
-                        MaximumErrorCharacters);
-                    output.Start();
-                    errors.Start();
-                    if (!process.WaitForExit(QueryTimeoutMilliseconds))
-                    {
-                        try { process.Kill(); }
-                        catch { }
-                        output.Join();
-                        errors.Join();
-                        error = "Reading the installed backup task timed out.";
-                        return false;
-                    }
-                    process.WaitForExit();
-                    output.Join();
-                    errors.Join();
-                    if (output.Failed || errors.Failed)
-                    {
-                        error = "Windows Task Scheduler output could not be read safely.";
-                        return false;
-                    }
-                    if (output.ExceededLimit || errors.ExceededLimit)
-                    {
-                        error = "Windows Task Scheduler returned too much metadata.";
-                        return false;
-                    }
-                    if (process.ExitCode != 0)
-                    {
-                        error = string.IsNullOrWhiteSpace(errors.Value)
-                            ? "The installed backup task is unavailable."
-                            : SanitizeError(errors.Value);
-                        return false;
-                    }
-                    xml = output.Value;
-                    return true;
-                }
-            }
-            catch (Exception exception)
-            {
-                error = "The installed backup task could not be queried: " +
-                    SanitizeError(exception.Message);
-                return false;
-            }
-        }
-
-        private static bool TryReadRuntimeInfo(
-            out TaskScheduleRuntimeInfo runtime,
-            out string error)
-        {
             runtime = null;
+            xml = null;
             error = null;
             object service = null;
             object folder = null;
@@ -1203,13 +1141,19 @@ namespace ResticBackuper.Dashboard
                 bool lastRunKnown;
                 int? lastTaskResult;
                 ReadLastRun(task, out lastRunTime, out lastRunKnown, out lastTaskResult);
+                // The same XML schtasks /Query /XML prints. TryParseTaskXml holds it to MaximumTaskXmlCharacters.
+                xml = InvokeCom(task, "Xml", BindingFlags.GetProperty, null) as string;
                 runtime = new TaskScheduleRuntimeInfo(state, nextRunTime, lastRunTime, lastRunKnown, lastTaskResult);
                 return true;
             }
             catch (Exception exception)
             {
-                error = "The backup task state could not be read safely: " +
-                    SanitizeError(exception.Message);
+                // A call through the COM binder wraps what Task Scheduler said.
+                Exception cause = exception is TargetInvocationException && exception.InnerException != null
+                    ? exception.InnerException
+                    : exception;
+                error = "The backup task could not be read safely: " +
+                    SanitizeError(cause.Message);
                 return false;
             }
             finally
@@ -1267,6 +1211,59 @@ namespace ResticBackuper.Dashboard
             catch (Exception)
             {
                 lastTaskResult = null;
+            }
+        }
+
+        // Whether the nightly Google Drive check is scheduled. Only a check that was set up (its list of protected assets
+        // exists) can be missing: false when its task is gone or turned off, true when it is there, null when that can't be told.
+        // Read-only.
+        internal static bool? IsCloudCheckScheduled(string taskName, string assetsManifestPath)
+        {
+            object service = null;
+            object folder = null;
+            object task = null;
+            try
+            {
+                if (string.IsNullOrEmpty(assetsManifestPath) || !File.Exists(assetsManifestPath))
+                {
+                    return null;
+                }
+                Type serviceType = Type.GetTypeFromProgID("Schedule.Service", false);
+                if (serviceType == null)
+                {
+                    return null;
+                }
+                service = Activator.CreateInstance(serviceType);
+                InvokeCom(service, "Connect", BindingFlags.InvokeMethod, new object[0]);
+                folder = InvokeCom(service, "GetFolder", BindingFlags.InvokeMethod, new object[] { "\\" });
+                try
+                {
+                    task = InvokeCom(folder, "GetTask", BindingFlags.InvokeMethod, new object[] { taskName });
+                }
+                catch (TargetInvocationException error)
+                {
+                    // ERROR_FILE_NOT_FOUND, which .NET raises as FileNotFoundException: there is no such task.
+                    if (error.InnerException is FileNotFoundException ||
+                        (error.InnerException != null && Marshal.GetHRForException(error.InnerException) == unchecked((int)0x80070002)))
+                    {
+                        return false;
+                    }
+                    return null;
+                }
+                // TASK_STATE_DISABLED.
+                return Convert.ToInt32(
+                    InvokeCom(task, "State", BindingFlags.GetProperty, null),
+                    CultureInfo.InvariantCulture) != 1;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+            finally
+            {
+                ReleaseCom(task);
+                ReleaseCom(folder);
+                ReleaseCom(service);
             }
         }
 
@@ -1481,66 +1478,6 @@ namespace ResticBackuper.Dashboard
             return sanitized.Length == 0
                 ? "The protected schedule operation failed."
                 : sanitized;
-        }
-
-        private sealed class BoundedTextCapture
-        {
-            private readonly TextReader reader;
-            private readonly int limit;
-            private readonly StringBuilder value;
-            private readonly Thread thread;
-
-            public BoundedTextCapture(TextReader reader, int limit)
-            {
-                this.reader = reader;
-                this.limit = limit;
-                value = new StringBuilder(Math.Min(limit, 8192));
-                thread = new Thread(ReadAll);
-                thread.IsBackground = true;
-            }
-
-            public bool ExceededLimit { get; private set; }
-            public bool Failed { get; private set; }
-            public string Value { get { return value.ToString(); } }
-
-            public void Start()
-            {
-                thread.Start();
-            }
-
-            public void Join()
-            {
-                thread.Join(5000);
-                if (thread.IsAlive)
-                {
-                    Failed = true;
-                }
-            }
-
-            private void ReadAll()
-            {
-                try
-                {
-                    char[] buffer = new char[4096];
-                    int count;
-                    while ((count = reader.Read(buffer, 0, buffer.Length)) > 0)
-                    {
-                        int remaining = limit - value.Length;
-                        if (remaining > 0)
-                        {
-                            value.Append(buffer, 0, Math.Min(remaining, count));
-                        }
-                        if (count > remaining)
-                        {
-                            ExceededLimit = true;
-                        }
-                    }
-                }
-                catch
-                {
-                    Failed = true;
-                }
-            }
         }
     }
 

@@ -32,6 +32,8 @@ param(
     [string]$ExpectedRclonePasswordHelperSha256 = '',
     [string]$RemoteName = 'ResticBackuperGoogleReadOnly',
     [switch]$ProvisionAssets,
+    # With -ProvisionAssets: set up the check again from the four sources, moving the protected assets it has now aside.
+    [switch]$ReplaceAssets,
     [switch]$ValidateOnly
 )
 
@@ -309,7 +311,9 @@ function Assert-ProtectedRootAcl {
 function Set-ProtectedDirectoryAcl {
     param(
         [Parameter(Mandatory)] [string]$Path,
-        [Parameter(Mandatory)] [string]$CurrentUserSid
+        [Parameter(Mandatory)] [string]$CurrentUserSid,
+        # Makes the folder, with these permissions on it from the first moment.
+        [switch]$Create
     )
 
     $administrators = [System.Security.Principal.SecurityIdentifier]::new(
@@ -353,8 +357,21 @@ function Set-ProtectedDirectoryAcl {
         $propagation,
         $allow
     ))
+    if ($Create) {
+        # A folder made without them takes ProgramData's, which let any program add a link inside it before Set-Acl.
+        [void][System.IO.Directory]::CreateDirectory($Path, $acl)
+        if (@(Get-ChildItem -LiteralPath $Path -Force).Count -ne 0) {
+            throw "A new folder for the cloud-verification assets is not empty: $Path"
+        }
+    }
     Set-Acl -LiteralPath $Path -AclObject $acl
 
+    # icacls /T follows junctions, /L or not, so it never runs on a folder that holds a link.
+    if (Get-ChildItem -LiteralPath $Path -Force -Recurse |
+            Where-Object { $_.Attributes -band [System.IO.FileAttributes]::ReparsePoint } |
+            Select-Object -First 1) {
+        throw "Protected cloud-verification storage contains a reparse point: $Path"
+    }
     $icacls = Join-Path ([Environment]::SystemDirectory) 'icacls.exe'
     Assert-NormalFile -Path $icacls | Out-Null
     if (@(Get-ChildItem -LiteralPath $Path -Force).Count -gt 0) {
@@ -595,16 +612,197 @@ function Assert-RcloneVersionAllowed {
     }
 }
 
+function Get-CloudSignInFailure {
+    # Why the sign-in test failed, from rclone's own error text, which is never shown: it can name the account.
+    param(
+        [Parameter(Mandatory)] [int]$ExitCode,
+        [Parameter(Mandatory)] [AllowEmptyString()] [string]$ErrorText,
+        [Parameter(Mandatory)] [string]$Remote,
+        [Parameter(Mandatory)] [string]$CloudRepositoryPath
+    )
+
+    if ($ErrorText -match '(?i)password command|reveal-rclone-config-password') {
+        return (
+            'The saved password of the rclone configuration could not be read. Make the credential file again, in ' +
+            'this Windows account.'
+        )
+    }
+    if ($ErrorText -match '(?i)decrypt|wrong password|RCLONE_CONFIG_PASS') {
+        return (
+            'The saved password does not open the rclone configuration. Save the password that was typed when the ' +
+            'configuration was encrypted.'
+        )
+    }
+    if ($ErrorText -match '(?i)didn''t find section in config file') {
+        return (
+            "The rclone configuration has no remote named $Remote. Give your Google Drive remote that name with " +
+            'rclone config, or set up the check again with -RemoteName and the name it has.'
+        )
+    }
+    if ($ErrorText -match '(?i)invalid_grant|token expired|token.*revoked|unauthorized|invalid credentials|empty token') {
+        return (
+            'Google did not accept the sign-in in the rclone configuration. Sign in again with rclone config and use ' +
+            'the new configuration file.'
+        )
+    }
+    if ($ExitCode -eq 3 -or $ErrorText -match '(?i)directory not found') {
+        return (
+            "The backup folder $CloudRepositoryPath was not found in Google Drive. Sign rclone in to the Google " +
+            'account that holds your backups, and wait for Google Drive for desktop to finish uploading.'
+        )
+    }
+    return (
+        "rclone could not reach your backup in Google Drive (exit code $ExitCode). Check that this PC is online, " +
+        'then set up the check again.'
+    )
+}
+
+function Test-CloudSignIn {
+    # Before the staged assets are put in place: the saved password opens the configuration, and its sign-in reaches the
+    # backup's folder in Google Drive. The one Drive call is read-only. rclone runs on a copy of the configuration (it
+    # may refresh its sign-in there), with Windows' own values and nothing to read on its standard input.
+    param(
+        [Parameter(Mandatory)] [string]$Stage,
+        [Parameter(Mandatory)] [string]$Remote,
+        [Parameter(Mandatory)] [string]$CloudRepositoryPath,
+        [ValidateRange(1, 600)] [int]$TimeoutSeconds = 180
+    )
+
+    $system = [Environment]::SystemDirectory
+    $windows = [System.IO.Directory]::GetParent($system).FullName
+    $powershell = Join-Path $system 'WindowsPowerShell\v1.0\powershell.exe'
+    $work = Join-Path $Stage 'sign-in-test'
+    [System.IO.Directory]::CreateDirectory($work) | Out-Null
+    $process = $null
+    try {
+        $config = Join-Path $work 'rclone.conf'
+        [System.IO.File]::Copy((Join-Path $Stage 'rclone-readonly.conf'), $config, $false)
+        $executable = Join-Path $Stage 'rclone.exe'
+        $info = [System.Diagnostics.ProcessStartInfo]::new($executable)
+        $spec = $Remote + ',scope=drive.readonly,root_folder_id=root:' + $CloudRepositoryPath
+        $info.Arguments = 'lsjson "' + $spec + '" --files-only --max-depth 1'
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $info.RedirectStandardInput = $true
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError = $true
+        $info.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
+        $info.StandardErrorEncoding = [System.Text.UTF8Encoding]::new($false)
+        $info.WorkingDirectory = $Stage
+        $info.EnvironmentVariables.Clear()
+        foreach ($setting in ([ordered]@{
+            SystemRoot = $windows
+            windir = $windows
+            SystemDrive = [System.IO.Path]::GetPathRoot($windows).TrimEnd('\')
+            PATH = $system + ';' + $windows
+            PSModulePath = Join-Path $system 'WindowsPowerShell\v1.0\Modules'
+            TEMP = $work
+            TMP = $work
+            RCLONE_CONFIG = $config
+            RCLONE_CACHE_DIR = Join-Path $work 'cache'
+            RCLONE_ASK_PASSWORD = 'false'
+            # The same command the nightly check gives rclone.
+            RCLONE_PASSWORD_COMMAND = ('"{0}" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass ' +
+                '-File "{1}" -CredentialPath "{2}"') -f
+                $powershell,
+                (Join-Path $Stage 'reveal-rclone-config-password.ps1'),
+                (Join-Path $Stage 'rclone-config-password.clixml')
+        }).GetEnumerator()) {
+            $info.EnvironmentVariables[[string]$setting.Key] = [string]$setting.Value
+        }
+        $process = [System.Diagnostics.Process]::Start($info)
+        $process.StandardInput.Close()
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+            try { $process.Kill() } catch { }
+            throw "Google Drive did not answer within $TimeoutSeconds seconds. Check that this PC is online, then set up the check again."
+        }
+        if (-not [System.Threading.Tasks.Task]::WaitAll(
+                [System.Threading.Tasks.Task[]]@($stdout, $stderr),
+                10000)) {
+            throw 'The answer from rclone could not be read.'
+        }
+        if ($process.ExitCode -ne 0) {
+            throw (Get-CloudSignInFailure `
+                -ExitCode $process.ExitCode `
+                -ErrorText $stderr.Result `
+                -Remote $Remote `
+                -CloudRepositoryPath $CloudRepositoryPath)
+        }
+        $listed = @($stdout.Result | ConvertFrom-Json | ForEach-Object { $_ })
+        if (@($listed | Where-Object { $null -ne $_ -and [string]$_.Path -ceq 'config' }).Count -ne 1) {
+            throw (
+                "$CloudRepositoryPath in Google Drive does not hold your backup yet. Sign rclone in to the Google " +
+                'account that holds your backups, and wait for Google Drive for desktop to finish uploading.'
+            )
+        }
+    }
+    finally {
+        if ($null -ne $process) { $process.Dispose() }
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Move-AssetsFolder {
+    # One rename on the same volume. A program that has a file open just then (an antivirus scan) is waited out.
+    param(
+        [Parameter(Mandatory)] [string]$Source,
+        [Parameter(Mandatory)] [string]$Destination
+    )
+
+    for ($attempt = 1; $true; $attempt++) {
+        try {
+            [System.IO.Directory]::Move($Source, $Destination)
+            return
+        }
+        catch {
+            if ($attempt -ge 5) { throw }
+            [System.Threading.Thread]::Sleep(500)
+        }
+    }
+}
+
+function Get-CloudAssetSourceSha256 {
+    # The SHA-256 of one source of the protected assets, checked against the one given for it. Only the configuration and
+    # the saved password, which are this account's own files, may be given without one.
+    param(
+        [AllowEmptyString()] [string]$Source,
+        [AllowEmptyString()] [string]$ExpectedSha256,
+        [switch]$Optional
+    )
+    if ([string]::IsNullOrWhiteSpace($Source) -or
+        (($ExpectedSha256 -or -not $Optional) -and $ExpectedSha256 -cnotmatch '^[0-9a-f]{64}$')) {
+        throw (
+            'ProvisionAssets requires the sources of rclone.exe, its configuration and its saved password, and the ' +
+            'lowercase SHA-256 of rclone.exe (the other two SHA-256 values are optional).'
+        )
+    }
+    $sourcePath = [System.IO.Path]::GetFullPath($Source)
+    Assert-NormalFile -Path $sourcePath |
+        Out-Null
+    $sha256 = Get-Sha256Hex -Path $sourcePath
+    if ($ExpectedSha256 -and $sha256 -cne $ExpectedSha256) {
+        throw 'A cloud-verification asset source does not match its expected SHA-256.'
+    }
+    return $sha256
+}
+
 function Install-ProtectedCloudAssets {
     param(
         [Parameter(Mandatory)] [string]$Target,
-        [Parameter(Mandatory)] [string]$CurrentUserSid
+        [Parameter(Mandatory)] [string]$CurrentUserSid,
+        [Parameter(Mandatory)] [string]$CloudRepositoryPath,
+        [switch]$Replace,
+        [string]$RunLockPath = ''
     )
 
-    if (Test-Path -LiteralPath $Target) {
+    $replacing = Test-Path -LiteralPath $Target
+    if ($replacing -and -not $Replace) {
         throw (
             'Refusing to overwrite existing protected cloud-verification assets. To keep using them, register the ' +
-            'check without -ProvisionAssets; that also brings their password helper up to date.'
+            'check without -ProvisionAssets; that also brings their password helper up to date. To set up the check ' +
+            'again from new sources, add -ReplaceAssets.'
         )
     }
     if ($RemoteName -notmatch '^[A-Za-z0-9._-]{1,80}$') {
@@ -628,17 +826,12 @@ function Install-ProtectedCloudAssets {
             sha256 = $ExpectedRclonePasswordHelperSha256
         }
     }
-    foreach ($source in $sources.Values) {
-        if ([string]::IsNullOrWhiteSpace([string]$source.path) -or
-            [string]$source.sha256 -cnotmatch '^[0-9a-f]{64}$') {
-            throw 'ProvisionAssets requires four explicit sources and lowercase SHA-256 values.'
-        }
-        $sourcePath = [System.IO.Path]::GetFullPath([string]$source.path)
-        Assert-NormalFile -Path $sourcePath |
-            Out-Null
-        if ((Get-Sha256Hex -Path $sourcePath) -cne [string]$source.sha256) {
-            throw 'A cloud-verification asset source does not match its expected SHA-256.'
-        }
+    foreach ($name in $sources.Keys) {
+        # Where no hash was given, the source's own is kept, so that the protected copy is still compared with it.
+        $sources[$name].sha256 = Get-CloudAssetSourceSha256 `
+            -Source $sources[$name].path `
+            -ExpectedSha256 $sources[$name].sha256 `
+            -Optional:($name -in @('rclone-readonly.conf', 'rclone-config-password.clixml'))
     }
 
     $parent = Split-Path -Parent $Target
@@ -649,10 +842,10 @@ function Install-ProtectedCloudAssets {
     )
     $promoted = $false
     try {
-        [System.IO.Directory]::CreateDirectory($stage) | Out-Null
         Set-ProtectedDirectoryAcl `
             -Path $stage `
-            -CurrentUserSid $CurrentUserSid
+            -CurrentUserSid $CurrentUserSid `
+            -Create
         Assert-ProtectedRootAcl `
             -Path $stage `
             -CurrentUserSid $CurrentUserSid
@@ -688,6 +881,7 @@ function Install-ProtectedCloudAssets {
         # report Google Drive's SHA-256 checksums could never pass the check.
         $rcloneVersion = Get-RcloneVersion -Executable (Join-Path $stage 'rclone.exe')
         Assert-RcloneVersionAllowed -Version $rcloneVersion
+        Test-CloudSignIn -Stage $stage -Remote $RemoteName -CloudRepositoryPath $CloudRepositoryPath
         Write-NewUtf8Json `
             -Path (Join-Path $stage 'assets-manifest.json') `
             -Value ([ordered]@{
@@ -706,8 +900,45 @@ function Install-ProtectedCloudAssets {
             -Path $stage `
             -CurrentUserSid $CurrentUserSid
         [void](Read-VerifiedAssetManifest -Root $stage)
-        [System.IO.Directory]::Move($stage, $Target)
-        $promoted = $true
+        $lock = $null
+        try {
+            $previous = $null
+            if ($replacing) {
+                # Nothing that uses the assets may run while they are swapped.
+                $lock = Enter-ProtectedRunLock -Path $RunLockPath
+                if ($null -eq $lock) {
+                    throw (
+                        'A backup, the Google Drive check or another protected change is running, so the protected ' +
+                        'rclone assets were left as they are. Set up the check again once it has finished.'
+                    )
+                }
+                $previous = $Target + '.replaced-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '-' +
+                    [Guid]::NewGuid().ToString('N').Substring(0, 8)
+                Move-AssetsFolder -Source $Target -Destination $previous
+            }
+            try {
+                Move-AssetsFolder -Source $stage -Destination $Target
+            }
+            catch {
+                # The assets that were there go back.
+                if ($null -ne $previous) {
+                    Move-AssetsFolder -Source $previous -Destination $Target
+                }
+                throw
+            }
+            $promoted = $true
+            $script:replacedAssetsFolder = $previous
+            if ($null -ne $previous) {
+                # Said now, so that it is on screen whatever fails after this.
+                Write-Warning (
+                    "The earlier rclone assets are now in $previous. Delete that folder once a check has worked. If " +
+                    'setup stops with an error after this, run it again without -ProvisionAssets to register the check.'
+                )
+            }
+        }
+        finally {
+            Exit-ProtectedRunLock -Stream $lock
+        }
         Assert-ProtectedTreeAcl `
             -Path $Target `
             -CurrentUserSid $CurrentUserSid
@@ -818,8 +1049,8 @@ function Assert-PasswordHelperPlanAllowed {
     if ($Plan -ceq 'unknown') {
         $unknown = (
             'The protected rclone assets hold a password helper that no version of Rewindle shipped, so they were ' +
-            'left as they are. Move {0} aside, then set up the check again with -ProvisionAssets, as Rewindle''s ' +
-            'guide to Google Drive describes.'
+            'left as they are. Move {0} aside, then set up the check again with -ProvisionAssets (or add ' +
+            '-ReplaceAssets to do both at once), as Rewindle''s guide to Google Drive describes.'
         )
         throw ($unknown -f $Root)
     }
@@ -1578,33 +1809,45 @@ if (-not $ValidateOnly -and
         -Right $canonicalCloudVerificationRoot)) {
     throw 'Production cloud-verification assets are fixed to protected ProgramData storage.'
 }
+if ($ReplaceAssets -and -not $ProvisionAssets) {
+    throw '-ReplaceAssets sets up the protected rclone assets again, so it needs -ProvisionAssets and its four sources.'
+}
+$script:replacedAssetsFolder = $null
 if ($ProvisionAssets -and $ValidateOnly) {
     $validationAssets = @(
-        @($RcloneExecutableSource, $ExpectedRcloneExecutableSha256),
-        @($RcloneConfigSource, $ExpectedRcloneConfigSha256),
-        @($RcloneCredentialSource, $ExpectedRcloneCredentialSha256),
-        @($RclonePasswordHelperSource, $ExpectedRclonePasswordHelperSha256)
+        @($RcloneExecutableSource, $ExpectedRcloneExecutableSha256, $false),
+        @($RcloneConfigSource, $ExpectedRcloneConfigSha256, $true),
+        @($RcloneCredentialSource, $ExpectedRcloneCredentialSha256, $true),
+        @($RclonePasswordHelperSource, $ExpectedRclonePasswordHelperSha256, $false)
     )
     foreach ($asset in $validationAssets) {
-        $source = [string]$asset[0]
-        $expectedHash = [string]$asset[1]
-        if ([string]::IsNullOrWhiteSpace($source) -or
-            $expectedHash -cnotmatch '^[0-9a-f]{64}$') {
-            throw 'ProvisionAssets requires four explicit sources and lowercase SHA-256 values.'
-        }
-        $sourceFull = [System.IO.Path]::GetFullPath($source)
-        Assert-NormalFile -Path $sourceFull | Out-Null
-        if ((Get-Sha256Hex -Path $sourceFull) -cne $expectedHash) {
-            throw 'A cloud-verification asset source does not match its expected SHA-256.'
-        }
+        $null = Get-CloudAssetSourceSha256 -Source $asset[0] -ExpectedSha256 $asset[1] -Optional:$asset[2]
     }
     $assetManifest = $null
 }
 elseif ($ProvisionAssets) {
     Assert-Elevated
+    # What would refuse to register the task is asked first, before any asset is put in place or moved aside.
+    Assert-ProtectedRootAcl `
+        -Path $protectedRootFull `
+        -CurrentUserSid $userSid
+    Import-TrustedScheduledTasksModule
+    $checkTask = ScheduledTasks\Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($null -ne $checkTask) {
+        # The assets a running check is using stay where they are.
+        if ([string]$checkTask.State -eq 'Running') {
+            throw 'The Google Drive check is running, so its assets were left as they are. Try again once it has finished.'
+        }
+        if ((Convert-TaskPrincipalToSid -UserId ([string]$checkTask.Principal.UserId)) -cne $userSid) {
+            throw 'The Google Drive check''s task belongs to another account, so nothing was changed.'
+        }
+    }
     $assetManifest = Install-ProtectedCloudAssets `
         -Target $cloudVerificationRootFull `
-        -CurrentUserSid $userSid
+        -CurrentUserSid $userSid `
+        -CloudRepositoryPath $localRepositoryFull.Substring($myDriveRootFull.Length).TrimStart('\').Replace('\', '/') `
+        -Replace:$ReplaceAssets `
+        -RunLockPath $runLockPath
 }
 else {
     Assert-NormalDirectory -Path $cloudVerificationRootFull | Out-Null
@@ -1706,6 +1949,8 @@ $validation = [ordered]@{
         $null
     }
     password_helper_previous_copy = $null
+    # Where -ReplaceAssets moved the earlier assets; delete that folder once the check works.
+    replaced_assets_folder = $script:replacedAssetsFolder
     action_execute = $launcherPath
     action_arguments = $arguments
     action_working_directory = $protectedRootFull

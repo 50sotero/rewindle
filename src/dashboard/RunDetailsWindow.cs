@@ -34,7 +34,15 @@ namespace ResticBackuper.Dashboard
         public string ExitCode { get; set; }
         public string SnapshotId { get; set; }
         public string Failure { get; set; }
+        // Figures the engine recorded with the failure (status.json "failure_details"), or null.
+        public IDictionary<string, object> FailureDetails { get; set; }
         public string Remediation { get; set; }
+        // The log says names ending in a dot or a space were left out of this run.
+        public bool NamesLeftOut { get; set; }
+        // Something worth knowing about a run that did not fail: it changed far more than usual.
+        public string Note { get; set; }
+        // Restic's own reason for stopping, as it logged it, or empty.
+        public string ResticReason { get; set; }
         public string LogPath { get; set; }
         public IList<string> AffectedPaths { get; set; }
         public IList<string> Events { get; set; }
@@ -65,6 +73,8 @@ namespace ResticBackuper.Dashboard
                 value.AppendLine("Detail: " + Failure);
             if (!string.IsNullOrWhiteSpace(Remediation))
                 value.AppendLine("Suggested action: " + Remediation);
+            if (!string.IsNullOrWhiteSpace(Note))
+                value.AppendLine("Note: " + Note);
             if (AffectedPaths != null && AffectedPaths.Count > 0)
             {
                 value.AppendLine("Affected paths:");
@@ -96,6 +106,8 @@ namespace ResticBackuper.Dashboard
         private const int MaximumEvents = 250;
         private const int MaximumEventCharacters = 2000;
         private const int MaximumAffectedPaths = 50;
+        // Lines that are not JSON (warnings and errors in Restic's own words) kept from the step that failed.
+        private const int MaximumPlainLines = 8;
         private const string PartialLogNote =
             "Part of this log could not be read, so some events may be missing.";
 
@@ -124,6 +136,10 @@ namespace ResticBackuper.Dashboard
                 SnapshotId = run.SnapshotDisplay == "-" ? string.Empty : run.SnapshotDisplay,
                 Failure = string.Empty,
                 Remediation = string.Empty,
+                Note = run.UnusualChanges
+                    ? "This backup changed far more than usual. If you didn\u2019t expect that, check your folders, and restore what you need from a backup made before it."
+                    : string.Empty,
+                ResticReason = string.Empty,
                 AffectedPaths = new List<string>(),
                 Events = new List<string>(),
                 LogNote = string.Empty
@@ -162,7 +178,27 @@ namespace ResticBackuper.Dashboard
             {
                 ApplyLog(details, logPath);
             }
-            details.Remediation = Remediation(details.FailureCode, details.Phase, configuration.RepositoryAccess);
+            details.Remediation = Remediation(details.FailureCode, details.Phase, configuration.RepositoryAccess,
+                EngineProfile.Current.OffersCleanUp(configuration.RepositoryStorageMode), details.FailureDetails);
+            // A verified run can still lack names Restic can't read. Nothing failed, so there is no failure code to advise on.
+            if (run.Success && details.NamesLeftOut)
+            {
+                details.Remediation = "The files and folders listed below are not in this backup: their names end in a dot or a space, which can't be backed up. " +
+                    "Rename them, or leave out the folder they are in with Leave something out\u2026 on Protection. " +
+                    "If File Explorer won't rename one, see Names that end in a dot or a space in the Rewindle guide, under Guides.";
+            }
+            // A backup the person stopped did not go wrong; Restic's "context canceled" is only how it stopped.
+            if (!run.Success && run.StateKey != "cancelled" && details.ResticReason.Length > 0 &&
+                details.Failure.IndexOf(details.ResticReason, StringComparison.Ordinal) < 0)
+            {
+                details.Failure = (details.Failure.Length == 0 ? string.Empty : details.Failure.TrimEnd('.') + ". ")
+                    + "Restic said: " + details.ResticReason;
+            }
+            if (run.StateKey == "interrupted")
+            {
+                details.Failure = "The backup stopped partway and no result was saved.";
+                details.Remediation = "Shutting down, restarting or losing power during a backup does this. Your earlier backups are not affected. Choose Back up now to run it again.";
+            }
             return details;
         }
 
@@ -175,6 +211,7 @@ namespace ResticBackuper.Dashboard
                 ReadString(status, "phase_at_cancel_request"),
                 ReadString(status, "state"));
             details.FailureCode = ReadString(status, "failure_code");
+            details.FailureDetails = ReadDictionary(status, "failure_details");
             details.ExitCode = FirstNonEmpty(
                 ReadScalar(status, "exit_code"),
                 ReadScalar(status, "backup_exit_code"),
@@ -198,9 +235,9 @@ namespace ResticBackuper.Dashboard
 
         private static void ApplyLog(RunDetails details, string logPath)
         {
-            // A long run reports progress many times a second. Consecutive progress updates collapse into
-            // the newest one, so the newest 250 events reach back through the whole run instead of being a
-            // single stretch of ticks.
+            // A run's log holds progress updates: one a minute, or many times a second in a log an earlier version
+            // wrote. Consecutive ones collapse into the newest, so the newest 250 events reach back through the
+            // whole run instead of being a single stretch of ticks.
             LinkedList<string> events = new LinkedList<string>();
             bool lastWasProgress = false;
             try
@@ -231,11 +268,39 @@ namespace ResticBackuper.Dashboard
                         false))
                     {
                         string line;
+                        Queue<string> plain = new Queue<string>();
                         while ((line = reader.ReadLine()) != null)
                         {
                             if (line.Length == 0 || line.Length > 1024 * 1024) continue;
                             IDictionary<string, object> document = TryParseObject(line);
-                            if (document == null) continue;
+                            if (document == null)
+                            {
+                                string text = CleanDetail(line);
+                                if (text.Length == 0) continue;
+                                plain.Enqueue(text);
+                                if (plain.Count > MaximumPlainLines) plain.Dequeue();
+                                continue;
+                            }
+                            // What was said before a step that went on is not why the run failed; before the failure it is.
+                            string wrapperEvent = ReadString(document, "wrapper_event");
+                            bool stopped = wrapperEvent == "failure" ||
+                                ReadString(document, "message_type") == "exit_error";
+                            if (stopped)
+                            {
+                                foreach (string said in plain)
+                                {
+                                    if (said.StartsWith("Fatal:", StringComparison.Ordinal) && details.ResticReason.Length == 0)
+                                        details.ResticReason = said;
+                                    events.AddLast(LimitEvent(said));
+                                    if (events.Count > MaximumEvents)
+                                    {
+                                        events.RemoveFirst();
+                                        details.EventsTruncated = true;
+                                    }
+                                }
+                                lastWasProgress = false;
+                            }
+                            if (stopped || wrapperEvent.Length > 0) plain.Clear();
                             ApplyLogIdentity(details, document);
                             bool progress;
                             string display = FormatEvent(details, document, out progress);
@@ -293,9 +358,16 @@ namespace ResticBackuper.Dashboard
                     ReadString(document, "failure_phase"), details.Phase);
                 details.FailureCode = FirstNonEmpty(
                     ReadString(document, "failure_code"), details.FailureCode);
+                details.FailureDetails = ReadDictionary(document, "failure_details") ?? details.FailureDetails;
                 details.Failure = FirstNonEmpty(
                     CleanDetail(ReadString(document, "error")), details.Failure);
                 foreach (string path in ReadStringCollection(document, "affected_paths"))
+                    AddAffectedPath(details, path);
+            }
+            if (wrapperEvent == "names_ending_in_a_dot_or_space_not_backed_up")
+            {
+                details.NamesLeftOut = true;
+                foreach (string path in ReadStringCollection(document, "samples"))
                     AddAffectedPath(details, path);
             }
             if (wrapperEvent == "backup_verified")
@@ -304,6 +376,10 @@ namespace ResticBackuper.Dashboard
                     ReadString(document, "snapshot_id"), details.SnapshotId);
             }
             string messageType = ReadString(document, "message_type");
+            if (messageType == "exit_error")
+            {
+                details.ResticReason = CleanDetail(ReadString(document, "message"));
+            }
             if (messageType == "error")
             {
                 AddAffectedPath(details, ReadString(document, "item"));
@@ -348,6 +424,10 @@ namespace ResticBackuper.Dashboard
                     ReadString(document, "path"));
                 return prefix + "error: " + message +
                     (string.IsNullOrWhiteSpace(item) ? string.Empty : "  [" + item + "]");
+            }
+            if (messageType == "exit_error")
+            {
+                return prefix + "error: " + CleanDetail(ReadString(document, "message"));
             }
             if (messageType == "summary")
             {
@@ -434,31 +514,71 @@ namespace ResticBackuper.Dashboard
         // Restore page's "Check recovery readiness" are the two things a person can run themselves; nothing here says to touch the backups.
         // repositoryAccess is how these backups are opened (SourceConfiguration.RepositoryAccess): only a backup with a password has a
         // saved password to blame, so every other value, null (not known) included, gets the words that claim nothing about one.
-        private static string Remediation(string failureCode, string phase, string repositoryAccess)
+        // offersCleanUp is whether Old backups can make room on the backup location.
+        private static string Remediation(string failureCode, string phase, string repositoryAccess, bool offersCleanUp,
+            IDictionary<string, object> failureDetails)
         {
             switch (failureCode)
             {
                 case "source_preflight_failed":
                     return "Plug in the drive that holds these folders and make sure you can open them, then choose Back up now.";
+                case "source_folder_is_link":
+                    return "A folder listed below was replaced by a link (a junction or symbolic link). Either put the real folder back there, or add the folder the link points to under Protected folders and then remove the old one.";
+                case "source_volume_mismatch":
+                    return "If you replaced or reformatted that drive and your files are back on it, open Protection, choose This is the new drive beside the folder, then choose Back up now. Otherwise plug the original drive back in.";
+                case "source_whole_drive":
+                    return "Open Protection, stop backing up the whole drive, then add the folders on it that you want. If the drive is your only folder, first add a folder from another drive.";
+                case "source_online_only":
+                    long onlineOnly;
+                    return (TryReadCount(failureDetails, "cloud_only_count", out onlineOnly) && onlineOnly > 0
+                            ? "Files and folders that are only in the cloud: " + TelemetryFormat.FormatCount(onlineOnly) + " (some are listed below). "
+                            : "Some of the files that are only in the cloud are listed below. ") +
+                        "In OneDrive or the app that keeps them, right-click them or their folder, choose Always keep on this device, wait for them to download, then choose Back up now.";
+                case "drive_cache_low_space":
+                    return TelemetryFormat.DescribeDriveCacheSpace(failureDetails) + " Free up space on that drive (your backup location doesn't need changing), then choose Back up now.";
                 case "volume_identity_mismatch":
-                    return "Reconnect the original drive. Rewindle stopped because the drive using this letter looks like a different one; don't carry on until you're sure it's the right drive.";
+                    return "Reconnect the original drive. Rewindle stopped because the drive using this letter looks like a different one; don't carry on until you're sure it's the right drive." +
+                        EngineProfile.Current.NewDriveLetterAdvice();
                 case "repository_low_space":
-                    return "The backup drive is almost full. Free up space on it by removing other files (never anything inside the backup folder), or choose Change location to move your backups to a bigger drive.";
+                    return offersCleanUp
+                        ? "The backup drive is almost full. Free up space on it by removing other files (never anything inside the backup folder), remove old backups under Old backups in Settings, or choose Change location to move your backups to a bigger drive."
+                        : "The backup drive is almost full. Free up space on it by removing other files (never anything inside the backup folder), or choose Change location to move your backups to a bigger drive.";
                 case "repository_storage_unavailable":
-                    return "Reconnect the backup drive (if your backups are in Google Drive, make sure Google Drive for desktop is running and signed in), then choose Back up now.";
+                    return "Reconnect the backup drive (if your backups are in Google Drive, make sure Google Drive for desktop is running and signed in), then choose Back up now." +
+                        EngineProfile.Current.NewDriveLetterAdvice();
                 case "repository_authentication_failed":
                     if (!string.Equals(repositoryAccess, "password", StringComparison.Ordinal))
                         return "Rewindle couldn't open your backups. Check that the backup drive or Google Drive folder is connected, then choose Back up now. If it still fails, open the Restore page and choose Check recovery readiness.";
                     return "Rewindle couldn't unlock your backups with its saved password. Open the Restore page and choose Check recovery readiness.";
+                case "repository_locked":
+                    return "Choose Back up now, which clears a leftover lock. If it stops the same way, wait until nothing else is using your backups, then open the Restore page, choose Check recovery readiness and then Repair stale locks.";
+                case "repository_open_failed":
+                    return "Rewindle couldn't open your backups. Check that the backup drive or Google Drive folder is connected, then choose Back up now. If it still fails, open the Restore page and choose Check recovery readiness.";
                 case "repository_access_mismatch":
                     return "These backups now ask for a password that Rewindle doesn't have, usually because they were changed outside Rewindle. Rewindle can't carry on with them. To keep backing up, start new backups in another place.";
                 case "source_data_unreadable":
-                    return "Open the affected paths listed below and check that you can read them. This run isn't counted as a finished backup.";
+                    return "Open the affected paths listed below and check that you can read them" +
+                        (EngineProfile.Current.LeavesItemsOut ? ", or leave them out with Leave something out\u2026 on Protection" : string.Empty) +
+                        ". This run isn't counted as a finished backup.";
                 case "repository_structure_check_failed":
                 case "repository_data_check_failed":
-                    return "Don't delete or move anything in the backup folder. Open the Restore page, choose Check recovery readiness, and if it reports a problem use Save problem report in Settings.";
+                    return "Don't delete or move anything in the backup folder. Choose Back up now to check again. If it stops the same way, the saved data is probably damaged, which Rewindle can't repair, so start new backups. " +
+                        EngineProfile.Current.NewBackupsAdvice() +
+                        " Keep the old folder: it holds your earlier backups. Save problem report in Settings records what happened.";
                 case "restore_canary_failed":
                     return "Open the Restore page and choose Check recovery readiness to find out why the restore test failed.";
+                case "repository_missing":
+                    return "Put the backup folder back where it was if it was renamed or moved (in Google Drive, check you're signed in to the same account), then choose Back up now.";
+                case "state_low_space":
+                    return "Free up space on the drive where Rewindle keeps its working files, usually C:, then choose Back up now.";
+                case "program_file_missing":
+                    return EngineProfile.Current.ReinstallAdvice() + " If antivirus software removed the file, allow Rewindle's folder in it too.";
+                case "configuration_unavailable":
+                    return "Check that your drives are connected and unlocked, then choose Back up now. If it still fails: " + EngineProfile.Current.ReinstallAdvice();
+                case "unfinished_change":
+                    return "Choose the repair Rewindle offers, then Back up now. If it offers none, use Save problem report in Settings.";
+                case "unfinished_folder_change":
+                    return "Open Protection and choose Repair interrupted folder change: Rewindle puts your folder list back as it was. Check the list, then choose Back up now. If that fails, use Save problem report in Settings.";
                 case "cooperative_cancellation":
                     return "Nothing to repair. Choose Back up now when you want to run it again.";
             }
@@ -716,6 +836,8 @@ namespace ResticBackuper.Dashboard
                 attention.Children.Add(Callout("What happened", details.Failure, palette.Danger));
             if (!string.IsNullOrWhiteSpace(details.Remediation))
                 attention.Children.Add(Callout("Suggested next step", details.Remediation, palette.Warning));
+            if (!string.IsNullOrWhiteSpace(details.Note))
+                attention.Children.Add(Callout("Unusual changes", details.Note, palette.Warning));
             if (details.AffectedPaths.Count > 0)
             {
                 Border paths = Card();
@@ -741,6 +863,7 @@ namespace ResticBackuper.Dashboard
             }
             if (string.IsNullOrWhiteSpace(details.Failure) &&
                 string.IsNullOrWhiteSpace(details.Remediation) &&
+                string.IsNullOrWhiteSpace(details.Note) &&
                 details.AffectedPaths.Count == 0)
             {
                 attention.Children.Add(Callout(

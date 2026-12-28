@@ -6,7 +6,7 @@ Motion, or any other upstream project listed here.
 
 Release bundles redistribute these pinned upstream components:
 
-- **Restic 0.19.1**, licensed under the BSD 2-Clause License. The full license
+- **Restic 0.20.0**, licensed under the BSD 2-Clause License. The full license
   is in [`licenses/RESTIC.txt`](licenses/RESTIC.txt).
 - **Python 3.14.6 embeddable distribution**, licensed under the Python Software
   Foundation License and other notices included by Python. The build copies

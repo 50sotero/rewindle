@@ -4,7 +4,6 @@ $project = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $scheduleSource = Get-Content -LiteralPath (Join-Path $project 'src\dashboard\TaskSchedule.cs') -Raw -Encoding UTF8
 $scheduleSource = "using System.Security.AccessControl;`r`nusing System.Web.Script.Serialization;`r`n" + $scheduleSource
 $controllerSource = Get-Content -LiteralPath (Join-Path $project 'src\dashboard\BackupCancellationController.cs') -Raw -Encoding UTF8
-$controllerSource = $controllerSource -replace '^(using [^\r\n]+;\r?\n)+\r?\n', ''
 function Join-DashboardSources {
     param([string[]]$Parts)
     $usingPattern = '(?m)^using\s+[^;]+;\s*\r?\n'

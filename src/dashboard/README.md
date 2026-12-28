@@ -79,12 +79,16 @@ diagnosis.
 
 ### Backup alerts
 
-When backups are overdue, paused or have failed three times in a row, the
-dashboard shows one Windows notification for each problem (a balloon from its
-notification-area icon, which Windows 10 and 11 show as a notification) and
-marks that icon: an amber triangle while something needs attention, a red disc
-while backups keep failing, with a dark ring so it reads on a light or dark
-taskbar. Selecting an alert opens Protection, unless a restore, run details or
+When backups are overdue, paused or have failed three times in a row, when no
+first backup has been verified although the schedule has had time to make one,
+or when a running backup isn't finishing, the dashboard shows one Windows
+notification for each problem (a balloon from its notification-area icon, which
+Windows 10 and 11 show as a notification) and marks that icon: an amber
+triangle while something needs attention, a red disc while backups keep
+failing, with a dark ring so it reads on a light or dark taskbar. A folder
+change, key change or move that stopped part-way raises the amber triangle at
+once, without a notification of its own, and the icon's hover text says that
+backups are paused. Selecting an alert opens Protection, unless a restore, run details or
 the folder chooser is open; the alert keeps that until another balloon from
 Rewindle replaces it (Windows' report that a balloon closed is not used, since
 it can arrive for the balloon an alert replaced after the alert is up). An
@@ -92,18 +96,48 @@ amber problem waits 15 minutes before it is told, a red one is told at once,
 and nothing is told while nobody is at the PC (the session is locked or there
 was no input for two minutes); with someone there, Rewindle's window in front
 counts as told. A pause made in Edit schedule is not told for as long as it
-lasts, restarts and backups made by hand meanwhile included; it ends when a
-schedule read shows backups on again, and a pause made anywhere after that is
-told. Catching up, a status that cannot be read and a run in progress raise
-nothing. `BackupAlerts.cs` holds the logic (missed-run explanation from the run
-history and the task's `LastRunTime` and `LastTaskResult`, the failing count,
-the store and the tray mark); `DashboardWindow.Alerts.cs` feeds it on each
-refresh.
+lasts, restarts included; it ends when a schedule read shows backups on again,
+and a pause made anywhere after that is told. Catching up, a status that cannot
+be read and a run that is getting somewhere raise nothing.
 
-Settings > Backup plan > Backup alerts turns the notifications on or off; the
-mark stays either way. The choice, the problems already told and a pause made
-in Edit schedule are kept in `alerts.json` beside `settings.json`. The classic
-`--native` presentation has no switch and follows `alerts.json` (On by
+- **No first backup.** The moment "no verified backup yet" is first seen with
+  the schedule on is kept in `alerts.json`; once two scheduled times have
+  passed since (their two-hour grace over, and Windows not about to catch one
+  up), it is an alert. Pausing, or a new backup plan, starts the wait again.
+  Nothing is recorded or judged until the configuration, with its `plan_id`, has
+  been read.
+- **A run that isn't finishing.** A run whose phase and counters have not
+  changed for 3 hours (12 hours while the backup location is being checked,
+  which reports no progress) is stuck; a sleep or a restart of the dashboard
+  starts that clock again. Asking the run to stop, or its status growing too old
+  to be believed while the task still runs, does not: the verdict stands and it
+  is not told again. With a verified backup to fall back on, a run still
+  going after two later scheduled times counts too. The alert offers
+  **Cancel backup** when the run can be cancelled, and a restart of the PC
+  otherwise. It is the one thing said while a run is going.
+
+`BackupAlerts.cs` holds the logic (missed-run explanation from the run history
+and the task's `LastRunTime` and `LastTaskResult`, the failing count, the first
+backup, the stuck run, the store and the tray mark);
+`DashboardWindow.Alerts.cs` feeds it on each refresh.
+
+When the backup drive or folder was missing and is back while a backup (the
+first one included) is overdue, or while the latest one failed because of it,
+one more notification says so and asks for Back up now (once for each verified
+backup, only with someone at the PC, and not while a stopped change waits to be
+repaired or automatic backups are paused).
+
+Settings > Backup plan > Backup alerts chooses **All** (problems, and a
+notification when each backup starts and is verified), **Problems only** or
+**Off** (no notification about backups; the list of unusual changes to review,
+and the answer to something you just did, are still shown). An **Off** saved by
+an earlier version, which still showed **Backup didn't finish**, keeps showing
+it until a choice is made again. The mark stays either way. The choice, the
+problems already told, a pause made in Edit schedule, the first-backup wait
+and the moment backups were current up to when
+the run times were last moved (so a restart does not report a time that never
+existed as missed) are kept in `alerts.json` beside `settings.json`. The
+classic `--native` presentation has no switch and follows `alerts.json` (All by
 default). A dashboard started with `--isolated-presentation-store`, or with a
 `--state-dir` other than the engine's own, shows the mark but never notifies or
 writes `alerts.json`; its switch says so and changes nothing.
@@ -118,6 +152,13 @@ or browser process is reloaded automatically up to three times in five
 minutes, then the app offers **Reload**; a page that stops responding is given
 15 seconds before the app offers **Keep waiting** or **Reload**; a missing
 runtime gets a notice with a button for Microsoft's download page.
+
+While the window is hidden or minimized the host sets the web view's memory
+target to low (`MemoryUsageTargetLevel`), and back to normal when it is shown.
+Measured with the page hidden for a minute and a half, heartbeats arriving: about 78 MB of
+private working set at normal and 22 MB at low. The memory is swapped out, not
+freed (committed memory stays about the same), and the window paints again at
+once.
 
 ## Engines
 
@@ -159,13 +200,14 @@ manifest) is the same for both.
 ## What the dashboard starts
 
 The dashboard runs with standard rights and refuses an administrator launch.
-It never reads the repository password and never runs Restic. Everything that
-touches the backup is done by helpers under the active engine's protected
-install root or in `System32`, started by fixed path.
+It never reads the repository password and never runs Restic. It reads the
+installed backup task and its schedule from Task Scheduler itself, as the user
+and read-only, without starting a process. Everything that touches the backup is
+done by helpers under the active engine's protected install root or in
+`System32`, started by fixed path.
 
 | The dashboard starts | To | How |
 | --- | --- | --- |
-| `schtasks.exe /Query` | Read the installed backup task and its schedule. | As the user. Read-only, with a time limit and an output cap. |
 | `schtasks.exe /Run` | Ask Windows to start the engine's backup task. | After a UAC prompt, only for a task whose definition validates, is enabled and allows a manual start. Task Scheduler starts the task and its launcher; the dashboard never does. |
 | Windows PowerShell running `Manage-Sources.ps1`, `Manage-Schedule.ps1`, `Manage-Repository.ps1`, `Manage-Restore.ps1`, `Manage-Retention.ps1` or `Manage-Backup.ps1` from the install root | Change protected folders, the schedule or the repository location, browse and restore backups, turn clean-up of old backups on or off, list old backups and remove a list the user confirmed, cancel a run. | After a UAC prompt for each request. A request names the user's SID and carries a one-time nonce inside a request digest, and the result is accepted only from the protected results folder when it is bound to that exact request. |
 | `Python\python.exe` running `recovery_health.py` from the install root | Inspect recovery readiness. | As the user, with no prompt. Read-only, 60 seconds at most, with an output cap. |
@@ -177,8 +219,15 @@ each result back and checks it against the request before reporting a change.
 
 **Export diagnostics** writes a new ZIP after redacting it: whole paths (either
 slash direction), Windows user and computer names, account IDs, email
-addresses, long tokens and cloud-proof hashes. A final check refuses the export
-if anything remains, and leaves the crash log out if it cannot be made safe.
+addresses, long tokens and cloud-proof hashes. A path ends only at a double
+quote, the end of the line or ": " (or, inside single quotes, at the quote that
+closes it), so an apostrophe or a semicolon in a folder name does not cut it
+short. A user or computer name is replaced where it stands on its own, not
+inside a longer word of Latin letters and digits (Chinese, Japanese or Korean
+text set against a name does not keep it), and the documents' own field names
+are left alone. Command lines are removed whole, and their arguments are not
+looked for elsewhere. A final check of the values refuses the export if
+anything remains, and leaves the crash log out if it cannot be made safe.
 `manifest.json` names the engine and lists every skipped document with its
 reason.
 
@@ -205,7 +254,8 @@ The build:
 1. Copies the version from the repository's `VERSION` file into
    `web/package.json` and its lockfile if they differ (commit them together).
 2. Installs the locked web dependencies with `npm ci --ignore-scripts`, checks
-   TypeScript and bundles the interface into `dist/web`.
+   TypeScript and bundles the interface into `dist/web`, with the repository's
+   guides and readmes and their pictures for the Guides page.
 3. Downloads the pinned WebView2 SDK and refuses it if its SHA-256 differs.
 4. Compiles `dist/ResticBackuperDashboard.exe` with version resources from
    `VERSION`.
@@ -330,6 +380,9 @@ these user-facing rules when you change the dashboard:
   each show their own evidence and time, on Protection and in Settings. The
   off-site card names a provider only when the evidence names one; without an
   off-site copy it is one quiet line, "Off-site copy · Not set up (optional)".
+  A Google Drive check that is scheduled and has no proof and no failure record
+  yet shows as waiting for its first check, and as not checked once it is two
+  days past the time its assets were set up.
 - **A failed Google Drive check is shown, with a next step, and "verified" has a
   maximum age.** The nightly check's failure record (when it is newer than the
   last proof, and about the installed plan rather than one from before
@@ -340,12 +393,22 @@ these user-facing rules when you change the dashboard:
   checked lately.
 - **An accepted request is not a verified backup.** Only the engine's protected
   status can report a run as verified. If Windows accepts **Back up now** but no
-  run appears, the app says so instead of claiming success.
+  run appears, the app says so instead of claiming success, and says why from
+  what Task Scheduler recorded: busy with another job, the program could not
+  start, the backup drive is not connected (or Google Drive for desktop is not
+  running), or the code it stopped with.
+- **Paused means paused.** Task Scheduler will not start a disabled task on
+  demand either, so while automatic backups are paused **Back up now** is off
+  and says why, and the review of a schedule change that pauses them says so.
 - **A backup is running only while its process is.** A status that says a run
   is in progress is believed only while the very process that wrote it (its ID
   and exact creation time) is still running, so a run cut short by a sign-out
   or shutdown shows as interrupted rather than holding the protected actions
-  back.
+  back, and is listed in Activity as Interrupted.
+- **A question about unusual changes stays until it is answered.** It comes from
+  the engine's `anomaly-pending.json`, not only from the latest run.
+  **See what changed** beside it lists what was added, changed and removed since
+  the backup before those changes; confirming works whether or not it was used.
 - **An unreadable status is not a failed backup.** The last good reading stands
   in briefly; a longer gap is a warning that names the reason, never a failure.
   A missing state folder means **Engine not installed**, not "no backups yet".
@@ -375,7 +438,7 @@ these user-facing rules when you change the dashboard:
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl+1` / `Ctrl+2` / `Ctrl+3` / `Ctrl+4` | Open Protection / Activity / Restore / Settings. |
+| `Ctrl+1` / `Ctrl+2` / `Ctrl+3` / `Ctrl+4` / `Ctrl+5` | Open Protection / Activity / Restore / Settings / Guides. |
 | `/` | Focus search on Activity, or on Protection once it lists more than eight folders. |
 | `F5` | Refresh dashboard state. |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / zoom out / back to 100% (80% to 200%). Works in dialogs too. The size is kept in `zoom.json` beside the theme and motion files. Settings > Text size does the same. |
@@ -422,6 +485,7 @@ the shortcut, and leaves that folder in place. A launch with
 | `DashboardWindow.Web.cs` | WebView2 hosting and policy, the message bridge, command handling and published state. |
 | `DashboardWindow.SourcePicker.cs` / `DashboardWindow.RestoreFlow.cs` | Folder review and guided restore state. |
 | `DashboardWindow.RestoreSearch.cs` / `RestoreFileSearch.cs` | Find a file on Restore's first step: the flow's search state, commands and wording, and the text rules and page checks for the restore session's `find_files` answer. |
+| `DashboardWindow.Changes.cs` | **See what changed** beside the unusual-changes confirmation: one approved restore session asked for `show_changes`, and the window that shows the answer. |
 | `Telemetry.cs` / `BackupFreshness.cs` / `BackupSpace.cs` | Status, run history, verification evidence and freshness; how full the backup location is and when it fills (`BackupSpace.cs` is pure, `DashboardWindow.BackupSpace.cs` feeds it and `SpaceWarningStore.cs` keeps the Low space warning). |
 | `BackupAlerts.cs` / `DashboardWindow.Alerts.cs` | Backup alerts: why a backup was missed, the failing count, notifications, `alerts.json` and the tray mark. |
 | `SourceConfiguration.cs` / `TaskSchedule.cs` | Reading the installed plan and the backup task. |
@@ -434,6 +498,7 @@ the shortcut, and leaves that folder in place. A launch with
 | `web/src/` | Application shell (`App.tsx`), bridge types, state hook, `project.ts` (the project address, written once), and `fileSearch.ts` (Find a file's words, text rules and result lines, run by Node in `tests/test_dashboard_file_search.py`). |
 | `web/src/demo/` | Sample data and a stand-in bridge. Dev server and demo build only. |
 | `web/src/setup/`, `web/setup.html` | The setup wizard's pages (its own Vite entry, built by `installer/setup/build.ps1` and never part of this app's bundle) and their sample-data bridge. See [installer/setup](../../installer/setup/README.md). |
+| `web/guides.plugin.ts` | The Guides page's text: turns the repository's `.md` files into HTML during the build. A new `.md` file is added to its list; release notes are found by name. It warns about links that lead nowhere. |
 | `web/components/` | Beautiful UI components and Rewindle's folder, health, run-details and restore views. |
 | `web/styles/` | Shared appearance, layout and motion. |
 | `web/vendor/` | Beautiful UI provenance and license. |

@@ -365,13 +365,13 @@ class PowerShellLauncherTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertNotRegex(text, r"&\s*\$python\b")
-        # Three calls: the detection of how existing backups open (--detect-access), the initializer, and the
-        # recovery key commit.
-        self.assertEqual(3, text.count("Invoke-ProtectedPython -Python $python "))
+        # Four calls: the detection of how existing backups open (--detect-access), the look at their backup plans
+        # (--inspect-backups), the initializer, and the recovery key commit.
+        self.assertEqual(4, text.count("Invoke-ProtectedPython -Python $python "))
         # Once elevated, the install keeps its temporary files in a folder only
         # administrators can change; the cleared environment gets it by name.
         self.assertEqual(
-            3,
+            4,
             len(
                 re.findall(
                     r"Invoke-ProtectedPython -Python \$python [^\n]*`\n\s*"

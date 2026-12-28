@@ -5,7 +5,7 @@ import {
   HardDrive, Clock3, LockKeyhole, LockKeyholeOpen, Check, X, Play, Pause,
   Search, Sun, Moon, Monitor, CloudCheck, ArchiveRestore,
   Files, Gauge, Database, CircleAlert, CircleCheck, Activity, ListChecks, TriangleAlert, Info, OctagonAlert, Copy,
-  Type as TextSize, Keyboard, Bell,
+  Type as TextSize, Keyboard, Bell, KeyRound, BookOpen,
 } from 'lucide-react';
 import SidebarNav from '@/components/primitives/SidebarNav';
 import TaskRows, { type TaskRow } from '@/components/primitives/TaskRows';
@@ -17,6 +17,8 @@ import FolderPickerModal from '@/components/primitives/FolderPickerModal';
 import RestoreFlowModal from '@/components/primitives/RestoreFlowModal';
 import RunDetailsModal from '@/components/primitives/RunDetailsModal';
 import RetentionCard from '@/components/primitives/RetentionCard';
+import Guides, { emptyGuidesView, type GuidesView } from '@/components/primitives/Guides';
+import OldBackupsDialogs, { type CleanUpDialog } from '@/components/primitives/RetentionDialogs';
 import { retentionBusyNote } from './retention';
 import { Button } from '@/components/atoms/Button';
 import { Shimmer } from '@/components/atoms/Shimmer';
@@ -27,7 +29,7 @@ import {
   attentionText, isCancelled, isProblem, isUnchanged, lastSuccessfulBackup, lastVerified, resolvedByText, resolvedRuns, resultHint, resultLabel,
   typeLabel, unresolvedRuns, usualSeconds, type Verified,
 } from './runProblems';
-import { formatClock, formatWhen, formatWhenAgo, formatWhenAgoInSentence, localClocks } from './when';
+import { formatWhen, formatWhenAgo, formatWhenAgoInSentence, localClocks } from './when';
 import { canOpenRunDetails, describeSpace, driveOf, heroConcern, heroOffersRunDetails, heroTone, lastStartedAt, verifiedTimeKnown } from './protectionTone';
 import { createInFlight, sendOnceAtATime } from './oneShot';
 import { PendingCommands, usePendingCommand } from './pendingCommands';
@@ -148,11 +150,14 @@ export class ErrorBoundary extends Component<{
 export function AppErrorBoundary({ children }: { children?: ReactNode }) {
   return <ErrorBoundary scope="app" label="dashboard">{children}</ErrorBoundary>;
 }
-// Ctrl+1 to Ctrl+4 open the pages in this order (Settings is the fourth, in the sidebar's footer); the key handler in App does it.
+// Ctrl+1 to Ctrl+5 open the pages in the order of PAGE_KEYS; the key handler in App does it. Settings, in the sidebar's footer, kept
+// Ctrl+4 when Guides came, so Guides is Ctrl+5.
+const PAGE_KEYS: DashboardPage[] = ['Protection', 'Activity', 'Restore', 'Settings', 'Guides'];
 const navItems = [
   { key: 'Protection', label: 'Protection', icon: <ShieldCheck size={18} />, shortcut: 'Control+1' },
   { key: 'Activity', label: 'Activity', icon: <History size={18} />, shortcut: 'Control+2' },
   { key: 'Restore', label: 'Restore', icon: <ArchiveRestore size={18} />, shortcut: 'Control+3' },
+  { key: 'Guides', label: 'Guides', icon: <BookOpen size={18} />, shortcut: 'Control+5' },
 ];
 // These two mirror TelemetryFormat.FormatBytes and FormatDuration in the host (Telemetry.cs), so a figure the page
 // formats itself reads like the strings the host sends: whole numbers for bytes, then 2, 1 or 0 decimals as the
@@ -236,6 +241,7 @@ function busyNote(state: DashboardState, offline = false): string {
   if (state.status.active) return 'A backup is running. Schedule, location and folder changes unlock when it finishes.';
   if (state.recovery.repairNeeded) return 'Backups are paused until the backup location is repaired.';
   if (state.recovery.moveRunning) return 'Your backup location is being moved. Backups and changes wait until the move finishes.';
+  if (state.recovery.pendingChange) return 'Backups are paused until the unfinished change is dealt with.';
   return '';
 }
 
@@ -264,8 +270,20 @@ function ScheduleNotice({ notice, className = '' }: { notice?: DashboardState['s
   return <div role="status" className={className}>{notice && <p className={`source-notice schedule-notice ${notice.tone}`}><Icon size={14} aria-hidden="true" />{notice.text}</p>}</div>;
 }
 
+// A folder change or a key change that stopped part-way. The host hides it while the change is still being made.
+function PendingChange({ state, send }: { state: DashboardState; send: Send }) {
+  const change = state.recovery.pendingChange;
+  if (!change) return null;
+  return <motion.div className="attention-note" initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }}>
+    <strong><CircleAlert size={14} className="inline mr-2" />{change.title}</strong>
+    <p>{change.detail}</p>
+    {change.busy ? <LoadingState label="Repairing the folder change" variant="Orbit" live={false} />
+      : <Action state={state} send={send} command={change.kind === 'folders' ? 'repairFolderChange' : 'checkReadiness'} />}
+  </motion.div>;
+}
+
 function Repairs({ state, send }: { state: DashboardState; send: Send }) {
-  if (!state.recovery.repairNeeded) return null;
+  if (!state.recovery.repairNeeded) return <PendingChange state={state} send={send} />;
   const percent = state.recovery.repairPercent;
   // The host publishes one sentence as both the state line and the action's help; print it once.
   const repeated = !!state.actions.repairRepository?.help && state.actions.repairRepository.help === state.recovery.repairState;
@@ -357,7 +375,7 @@ function SpaceWarningSetting({ state, send }: { state: DashboardState; send: Sen
 
 // `stale` is a page that has lost the host (see App's `connected`): what it shows is the last thing the host said, so it stops moving and
 // is dimmed, and the banner above it says why.
-function Protection({ state, send, folders, setFolders, stale, openRunDetails }: { state: DashboardState; send: Send; folders: FolderView; setFolders: (value: FolderView) => void; stale: boolean; openRunDetails: (runId: string) => void }) {
+function Protection({ state, send, folders, setFolders, stale, staleSince, openRunDetails }: { state: DashboardState; send: Send; folders: FolderView; setFolders: (value: FolderView) => void; stale: boolean; staleSince: string; openRunDetails: (runId: string) => void }) {
   const pending = usePendingCommand();
   // Without the backup service every widget below would say "unavailable" or "0"; the one explanation takes their place.
   if (serviceMissing(state)) return <><Heading title="Protection" description="Rewindle is waiting for a backup service to report on." /><SetupNotice state={state} send={send} /></>;
@@ -372,7 +390,10 @@ function Protection({ state, send, folders, setFolders, stale, openRunDetails }:
   const offersRun = heroOffersRunDetails(state), runOpen = offersRun && canOpenRunDetails(state, s.runId, !stale) && !pending('viewRunDetails');
   const verifiedAt = formatWhenAgo(state.freshness.verifiedAt, locale);
   // The host puts the same sentence in the hero and in the repair note above it; say it once.
-  const repairDuplicate = state.recovery.repairNeeded && !!state.recovery.repairMessage && s.detail === state.recovery.repairMessage;
+  const repairDuplicate = (state.recovery.repairNeeded && !!state.recovery.repairMessage && s.detail === state.recovery.repairMessage)
+    || s.detail === state.recovery.pendingChange?.detail;
+  // The title is repeated the same way; the hero then says only what the unfinished change means.
+  const heroTitle = s.title === state.recovery.pendingChange?.title ? 'Backups are paused' : s.title;
   // The last run passed but something else needs attention (overdue, paused, a change review): its steps
   // are shown as that run's results, not as proof that the backup is current.
   const lastRunOnly = s.success && tone !== 'success';
@@ -407,7 +428,8 @@ function Protection({ state, send, folders, setFolders, stale, openRunDetails }:
   // Which of the four steps a running backup is on. The title above already names the phase in the host's words, so the loader counts instead of repeating it.
   const stepNumber = Math.min(Math.max(s.phaseIndex, 0), 3) + 1;
   const reviewLabel = state.actions.reviewChanges?.label === 'Review changes' ? 'Confirm these changes' : undefined;
-  const showTags = verifiedKnown || (stale && !!state.updated);
+  const stoppedAt = stale ? formatWhenAgo(staleSince, locale) : '';
+  const showTags = verifiedKnown || !!stoppedAt;
   const folderCount = state.sources.length;
   // How far back the backups go, under the backup location: only when it is known (see backupRange.ts).
   const range = backupRangeLine(state);
@@ -417,7 +439,10 @@ function Protection({ state, send, folders, setFolders, stale, openRunDetails }:
       <Action state={state} send={send} command="backupNow" primary size="md" icon={<Play size={13} fill="currentColor" />} quiet={quiet} />
     </Heading>
     {/* A backup that was asked for and did not start: the host's explanation used to be a tooltip on a button that was already back to normal. */}
-    <div className="live-slot" role="status">{s.backupNote && !s.active && <p className="source-notice warning"><TriangleAlert size={14} aria-hidden="true" />{s.backupNote}</p>}</div>
+    <div className="live-slot" role="status">{s.backupNote && !s.active && <p className={`source-notice ${s.backupStarting ? 'info' : 'warning'}`}>
+      {s.backupStarting ? <Info size={14} aria-hidden="true" /> : <TriangleAlert size={14} aria-hidden="true" />}{s.backupNote}</p>}</div>
+    {/* What became of the last Cancel backup: nothing to cancel, approval refused, or how the run ended. */}
+    <ScheduleNotice notice={s.cancelNotice ?? null} className="live-slot" />
     <Repairs state={state} send={send} />
     <section className={`surface surface-pad protection-hero ${s.active ? 'is-active' : ''} ${stale ? 'is-stale' : ''}`}>
       <div className="hero-grid">
@@ -431,7 +456,7 @@ function Protection({ state, send, folders, setFolders, stale, openRunDetails }:
             {/* A heading, so the page's main status is a stop in the outline under its title, with the sections below at the same
                 level. Not a live region: useAnnouncements (in App) speaks the run reaching its next phase or ending, and it does
                 so on every page, where this hero exists only on Protection. */}
-            <h2 className="status-title">{(tone === 'danger' || tone === 'warning') && <span className="sr-only">Needs attention: </span>}{s.title}</h2>
+            <h2 className="status-title">{(tone === 'danger' || tone === 'warning') && <span className="sr-only">Needs attention: </span>}{heroTitle}</h2>
           </div>
           {s.detail && !repairDuplicate && <div className="status-detail">{s.detail}</div>}
           {/* What the colour above is about, when the host's title does not say it (see heroConcern). The container is always present, so a
@@ -447,11 +472,13 @@ function Protection({ state, send, folders, setFolders, stale, openRunDetails }:
             {s.etaHint && <p className="muted-copy eta-hint">{s.etaHint}</p>}
           </div> : showTags && <div className="status-tags">
             {verifiedKnown && <span className="quiet-tag">{verifiedAt ? <ShieldCheck size={11} aria-hidden="true" /> : <Clock3 size={11} aria-hidden="true" />}{verifiedAt ? <>Last verified <time dateTime={state.freshness.verifiedAt}>{verifiedAt}</time></> : 'No verified backup yet'}</span>}
-            {/* A page that lost the host shows the last thing it was told; this says when that was. */}
-            {stale && state.updated && <span className="quiet-tag"><Clock3 size={11} aria-hidden="true" />{state.updated}</span>}
+            {/* A page that lost the host shows the last thing it was told; this says when the host was last heard from. */}
+            {stoppedAt && <span className="quiet-tag"><Clock3 size={11} aria-hidden="true" />Stopped updating {stoppedAt}</span>}
           </div>}
           <div className="info-action">
             {offersRun && <Button size="sm" disabled={!runOpen} title={stale ? state.actions.viewRunDetails?.help || undefined : undefined} onClick={() => openRunDetails(s.runId)}><ListChecks size={13} aria-hidden="true" />See what happened</Button>}
+            {/* Only offered for changes the host can compare; it opens its own window with what changed. */}
+            {state.actions.seeChanges?.visible && <Action state={state} send={send} command="seeChanges" icon={<Search size={13} />} />}
             <Action state={state} send={send} command="reviewChanges" icon={<ListChecks size={13} />}>{reviewLabel}</Action>
           </div>
         </div>
@@ -767,7 +794,8 @@ function ActivityHistory({ state, send, view, setView, openRunDetails, openResto
         owner: run.success || run.files > 0 || run.processedBytes > 0 ? `${run.filesDisplay} files · ${run.processedDisplay}` : '—',
         // What the backup found, under the figures; a run without the counts has no second line rather than a zero.
         ownerNote: run.changesDisplay || undefined,
-        ...(by ? { quiet: true, statusNote: 'Resolved', statusHint: `${resolvedByText(by)}, so this run needs nothing from you.` } : {}) };
+        ...(by ? { quiet: true, statusNote: 'Resolved', statusHint: `${resolvedByText(by)}, so this run needs nothing from you.` }
+          : run.unusualChanges ? { statusNote: 'Unusual changes', statusHint: 'Far more changed in this backup than usual. Open details for more.' } : {}) };
     });
   }, [history, resolved, query, sort, from, to]);
   // "Problems" only while something is still open; once a later backup put every one right they are a record, and the chip says so.
@@ -896,7 +924,8 @@ function RestorePage({ state: shown, send }: { state: DashboardState; send: Send
   return <><Heading title="Restore" description={description} note={note} />
     <Repairs state={state} send={send} />
     <div className="restore-layout"><section className="surface"><div className={`status-emblem ${tone}`}><ArchiveRestore size={24} aria-hidden="true" /></div>
-      <h2>{recovery.title}</h2><p className="muted-copy">{recovery.repairNeeded ? 'Restore opens once the repair above is finished.' : recovery.detail}</p>
+      <h2>{recovery.title}</h2><p className="muted-copy">{recovery.repairNeeded ? 'Restore opens once the repair above is finished.'
+        : recovery.pendingChange && recovery.detail === recovery.pendingChange.detail ? 'Restore opens once the key change is finished.' : recovery.detail}</p>
       {range && <p className="muted-copy restore-range"><History size={13} aria-hidden="true" />{range}</p>}
       <div className="actions" style={{ marginTop: 22 }}><Action state={state} send={send} command="openRestore" primary size="md" icon={<ArrowUpRight size={14} />} quiet />
         {next === 'refresh' && <Button size="md" variant="secondary" onClick={() => send('refresh')}><RefreshCw size={14} aria-hidden="true" />Try again</Button>}</div>
@@ -928,7 +957,9 @@ function CopyLinkButton({ text, label = 'Copy link' }: { text: string; label?: s
     <span className="sr-only" role="status">{copied === 'done' ? 'Link copied' : copied === 'failed' ? 'The link could not be copied' : ''}</span></>;
 }
 
-function SettingsPage({ state, send, stale = false }: { state: DashboardState; send: Send; stale?: boolean }) {
+function SettingsPage({ state, send, openCleanUpDialog, stale = false }: {
+  state: DashboardState; send: Send; openCleanUpDialog: (dialog: CleanUpDialog) => void; stale?: boolean;
+}) {
   const motionDescription = state.motion === 'Full'
     ? 'Animated transitions and feedback are always on, even when Windows reduces animation. High contrast always reduces motion.'
     : state.motion === 'Reduced'
@@ -953,8 +984,9 @@ function SettingsPage({ state, send, stale = false }: { state: DashboardState; s
           <Button size="sm" onClick={() => send('refresh')}><RefreshCw size={13} />Try again</Button>
         </div> : <><p className="muted-copy">Next: {formatWhen(state.schedule.nextRunAt, usableLocale(state.locale), state.schedule.nextRun)}</p>{state.schedule.clockChange && <p className="muted-copy schedule-clock-change">{state.schedule.clockChange}</p>}<details className="inline-details"><summary>Run conditions</summary><p className="muted-copy">{state.schedule.detail}</p></details></>}
         <ScheduleNotice notice={state.schedule.notice} className="schedule-notice-slot" /></div><div className="setting-controls"><Action state={state} send={send} command="editSchedule" quiet={quiet} /></div></section>
+      {state.repository.recoveryKeyPath && <RecoveryKeySetting path={state.repository.recoveryKeyPath} send={send} />}
       {state.alerts && <AlertsSetting alerts={state.alerts} send={send} />}
-      <RetentionCard state={state} send={send} quiet={quiet} />
+      <RetentionCard state={state} send={send} openDialog={openCleanUpDialog} quiet={quiet} />
     </div><div className="settings-notes">
       <p className="muted-copy settings-note"><LockKeyhole size={12} aria-hidden="true" />{state.retention && state.retention.mode !== 'unsupported'
         ? 'Windows asks for your permission before the location, the schedule or clean-up changes, and before any backup is removed.'
@@ -986,22 +1018,33 @@ function SettingsPage({ state, send, stale = false }: { state: DashboardState; s
   </>;
 }
 
-// Settings > Backup plan > Backup alerts: whether Rewindle tells the person with a Windows notification when backups are overdue,
-// paused or keep failing. A per-user preference like the theme: it works during a backup, and On/Off can be pressed again safely.
-// The mark on the tray icon shows either way.
+// Settings > Backup plan > Recovery key: where it was saved, and the reminder that it must also be kept away from this PC (Setup says
+// so once; this is where it can be found again). Shown only when the host names a key, so only for backups with a password.
+function RecoveryKeySetting({ path, send }: { path: string; send: Send }) {
+  return <section className="surface setting-row wide-row"><div className="setting-copy"><h3 className="info-heading"><KeyRound size={15} />Recovery key</h3>
+    <p className="muted-copy">The only way to open your backups if this PC is lost, broken or reset. Keep a copy away from this PC, like on a USB drive or in a password manager.</p>
+    <p className="muted-copy path-copy">{path}</p></div>
+    <div className="setting-controls"><Button size="sm" onClick={() => send('showRecoveryKey')}><ArrowUpRight size={13} aria-hidden="true" />Show in folder</Button></div></section>;
+}
+
+// Settings > Backup plan > Backup alerts: which Windows notifications Rewindle shows: all of them (each backup starting and being
+// verified, and problems), problems only, or none. A per-user preference like the theme: it works during a backup, and a choice
+// can be pressed again safely. The mark on the tray icon shows either way.
 function AlertsSetting({ alerts, send }: { alerts: NonNullable<DashboardState['alerts']>; send: Send }) {
-  const choices: { value: 'on' | 'off'; label: string; on: boolean }[] = [{ value: 'on', label: 'On', on: true }, { value: 'off', label: 'Off', on: false }];
+  const chosen = !alerts.notify ? 'off' : alerts.runs === false ? 'problems' : 'on';
+  const choices: { value: 'on' | 'problems' | 'off'; label: string }[] = [{ value: 'on', label: 'All' }, { value: 'problems', label: 'Problems only' }, { value: 'off', label: 'Off' }];
   return <section className="surface setting-row wide-row"><div className="setting-copy"><h3 className="info-heading"><Bell size={15} />Backup alerts</h3>
-    <p className="muted-copy">If backups are overdue, paused or fail {alerts.failingAfter} times in a row, Rewindle tells you with a Windows notification, once for each problem. Select it to open Rewindle and see what to do.</p>
-    <p className="muted-copy">The Rewindle icon in the notification area also shows a mark while something needs your attention: amber, or red when backups keep failing. The mark stays when notifications are off.</p></div>
-    <div className="setting-controls"><div className="motion-picker" role="group" aria-label="Backup alert notifications">{choices.map(choice => <button key={choice.value} className="motion-choice" aria-pressed={alerts.notify === choice.on} onClick={() => send('setAlerts', { notify: choice.value })}>{alerts.notify === choice.on && <motion.div className="motion-highlight" layoutId="alerts-thumb" transition={{ type: 'spring', stiffness: 440, damping: 34 }} />}<span>{choice.label}</span></button>)}</div></div></section>;
+    <p className="muted-copy">If backups are overdue, paused, stuck, still haven’t made a first copy, or fail {alerts.failingAfter} times in a row, Rewindle tells you with a Windows notification, once for each problem. Select it to open Rewindle and see what to do.</p>
+    <p className="muted-copy">All also tells you when each backup starts and is verified. The Rewindle icon in the notification area shows a mark while something needs your attention: amber, or red when backups keep failing. The mark stays when notifications are off.</p></div>
+    <div className="setting-controls"><div className="motion-picker" role="group" aria-label="Backup alert notifications">{choices.map(choice => <button key={choice.value} className="motion-choice" aria-pressed={chosen === choice.value} onClick={() => send('setAlerts', { notify: choice.value })}>{chosen === choice.value && <motion.div className="motion-highlight" layoutId="alerts-thumb" transition={{ type: 'spring', stiffness: 440, damping: 34 }} />}<span>{choice.label}</span></button>)}</div></div></section>;
 }
 
 // What the keyboard does, said where a person looks for help (these used to be a tooltip on the footer's clock). The page handles the
 // first four itself and the desktop app handles zoom; Escape is each window's and each search field's own.
 const SHORTCUTS: { keys: React.ReactNode; does: string }[] = [
   { keys: <><kbd>Ctrl+1</kbd> to <kbd>Ctrl+4</kbd></>, does: 'Open Protection, Activity, Restore or Settings' },
-  { keys: <kbd>/</kbd>, does: 'Search the page (Activity, and Protection when it has a search box)' },
+  { keys: <kbd>Ctrl+5</kbd>, does: 'Open Guides' },
+  { keys: <kbd>/</kbd>, does: 'Search the page (Activity, the list of guides, and Protection when it has a search box)' },
   { keys: <kbd>F5</kbd>, does: 'Refresh' },
   { keys: <><kbd>Ctrl+=</kbd> and <kbd>Ctrl+-</kbd></>, does: 'Make text larger or smaller' },
   { keys: <kbd>Ctrl+0</kbd>, does: 'Return text to normal size' },
@@ -1114,7 +1157,7 @@ function ProtectionNote({ access, preview }: { access: RepositoryAccess | null; 
 }
 
 export default function App() {
-  const { state: rawState, connected, send: post, notice, dismissNotice, holdNotice } = useDashboard();
+  const { state: rawState, connected, lostAt, send: post, say, notice, dismissNotice, holdNotice } = useDashboard();
   // Every button sends through this: a command it sends once per press is not sent again while its first press waits for the host's
   // answer, and its button stays off meanwhile (see oneShot.ts). An answer lost with the link would leave a button off, so whatever is
   // waiting is forgotten when the link comes back.
@@ -1142,13 +1185,21 @@ export default function App() {
     const reason = (key: string) => offline ? 'Rewindle has stopped updating, so this is turned off for now. Try again in a moment.'
       : unreadable && !needsNoStatus.has(key) ? 'Backup status cannot be read right now. Try again once the message above clears.'
       : rawState.demo ? 'Sample data is read-only.' : 'Stop the animation preview before using this action.';
-    return { ...dated, sources: dated.sources.map(source => ({ ...source, canRemove: false })), actions: Object.fromEntries(Object.entries(dated.actions).map(([key, value]) => [key, value && locked(key) ? { ...value, enabled: false, help: reason(key) } : value])) };
+    return { ...dated, sources: dated.sources.map(source => ({ ...source, canRemove: false, canLeaveOut: false, canAcceptDrive: false })), actions: Object.fromEntries(Object.entries(dated.actions).map(([key, value]) => [key, value && locked(key) ? { ...value, enabled: false, help: reason(key) } : value])) };
   }, [rawState, connected]);
   const spoken = useAnnouncements(state, connected);
   const [page, setPage] = useState<DashboardPage>('Protection');
   const [historyView, setHistoryView] = useState<HistoryView & ActivityDateFilter>(emptyHistoryView());
   const [folderView, setFolderView] = useState<FolderView>({ query: '', unavailable: false });
+  const [guidesView, setGuidesView] = useState<GuidesView>(emptyGuidesView);
+  // A guide's link to a website is copied, like the ones in Settings: the host refuses every navigation away from the app.
+  const copyGuideLink = useCallback(async (url: string) => {
+    if (await copyText(url)) say(`Link copied. Paste it into your browser: ${url}`, false); else say(`The link couldn't be copied. It is ${url}`, true);
+  }, [say]);
   const [dismissedRunDetailsId, setDismissedRunDetailsId] = useState<string | null>(null);
+  // The Old backups counts and Turn off dialogs are the page's own; the list of old backups is open when the host says so.
+  const [cleanUpDialog, setCleanUpDialog] = useState<CleanUpDialog | null>(null);
+  const closeCleanUpDialog = useCallback(() => setCleanUpDialog(null), []);
   const scrollRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef<HTMLElement>(null);
   const previousPage = useRef<DashboardPage>('Protection');
@@ -1248,33 +1299,35 @@ export default function App() {
           return;
         }
       }
-      if (state?.sourcePicker?.open || state?.restoreFlow?.open || (state?.runDetails && dismissedRunDetailsId !== state.runDetails.id)) return;
+      if (state?.sourcePicker?.open || state?.restoreFlow?.open || cleanUpDialog || state?.retention?.review || (state?.runDetails && dismissedRunDetailsId !== state.runDetails.id)) return;
       const target = event.target;
       if (target instanceof HTMLElement && (target.matches('input, textarea, select') || target.isContentEditable)) return;
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && ['1', '2', '3', '4'].includes(event.key)) {
-        event.preventDefault(); navigate((['Protection', 'Activity', 'Restore', 'Settings'] as DashboardPage[])[Number(event.key) - 1]);
-      } else if (event.key === '/' && (page === 'Activity' || page === 'Protection')) {
-        // Protection only has a search field once it lists enough folders to need one, so without a field the key is left alone.
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && ['1', '2', '3', '4', '5'].includes(event.key)) {
+        event.preventDefault(); navigate(PAGE_KEYS[Number(event.key) - 1]);
+      } else if (event.key === '/' && (page === 'Activity' || page === 'Protection' || page === 'Guides')) {
+        // A guide that is open has no search field, and Protection only has a search field once it lists enough folders to need one, so without a field the key is left alone.
         const search = pageRef.current?.querySelector<HTMLInputElement>('.search-field input');
         if (search) { event.preventDefault(); search.focus(); }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dismissedRunDetailsId, page, send, state?.restoreFlow?.open, state?.runDetails, state?.sourcePicker?.open]);
+  }, [cleanUpDialog, dismissedRunDetailsId, page, send, state?.restoreFlow?.open, state?.retention?.review, state?.runDetails, state?.sourcePicker?.open]);
   if (!state) return <div className="connection-screen"><img src="./rewindle-icon.svg" alt="" width="48" height="48" /><OpeningLoader send={send} /><p>{(window.rewindleNative ?? window.chrome?.webview) ? 'Loading your protected folders, backup history, and backup status.' : 'Open the desktop app to connect to your backup state.'}</p></div>;
   // The toolbar button steps System, Light, Dark and round again, so it never replaces "follow Windows" with no way back; its title says
   // where the theme is and where one press takes it.
   const themeIndex = Math.max(0, THEME_STEPS.findIndex(step => step.name === state.theme)), themeNow = THEME_STEPS[themeIndex], themeNext = THEME_STEPS[(themeIndex + 1) % THEME_STEPS.length];
   const themeTitle = `Theme: ${themeNow.label}. Switch to ${themeNext.label}.`;
   const refresh = () => { send('refresh'); setRefreshing(true); window.clearTimeout(refreshTimer.current); refreshTimer.current = window.setTimeout(() => setRefreshing(false), 800); };
-  // When the figures were read, in the viewer's own clock ("Updated 14:03" or "Updated 2:03 PM"); the host's words while it retries.
-  const updatedClock = formatClock(state.updatedAt, usableLocale(state.locale)), updatedText = updatedClock ? `Updated ${updatedClock}` : state.updated;
+  // How old the status shown is, with its day ("Status from today at 14:03", "Status from yesterday at 2:05 AM"): updatedAt is when
+  // the backup service last wrote it, not when the page read it. The host's words while it retries.
+  const statusFrom = formatWhenAgo(state.updatedAt, usableLocale(state.locale)), updatedText = statusFrom ? `Status from ${statusFrom}` : state.updated;
   // Why protected controls may be off, so a dialog can say it in its own words: the link is down, the backup status cannot be read, or the animation preview is running.
   const availability: Availability = !connected ? 'offline' : state.dataError ? 'dataError' : state.preview ? 'preview' : 'ok';
   const failedClose = notice?.error ? notice.text : undefined;
   // A dialog that is open shows the notice itself, so the page's toast, which would sit unseen behind it and outlive it, stays away.
-  const dialogOpen = !!state.sourcePicker?.open || !!state.restoreFlow?.open || (!!state.runDetails && dismissedRunDetailsId !== state.runDetails.id);
+  const cleanUpOpen = !!cleanUpDialog || !!state.retention?.review;
+  const dialogOpen = !!state.sourcePicker?.open || !!state.restoreFlow?.open || cleanUpOpen || (!!state.runDetails && dismissedRunDetailsId !== state.runDetails.id);
   // The later run that put the open run right, if one did, so its details do not ask for something nothing needs.
   const detailsResolvedBy = state.runDetails && !state.runDetails.success ? resolvedRuns(state.history, verifiedBackup(state)).get(state.runDetails.id) : undefined;
   return <PendingCommands.Provider value={pending}><MotionConfig reducedMotion={state.reducedMotion ? 'always' : 'never'}><div className="app-shell">
@@ -1308,7 +1361,7 @@ export default function App() {
       transition={{ duration: state.reducedMotion ? 0 : .22, ease: [.16, 1, .3, 1] }}>
       {/* A page that fails to draw is replaced by a notice, with the sidebar and the other pages still working, and is drawn again with the next state. */}
       <ErrorBoundary scope="page" label={`${page} page`} resetKey={state} onRetry={() => send('refresh')}>
-        {page === 'Protection' ? <Protection state={state} send={send} folders={folderView} setFolders={setFolderView} stale={!connected} openRunDetails={openRunDetails} /> : page === 'Activity' ? <ActivityPage state={state} send={send} view={historyView} setView={setHistoryView} openRunDetails={openRunDetails} openRestore={() => navigate('Restore')} interactive={connected} /> : page === 'Restore' ? <RestorePage state={state} send={send} /> : <SettingsPage state={state} send={send} stale={!connected} />}
+        {page === 'Protection' ? <Protection state={state} send={send} folders={folderView} setFolders={setFolderView} stale={!connected} staleSince={lostAt} openRunDetails={openRunDetails} /> : page === 'Activity' ? <ActivityPage state={state} send={send} view={historyView} setView={setHistoryView} openRunDetails={openRunDetails} openRestore={() => navigate('Restore')} interactive={connected} /> : page === 'Restore' ? <RestorePage state={state} send={send} /> : page === 'Guides' ? <Guides view={guidesView} setView={setGuidesView} copyLink={copyGuideLink} /> : <SettingsPage state={state} send={send} openCleanUpDialog={setCleanUpDialog} stale={!connected} />}
       </ErrorBoundary>
       <footer className="app-footnote"><ProtectionNote access={repositoryAccessOf(state.repository.repositoryAccess)} preview={!!state.preview} /><span>{state.status.active ? <Shimmer>{state.preview ? 'Preview running' : 'Backup is running'}</Shimmer> : updatedText}</span></footer>
     </motion.main></AnimatePresence></div></div>
@@ -1323,6 +1376,10 @@ export default function App() {
     </ErrorBoundary>
     <ErrorBoundary scope="dialog" label="restore window" resetKey={!!state.restoreFlow?.open} onClose={() => send('restoreFlowClose')} note={failedClose}>
       <RestoreFlowModal flow={state.restoreFlow ?? null} reducedMotion={state.reducedMotion} availability={availability} send={send} notice={notice} dismissNotice={dismissNotice} holdNotice={holdNotice} locale={usableLocale(state.locale)} sources={state.sources} />
+    </ErrorBoundary>
+    <ErrorBoundary scope="dialog" label="old backups window" resetKey={cleanUpOpen} onClose={() => { closeCleanUpDialog(); if (state.retention?.review) send('retentionCloseReview'); }} note={failedClose}>
+      {state.retention && <OldBackupsDialogs retention={state.retention} open={cleanUpDialog} onClose={closeCleanUpDialog} send={send} reducedMotion={state.reducedMotion}
+        locale={usableLocale(state.locale)} leftOut={state.sources.some(source => (source.leftOut?.length ?? 0) > 0)} notice={notice} dismissNotice={dismissNotice} holdNotice={holdNotice} />}
     </ErrorBoundary>
     <ErrorBoundary scope="dialog" label="run details window" resetKey={!!state.runDetails && dismissedRunDetailsId !== state.runDetails.id} onClose={closeRunDetails}>
       <RunDetailsModal details={state.runDetails ?? null} open={!!state.runDetails && dismissedRunDetailsId !== state.runDetails.id} resolvedBy={detailsResolvedBy} reducedMotion={state.reducedMotion} send={send} notice={notice} dismissNotice={dismissNotice} holdNotice={holdNotice} onRequestClose={closeRunDetails} />

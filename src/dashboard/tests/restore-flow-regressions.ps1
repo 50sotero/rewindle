@@ -3073,17 +3073,17 @@ namespace RewindleRegression {
     function Set-RelocationStage([string]$Stage, [string]$Message) { [void]$setStage.Invoke($relocation, [object[]]@([Enum]::Parse($relocationStageType, $Stage), $Message)) }
     function Get-RelocationField([string]$Name) { return $relocationType.GetField($Name, $flags).GetValue($relocation) }
     function Get-BrushColor($Brush) { return ([System.Windows.Media.SolidColorBrush]$Brush).Color.ToString() }
-    function Get-RelocationSteps() { $items = Get-RelocationField 'stageItems'; return @('Selecting', 'Reviewing', 'WaitingForApproval', 'Copying', 'Verifying', 'Activating', 'Complete' | ForEach-Object { $items[[Enum]::Parse($relocationStageType, $_)] }) }
+    function Get-RelocationSteps() { $items = Get-RelocationField 'stageItems'; return @('Selecting', 'Reviewing', 'WaitingForApproval', 'Checking', 'Copying', 'Verifying', 'Activating', 'Complete' | ForEach-Object { $items[[Enum]::Parse($relocationStageType, $_)] }) }
     $check = [string][char]0x2713; $dot = [string][char]0x25CF; $ring = [string][char]0x25CB; $cross = [string][char]0x2715
-    Assert-True ((Get-RelocationField 'stageItems').Count -eq 7) 'the backup-location window lists a step for a failure that has not happened'
+    Assert-True ((Get-RelocationField 'stageItems').Count -eq 8) 'the backup-location window lists a step for a failure that has not happened'
     Set-RelocationStage 'Copying' 'Approval received.'
     $steps = Get-RelocationSteps
-    Assert-True ($steps[0].Text.StartsWith($check) -and $steps[2].Text.StartsWith($check) -and $steps[3].Text.StartsWith($dot) -and $steps[4].Text.StartsWith($ring)) 'the steps were not drawn as done, current and ahead'
-    Assert-True ((Get-BrushColor $steps[0].Foreground) -eq (Get-BrushColor $dialogPalette.Success) -and (Get-BrushColor $steps[4].Foreground) -eq (Get-BrushColor $dialogPalette.TextTertiary)) 'done and pending steps were not told apart by color'
+    Assert-True ($steps[0].Text.StartsWith($check) -and $steps[3].Text.StartsWith($check) -and $steps[4].Text.StartsWith($dot) -and $steps[5].Text.StartsWith($ring)) 'the steps were not drawn as done, current and ahead'
+    Assert-True ((Get-BrushColor $steps[0].Foreground) -eq (Get-BrushColor $dialogPalette.Success) -and (Get-BrushColor $steps[5].Foreground) -eq (Get-BrushColor $dialogPalette.TextTertiary)) 'done and pending steps were not told apart by color'
     Assert-True ((Get-RelocationField 'headline').Text -eq 'Copying your backups') 'the headline did not change with the step'
     Set-RelocationStage 'Failed' 'The protected repository relocation failed.'
     $steps = Get-RelocationSteps
-    Assert-True ($steps[3].Text.StartsWith($cross) -and (Get-BrushColor $steps[3].Foreground) -eq (Get-BrushColor $dialogPalette.Danger)) 'a failure was not a red cross on the step it stopped at'
+    Assert-True ($steps[4].Text.StartsWith($cross) -and (Get-BrushColor $steps[4].Foreground) -eq (Get-BrushColor $dialogPalette.Danger)) 'a failure was not a red cross on the step it stopped at'
     Assert-True ((Get-RelocationField 'stageBadge').Text -eq 'FAILED' -and (Get-BrushColor (Get-RelocationField 'stageBadge').Foreground) -eq (Get-BrushColor $dialogPalette.Danger) -and (Get-BrushColor (Get-RelocationField 'detail').Foreground) -eq (Get-BrushColor $dialogPalette.Danger)) 'a failure was not red in the badge and the message'
     Set-RelocationStage 'Complete' 'The new repository is active.'
     Assert-True (@(Get-RelocationSteps | Where-Object { -not $_.Text.StartsWith($check) }).Count -eq 0 -and (Get-BrushColor (Get-RelocationField 'stageBadge').Foreground) -eq (Get-BrushColor $dialogPalette.Success)) 'a finished relocation did not check every step in green'
@@ -3706,7 +3706,7 @@ namespace RewindleRegression {
         Set-PrivateField $retention 'retentionReviewOpen' $false
         Set-PrivateField $retention 'retentionReviewCapture' $null
 
-        # Clean-up and the Backup location card: its forecast takes away the space each recorded clean-up freed, so backups kept at a
+        # Clean-up and the Backup location card: its forecast takes away the space that recurring clean-ups freed, so backups kept at a
         # steady size by removing old ones are not "full in N weeks"; a clean-up whose freed space was not measured leaves it
         # learning, and until the clean-up records are read there is no forecast at all. Daily backups add 1 GiB each here, and
         # 50 GiB are free above the reserve: about 7 weeks, amber, when nothing was removed.
@@ -3775,12 +3775,16 @@ namespace RewindleRegression {
         Set-PrivateField $cleanSpace 'retentionView' $cleanView
         Assert-True ((Get-CleanForecast) -eq 'growing//low/forecast') ('with no clean-up recorded the forecast changed: ' + (Get-CleanForecast))
         $cleanChange = [Activator]::CreateInstance($spaceChangeType, $true)
-        Set-ObjectField $cleanChange 'FinishedUtc' $cleanStart.AddDays(7.5)
-        Set-ObjectField $cleanChange 'FreedBytes' ([long](14 * $cleanGiB))
-        # Read straight from the field: a function's empty list would reach the caller as nothing.
-        [void]$cleanView.GetType().GetField('SpaceChanges', $flags).GetValue($cleanView).Add($cleanChange)
+        Set-ObjectField $cleanChange 'FinishedUtc' $cleanStart.AddDays(3.5)
+        $laterChange = [Activator]::CreateInstance($spaceChangeType, $true)
+        Set-ObjectField $laterChange 'FinishedUtc' $cleanStart.AddDays(10.5)
+        foreach ($change in @($cleanChange, $laterChange)) {
+            Set-ObjectField $change 'FreedBytes' ([long](7 * $cleanGiB))
+            # Read straight from the field: a function's empty list would reach the caller as nothing.
+            [void]$cleanView.GetType().GetField('SpaceChanges', $flags).GetValue($cleanView).Add($change)
+        }
         Assert-True ((Get-CleanForecast) -eq 'flat/counted/ok/') ('backups kept the same size by clean-up were still filling the drive: ' + (Get-CleanForecast))
-        Set-ObjectField $cleanChange 'FreedBytes' ([long](7 * $cleanGiB))
+        foreach ($change in @($cleanChange, $laterChange)) { Set-ObjectField $change 'FreedBytes' ([long](3.5 * $cleanGiB)) }
         $halfGrowth = Invoke-Private $cleanSpace 'BuildWebSpaceState'
         Assert-True ([string]$halfGrowth['forecast']['state'] -eq 'growing' -and [long]$halfGrowth['forecast']['weeklyBytes'] -eq [long](3.5 * $cleanGiB) -and [int]$halfGrowth['forecast']['weeksRounded'] -eq 14 -and [string]$halfGrowth['level'] -eq 'ok') ('the forecast did not take away half the growth: ' + $halfGrowth['forecast']['weeklyBytes'])
         Set-ObjectField $cleanChange 'FreedBytes' ([long]-1)

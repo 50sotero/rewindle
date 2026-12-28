@@ -24,6 +24,8 @@ const STATE_WORDS: Record<ListedPhase['state'], string> = { completed: 'done', s
  * it is. Only an installer that ended without a result line (it was stopped) gets guidance of the wizard's own.
  */
 export function describeOutcome(operation: OperationState): string[] {
+  // The host says when the installer never ran; its message already says that nothing was changed.
+  if (operation.finished?.nothingChanged) return [];
   const reached = new Set(operation.phases.map(phase => phase.phase));
   const changed = ['payload', 'canary', 'credential', 'repository', 'recovery_key', 'permissions', 'tasks', 'dashboard', 'verification'].some(phase => reached.has(phase));
   const lines: string[] = [];
@@ -89,7 +91,7 @@ export function OperationView({ wizard, operation }: { wizard: Wizard; operation
       {!failed && operation.stage === 'elevating' && (
         <div className="stage-card is-waiting">
           <span className="stage-shield"><ShieldIcon size={22} /></span>
-          <div><strong>Waiting for your permission</strong><p>Choose <strong>Yes</strong> in the Windows prompt. If it asks for a password, use the one for the account you’re signed in with. If you don’t see the prompt, look for a flashing shield on the taskbar.</p></div>
+          <div><strong>Waiting for your permission</strong><p>Choose <strong>Yes</strong> in the Windows prompt. If it asks for a name and password, use the account you’re signed in with: Rewindle can’t be set up with another one. If you don’t see the prompt, look for a flashing shield on the taskbar.</p></div>
         </div>
       )}
 
@@ -142,11 +144,12 @@ function FailureNotice({ wizard, operation, onCopy, copied }: { wizard: Wizard; 
   const finished = operation.finished!;
   const uninstall = operation.operation === 'uninstall';
   if (finished.outcome === 'cancelled') {
-    const declined = /permission|declin|uac/i.test(finished.message) || operation.phases.length === 0;
+    // The host's words for a declined Windows prompt; cancelling while Setup still checks the choices says it was cancelled.
+    const declined = /permission|declin|uac/i.test(finished.message);
     return (
       <Callout tone="info" icon={<ShieldAlert size={18} aria-hidden="true" />} title={declined ? 'Windows permission wasn’t given' : 'Setup was cancelled'}>
-        <p>Nothing on this PC was changed.</p>
-        <p>{uninstall ? 'To remove Rewindle,' : 'To install Rewindle,'} choose <strong>Try again</strong> and select <strong>Yes</strong> when Windows asks.</p>
+        <p>{wizard.removed && !uninstall ? 'Rewindle was already removed, so backups are off until Setup finishes.' : 'Nothing on this PC was changed.'}</p>
+        <p>{uninstall ? 'To remove Rewindle,' : 'To install Rewindle,'} choose <strong>Try again</strong>{declined ? <> and select <strong>Yes</strong> when Windows asks</> : ' when you’re ready'}.</p>
       </Callout>
     );
   }
@@ -155,15 +158,25 @@ function FailureNotice({ wizard, operation, onCopy, copied }: { wizard: Wizard; 
   // Backups at the chosen location that don't match what Setup recorded, or the choice made, or that have a password this PC doesn't
   // have: trying again would end the same way, so the next step is another location.
   const mismatch = leadsToAnotherLocation(operation.result?.error?.code);
+  // Two of those are answered by the recovery key of the backups there, which is given under Backup location.
+  const wrongKey = operation.result?.error?.code === 'recovery_key_rejected';
+  const noPasswordHere = operation.result?.error?.code === 'repository_password_unavailable';
   return (
     <Callout tone="error" title="What went wrong">
       <p className="failure-message">{message}</p>
       {notes.map(note => <p key={note}>{note}</p>)}
+      {wizard.removed && !uninstall && <p>Rewindle was removed before this install, so backups are off until Setup finishes.</p>}
+      {uninstall && operation.phases.some(phase => phase.phase === 'tasks' && phase.state === 'completed') && (
+        <p>The scheduled backups were already removed, so backups are off until Rewindle is installed again.</p>
+      )}
       {uninstall
         ? <p>Your backups were not touched. Try again, or remove Rewindle from Settings › Apps › Installed apps.</p>
         : mismatch
           ? <p>Choose <strong>Back to review</strong>, then change the backup location.</p>
-          : <p>Choose <strong>Try again</strong>, or <strong>Back to review</strong> to change your choices.</p>}
+          : wrongKey
+            ? <p>Choose <strong>Back to review</strong>, then give Setup the right recovery key under <strong>Backup location</strong>.</p>
+            : <p>Choose <strong>Try again</strong>, or <strong>Back to review</strong> to change your choices.</p>}
+      {!uninstall && noPasswordHere && <p>If you have the recovery key of those backups, give it to Setup under <strong>Backup location</strong> instead, and install again.</p>}
       <div className="callout-actions">
         <Button size="sm" onClick={onCopy}><Copy size={13} aria-hidden="true" />{copied ? 'Copied' : 'Copy details'}</Button>
         <button type="button" className="text-link" onClick={() => wizard.openLink('issues')}>Report the problem (opens GitHub)</button>

@@ -25,6 +25,11 @@ namespace Rewindle.Setup
         public string Schedule;
         public bool Vss = true;
         public bool StartBackup;
+        // The person gave the recovery key of the backups in Repository. The bridge adds its password, which is never an argument,
+        // and whoever runs the installer writes it to the file RecoveryKeyFile names.
+        public bool UseRecoveryKey;
+        public string RecoveryPassword;
+        public string RecoveryKeyFile;
     }
 
     // One line of the installer's progress file.
@@ -36,6 +41,8 @@ namespace Rewindle.Setup
         public bool IsResult;
         public bool ResultOk;
         public string ResultErrorMessage;
+        public string ResultErrorCode;
+        public string ResultErrorDetail;
         public string RecoveryKeyPath;
         // True or false as the installer worked it out, null when it could not say (or there is no key). Only false stops a copy.
         public bool? RecoveryKeyReadableByUser;
@@ -231,6 +238,9 @@ namespace Rewindle.Setup
             bool? start = Json.Bool(raw, "startBackup");
             inputs.StartBackup = start.HasValue && start.Value;
 
+            bool? useKey = Json.Bool(raw, "useRecoveryKey");
+            inputs.UseRecoveryKey = useKey.HasValue && useKey.Value;
+
             if (forInstall)
             {
                 if (inputs.Repository == null)
@@ -290,6 +300,12 @@ namespace Rewindle.Setup
             {
                 arguments.Add("-RepositoryAccess");
                 arguments.Add(inputs.RepositoryAccess);
+            }
+            // A fact about the backups there, not a choice about new ones: every plan carries it once it is given.
+            if (inputs.RecoveryKeyFile != null)
+            {
+                arguments.Add("-RecoveryKeyFile");
+                arguments.Add(inputs.RecoveryKeyFile);
             }
             if (inputs.Sources.Count > 0)
             {
@@ -428,6 +444,8 @@ namespace Rewindle.Setup
                 if (failure != null)
                 {
                     line.ResultErrorMessage = Json.String(failure, "message", 2048);
+                    line.ResultErrorCode = Json.String(failure, "code", 128);
+                    line.ResultErrorDetail = Json.String(failure, "detail", 8192);
                 }
                 line.RecoveryKeyPath = Json.String(line.Fields, "recovery_key_path", MaximumPathLength);
                 line.RecoveryKeyReadableByUser = Json.Bool(line.Fields, "recovery_key_readable_by_user");

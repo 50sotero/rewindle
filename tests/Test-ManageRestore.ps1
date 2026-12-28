@@ -200,13 +200,13 @@ public static class FakeRestic {
       if (!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("RESTIC_PASSWORD")) || args.Contains("--insecure-no-password")) {
         string root = Path.GetFullPath(source); string drive = root.Substring(0, 1).ToUpperInvariant();
         string tail = root.Substring(2).Replace('\\', '/').Trim('/'); string prefix = "/" + drive + "/" + tail;
-        Console.WriteLine("{\"name\":\"canary.txt\",\"type\":\"file\",\"path\":\"" + Escape(prefix + "/canary.txt") + "\",\"size\":7}");
-        Console.WriteLine("{\"name\":\"live.txt\",\"type\":\"file\",\"path\":\"" + Escape(prefix + "/live.txt") + "\",\"size\":21}");
-        Console.WriteLine("{\"name\":\"notes.txt\",\"type\":\"file\",\"path\":\"" + Escape(prefix + "/notes.txt") + "\",\"size\":14}");
+        Console.WriteLine("{\"message_type\":\"node\",\"name\":\"canary.txt\",\"type\":\"file\",\"path\":\"" + Escape(prefix + "/canary.txt") + "\",\"size\":7}");
+        Console.WriteLine("{\"message_type\":\"node\",\"name\":\"live.txt\",\"type\":\"file\",\"path\":\"" + Escape(prefix + "/live.txt") + "\",\"size\":21}");
+        Console.WriteLine("{\"message_type\":\"node\",\"name\":\"notes.txt\",\"type\":\"file\",\"path\":\"" + Escape(prefix + "/notes.txt") + "\",\"size\":14}");
         return 0;
       }
-      Console.WriteLine("{\"name\":\"documents\",\"type\":\"dir\",\"path\":\"/documents\"}");
-      Console.WriteLine("{\"name\":\"notes.txt\",\"type\":\"file\",\"path\":\"/notes.txt\",\"size\":42}");
+      Console.WriteLine("{\"message_type\":\"node\",\"name\":\"documents\",\"type\":\"dir\",\"path\":\"/documents\"}");
+      Console.WriteLine("{\"message_type\":\"node\",\"name\":\"notes.txt\",\"type\":\"file\",\"path\":\"/notes.txt\",\"size\":42}");
       return 0;
     }
     if (args.Contains("restore")) {

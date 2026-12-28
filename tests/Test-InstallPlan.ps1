@@ -398,7 +398,7 @@ try {
         Assert-True ($allowedFields -contains $finding.field) "finding $($finding.code) names a documented field"
         Assert-True ($finding.code -cmatch '^[a-z][a-z0-9_]*$') "finding code $($finding.code) is a snake_case identifier"
     }
-    Assert-Equal @('repository', 'storage_mode', 'repository_access', 'existing_repository_access', 'drivefs_my_drive_root', 'sources', 'canary_source', 'schedule', 'vss', 'minimum_free_bytes', 'estimated_source_bytes') @($plan.resolved.PSObject.Properties.Name) 'resolved properties'
+    Assert-Equal @('repository', 'storage_mode', 'repository_access', 'existing_repository_access', 'drivefs_my_drive_root', 'sources', 'canary_source', 'schedule', 'vss', 'minimum_free_bytes', 'estimated_source_bytes', 'left_out') @($plan.resolved.PSObject.Properties.Name) 'resolved properties'
     Assert-Equal $goodRepository $plan.resolved.repository 'resolved repository'
     Assert-Equal 'local_ntfs' $plan.resolved.storage_mode 'resolved storage mode'
     Assert-Equal 'password' $plan.resolved.repository_access 'a new backup location with nothing asked for resolves to a password'
@@ -426,7 +426,7 @@ try {
     Assert-True ($environment.dotnet_framework_48 -is [bool]) 'dotnet_framework_48 is a boolean'
     Assert-True ($environment.elevated -eq $isElevated) 'elevated reports the real elevation of the process'
     Assert-True ($null -eq $environment.webview2 -or $environment.webview2 -cmatch '^\d+(\.\d+){1,3}$') 'webview2 is a version or null'
-    Assert-Equal @('rewindle', 'legacy_personal_edition', 'kept_repository', 'kept_repository_access') @($environment.existing_install.PSObject.Properties.Name) 'existing_install properties'
+    Assert-Equal @('rewindle', 'legacy_personal_edition', 'kept_repository', 'kept_repository_access', 'previous_choices', 'unfinished_change') @($environment.existing_install.PSObject.Properties.Name) 'existing_install properties'
     Assert-True ($null -eq $environment.existing_install.rewindle) 'a fresh fixture has no Rewindle installation'
     Assert-True ($environment.existing_install.legacy_personal_edition -eq $false) 'a fresh fixture has no legacy edition'
     Assert-True ($null -eq $environment.existing_install.kept_repository) 'a fresh fixture has no backups kept from an earlier installation'
@@ -1927,7 +1927,7 @@ ConvertTo-Json -InputObject $result -Depth 4 -Compress
 
     # Backups recorded as having a password, in a folder that holds backups, with no stored password on this PC: they can't be
     # continued, and the plan and the preflight (which both run this) say so before anything is changed.
-    $unavailableText = "The backups in this location have a password that Rewindle doesn't have on this PC, so Setup can't continue them. Choose another location for new backups. You can still restore files from these backups with their recovery key."
+    $unavailableText = "The backups in this location have a password that Rewindle doesn't have on this PC. To carry on with them, give Setup their recovery key. Without it, choose another location for new backups."
     Assert-Equal $unavailableText (Get-PasswordUnavailableMessage) 'the words for backups whose password is not on this PC'
     function Resolve-AccessFinding {
         param($Given, [bool]$Initialized)
@@ -2125,7 +2125,7 @@ ConvertTo-Json -InputObject $result -Depth 4 -Compress
     $finding = $(try { & $mapExit 7 } catch { Get-InstallFinding -ErrorRecord $_ })
     Assert-Equal @($passwordNotHere, $false) @($finding.message, $finding.console.Contains('Restic')) 'exit 7 says the words for backups whose password is not on this PC, and the console line has none of the program''s'
     Assert-Equal $true ($null -eq (& $mapExit 0)) 'initializer exit 0 is no refusal'
-    foreach ($exit in @(1, 2, 3, 8, 20, 21, 22, 255)) {
+    foreach ($exit in @(1, 2, 3, 20, 21, 22, 255)) {
         $failure = $(try { & $mapExit $exit } catch { $_ })
         Assert-True ($null -eq (Get-InstallFinding -ErrorRecord $failure) -and $failure.Exception.Message -ceq "Repository initialization failed with exit code $exit.") "initializer exit $exit is an unclassified failure of the phase that was running"
     }
@@ -2277,6 +2277,10 @@ ConvertTo-Json -InputObject $result -Depth 4 -Compress
         $Schedule = '02:00'
         $useVss = $true
         $SkipDashboard = $false
+        $scheduleChoices = [ordered]@{
+            days = $null; enabled = $true; start_when_available = $true; wake_to_run = $true
+            allow_start_on_batteries = $true; stop_if_going_on_batteries = $false
+        }
         $script:repositoryAccessMode = $Mode
         return (Invoke-ConsoleScript -Action { Write-InstallSummary })
     }
@@ -2396,7 +2400,7 @@ ConvertTo-Json -InputObject $result -Depth 4 -Compress
 
     # The stored password is not on this PC (a new PC, or the state folder moved aside): a plan says so, before anything changes,
     # when the choice is a password and the backups already in the folder are recorded with one. Nothing else is refused.
-    $unavailableMessage = "The backups in this location have a password that Rewindle doesn't have on this PC, so Setup can't continue them. Choose another location for new backups. You can still restore files from these backups with their recovery key."
+    $unavailableMessage = "The backups in this location have a password that Rewindle doesn't have on this PC. To carry on with them, give Setup their recovery key. Without it, choose another location for new backups."
     foreach ($case in @(
         @('recorded with a password, nothing asked', $withBackups, @()),
         @('recorded with a password, a password asked for', $withBackups, @('-RepositoryAccess', 'password')),
@@ -2436,7 +2440,8 @@ ConvertTo-Json -InputObject $result -Depth 4 -Compress
     $shown = Show-Plan $run
     Assert-True ($shown.Errors -cnotcontains 'recovery_key_stale') 'while it is not known whether the backups have a password a recovery key left behind is not held against the install'
     $run = Get-AccessPlan -Repository $withBackups -RootsSet $staleRoots
-    Assert-PlanError $run 'recovery_key_stale' 'environment' 'a stale recovery key beside backups recorded with a password'
+    Assert-PlanError $run 'repository_password_unavailable' 'repository' 'a left-over recovery key beside backups recorded with a password'
+    Assert-True ((Show-Plan $run).Errors -cnotcontains 'recovery_key_stale') 'their recovery key is asked for, so the left-over one is not held against the install'
     $run = Get-AccessPlan -Repository $withoutBackups -RootsSet $staleRoots
     $shown = Show-Plan $run
     Assert-True ($shown.Errors -cnotcontains 'recovery_key_stale') 'a stale recovery key beside backups recorded without a password is nothing'
@@ -2751,10 +2756,12 @@ ConvertTo-Json -InputObject $result -Depth 4 -Compress
         Assert-True (([string]$lines[2].error.message).StartsWith($expectedStart)) "$label : with program files left the words of the phase come first"
     }
     # The whole path of the case that was found: a backup folder that exists, an initializer that failed for a reason nothing
-    # classified (the program files copy, the Google Drive check, free space), and backups without a password.
+    # classified (the program files copy, the Google Drive check), and backups without a password. What was there before
+    # says nothing about how far this run got, so it stays the repository phase.
     $failedRepository = Join-Path $workspace 'failed-initializer\Backups'
     Write-Text -Path (Join-Path $failedRepository 'config') -Text 'a restic repository config'
     $repositoryPath = $failedRepository
+    $script:repositoryPreviouslyInitialized = $true
     foreach ($mode in @('no_password')) {
         $script:repositoryAccessMode = $mode
         $script:FeedResultWritten = $false
@@ -2767,10 +2774,11 @@ ConvertTo-Json -InputObject $result -Depth 4 -Compress
         $lines = @([IO.File]::ReadAllLines($path) | ForEach-Object { $_ | ConvertFrom-Json })
         $failedPhase = @($lines | Where-Object { $_.type -eq 'phase' -and $_.state -eq 'failed' })
         Assert-Equal 1 $failedPhase.Count 'one phase failed'
-        Assert-Equal @('recovery_key', 'Saving the recovery tools', 'recovery_key_failed') @($failedPhase[0].phase, $failedPhase[0].title, $lines[-1].error.code) 'with backups already in the folder and no password, the phase that failed is saving the recovery tools'
-        Assert-Equal 'Setup could not save the recovery tools. Setup undid its changes. Backups it had already created were kept.' $lines[-1].error.message 'and its message says so, without a recovery key'
+        Assert-Equal @('repository', 'Creating the backup location', 'repository_initialization_failed') @($failedPhase[0].phase, $failedPhase[0].title, $lines[-1].error.code) 'with backups already in the folder and no password, the phase that failed is the repository'
+        Assert-Equal 'Setup could not carry on with the backups already in this location. Setup undid its changes. Backups it had already created were kept.' $lines[-1].error.message 'and its message says so, without a recovery key'
         Assert-Equal $lines[-1].error.message $failedPhase[0].detail 'the failed phase and the result agree'
     }
+    $script:repositoryPreviouslyInitialized = $false
     $script:repositoryAccessMode = $null
 
     # The facts about a recovery key: none for backups without a password, whatever an earlier installation left behind.

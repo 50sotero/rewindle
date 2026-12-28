@@ -71,6 +71,32 @@ namespace ResticBackuper.Dashboard
             return count < 0 ? "\u2014" : count.ToString("N0", CultureInfo.CurrentCulture);
         }
 
+        // What a run that failed with drive_cache_low_space says about the disk, from status.json "failure_details" (cache_drive,
+        // free_bytes, required_bytes). The sentence stands without the figures when a record doesn't hold them.
+        public static string DescribeDriveCacheSpace(IDictionary<string, object> details)
+        {
+            object value;
+            string drive = details != null && details.TryGetValue("cache_drive", out value) ? value as string : null;
+            long free = ReadByteCount(details, "free_bytes");
+            long required = ReadByteCount(details, "required_bytes");
+            return (drive != null && drive.Length == 2 && char.IsLetter(drive[0]) && drive[1] == ':'
+                    ? "Drive " + drive + " on this PC"
+                    : "This PC\u2019s own drive")
+                + ", where Google Drive for desktop keeps its cache, doesn\u2019t have enough free space"
+                + (free >= 0 && required >= 0 ? " (" + FormatBytes(free) + " free, " + FormatBytes(required) + " needed)" : string.Empty)
+                + ".";
+        }
+
+        private static long ReadByteCount(IDictionary<string, object> details, string name)
+        {
+            object value;
+            if (details == null || !details.TryGetValue(name, out value) || !(value is int || value is long))
+            {
+                return -1;
+            }
+            return Convert.ToInt64(value, CultureInfo.InvariantCulture);
+        }
+
         // What a backup found compared with the previous backup of the same folders ("312 new, 41 changed, 12,040 unchanged"):
         // always all three, in that order, or nothing when any of them is not known.
         public static string FormatChanges(long filesNew, long filesChanged, long filesUnmodified)
@@ -111,6 +137,9 @@ namespace ResticBackuper.Dashboard
         public long FilesNew { get; set; }
         public long FilesChanged { get; set; }
         public long FilesUnmodified { get; set; }
+
+        // This backup changed far more than usual and was held for the person to look at.
+        public bool UnusualChanges { get; set; }
 
         public RunMetricView()
         {
@@ -202,6 +231,9 @@ namespace ResticBackuper.Dashboard
         public bool IsStatusUnavailable { get; set; }
         public bool IsSuccess { get; set; }
         public bool IsCancelled { get; set; }
+        // What the latest verified backup lacks because the names end in a dot or a space: how many, and the first paths.
+        public long NamesLeftOutCount { get; set; }
+        public IList<string> NamesLeftOut { get; set; }
         public bool HasMaintenanceHold { get; set; }
         public bool AnomalyReviewAcknowledged { get; set; }
         public bool NeedsAnomalyReview
@@ -209,6 +241,12 @@ namespace ResticBackuper.Dashboard
             get { return HasMaintenanceHold && !AnomalyReviewAcknowledged; }
         }
         public string MaintenanceHoldDetail { get; set; }
+        // The backup whose unusual changes are waiting: the run shown, or an earlier one when later backups have run since.
+        public string ReviewRunId { get; set; }
+        public string ReviewSnapshotId { get; set; }
+        public bool ReviewIsEarlierRun { get; set; }
+        // The last backup before the changes that are waiting, when the record of them names one.
+        public string ReviewBeforeSnapshotId { get; set; }
         public string CancelOutcome { get; set; }
         public double Percent { get; set; }
         public bool ProgressIsEstimated { get; set; }
@@ -226,6 +264,28 @@ namespace ResticBackuper.Dashboard
         public int PhaseIndex { get; set; }
         public string PhaseLabel { get; set; }
         public DateTime LastUpdatedLocal { get; set; }
+        // When the run shown started, or null when the status doesn't say.
+        public DateTime? StartedUtc { get; set; }
+        // The run failed because the backup drive or folder wasn't there.
+        public bool FailedForMissingDrive
+        {
+            get
+            {
+                return IsFailure &&
+                    (FailureCode == "repository_storage_unavailable" ||
+                        FailureCode == "volume_identity_mismatch" ||
+                        FailureCode == "repository_missing");
+            }
+        }
+        // The run is checking the backup location, which can take hours and reports no progress while it works.
+        public bool IsCheckingBackups
+        {
+            get
+            {
+                return string.Equals(StateKey, "checking_repository", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(StateKey, "checking_data_subset", StringComparison.OrdinalIgnoreCase);
+            }
+        }
         public DateTime? LastVerifiedFinishedUtc { get; set; }
         // What the backups take on the backup location after the latest verified backup, or -1 when nothing recorded it (see
         // TelemetryReader.ReadBackupsBytes). Estimated: worked out from Google Drive's count before that backup plus what it saved.
@@ -260,8 +320,11 @@ namespace ResticBackuper.Dashboard
             SnapshotId = string.Empty;
             CancelOutcome = string.Empty;
             MaintenanceHoldDetail = string.Empty;
+            ReviewRunId = string.Empty;
+            ReviewSnapshotId = string.Empty;
             BackupsBytes = -1;
             FailureCode = string.Empty;
+            NamesLeftOut = new List<string>();
             OffsiteStatus = new OffsiteStatusView();
             History = new List<RunMetricView>();
             HistoryTruncated = false;
@@ -337,6 +400,9 @@ namespace ResticBackuper.Dashboard
         // running one, is more than TelemetryReader.OffsiteCheckOverdueAfter old. The check runs every night, so this is no
         // longer a wait: a check that fails never writes a result, and this is how it shows. The kind stays the same.
         public bool CheckOverdue { get; internal set; }
+        // True when the Google Drive check was set up but its task is gone or turned off (the kind is then StatusUnavailable), so
+        // nothing checks the copy until it is scheduled again.
+        public bool CheckNotScheduled { get; internal set; }
         // The provider the off-site evidence comes from ("Google Drive" for a direct My Drive proof), or empty when no
         // evidence names one. The page names a provider only when this does.
         public string ProviderLabel { get; internal set; }
@@ -420,6 +486,7 @@ namespace ResticBackuper.Dashboard
         private readonly string statusPath;
         private readonly string dryRunLatestPath;
         private readonly string lastSuccessPath;
+        private readonly string pendingAnomalyPath;
         private readonly string anomalyAcknowledgementPath;
         private readonly string protectedOffsiteStatusPath;
         private readonly string directCloudVerificationPath;
@@ -459,6 +526,10 @@ namespace ResticBackuper.Dashboard
         private JsonReadResult lastGoodStatus;
         private long lastGoodStatusTimestamp;
 
+        // Whether the nightly Google Drive check is scheduled (false only when it was set up and its task is gone or turned off),
+        // or null when that can't be told. Only the dashboard sets it; without it no scheduled task is read.
+        internal Func<bool?> CloudCheckScheduled { get; set; }
+
         public TelemetryReader(string stateDirectory, bool allowPersistence)
             : this(stateDirectory, allowPersistence, null)
         {
@@ -482,6 +553,7 @@ namespace ResticBackuper.Dashboard
             this.statusPath = Path.Combine(this.stateDirectory, "status.json");
             this.dryRunLatestPath = Path.Combine(this.stateDirectory, "dry-run-latest.json");
             this.lastSuccessPath = Path.Combine(this.stateDirectory, "last-success.json");
+            this.pendingAnomalyPath = Path.Combine(this.stateDirectory, PendingAnomalyReviewName);
             this.anomalyAcknowledgementPath = Path.Combine(
                 this.stateDirectory,
                 "anomaly-acknowledgement.json");
@@ -562,16 +634,26 @@ namespace ResticBackuper.Dashboard
                 }
 
                 TelemetrySnapshot snapshot = BuildSnapshot(statusRead, dryRunRead);
+                historyChanged |= RecordInterruptedRuns(snapshot, statusRead.Document);
                 snapshot.OffsiteStatus = BuildOffsiteStatus(
                     offsiteStatusRead,
                     offsiteFailureRead,
-                    statusRead.Document,
+                    StoppedBeforeStart(statusRead.Document) ? null : statusRead.Document,
                     lastSuccessRead.Document);
+                IDictionary<string, object> acknowledgement =
+                    TrustedAcknowledgement(anomalyAcknowledgementRead.Document);
                 ApplyAnomalyAcknowledgement(
                     snapshot,
                     statusRead.Document,
                     lastSuccessRead,
-                    anomalyAcknowledgementRead.Document);
+                    acknowledgement);
+                JsonReadResult pendingRead = ReadJsonObject(pendingAnomalyPath);
+                ApplyPendingAnomalyReview(
+                    snapshot,
+                    pendingRead,
+                    lastSuccessRead.Document,
+                    acknowledgement);
+                historyChanged |= MarkUnusualChanges(pendingRead.Document);
                 DateTime lastVerifiedFinishedUtc;
                 snapshot.LastVerifiedFinishedUtc = TryReadLastVerifiedFinishedUtc(
                     lastSuccessRead.Document,
@@ -582,6 +664,9 @@ namespace ResticBackuper.Dashboard
                 snapshot.BackupsBytes = ReadBackupsBytes(lastSuccessRead.Document, out backupsBytesEstimated);
                 snapshot.BackupsBytesEstimated = backupsBytesEstimated;
                 snapshot.EngineBackupRange = TryReadEngineBackupRange(lastSuccessRead.Document);
+                IList<string> namesLeftOut;
+                snapshot.NamesLeftOutCount = ReadNamesLeftOut(lastSuccessRead.Document, out namesLeftOut);
+                snapshot.NamesLeftOut = namesLeftOut;
                 snapshot.History = BuildHistoryViews();
                 snapshot.HistoryTruncated = historyTruncated;
 
@@ -1074,6 +1159,80 @@ namespace ResticBackuper.Dashboard
             IDictionary<string, object> currentStatus,
             IDictionary<string, object> lastSuccess)
         {
+            SourceConfiguration plan = ReadInstalledPlan();
+            // Backups moved off Google Drive have no Google Drive copy: what an earlier check left says nothing about them.
+            if (plan != null && plan.RepositoryDeclaredLocal)
+            {
+                return new OffsiteStatusView();
+            }
+            bool? checkScheduled = plan != null
+                && string.Equals(plan.RepositoryStorageMode, DriveFsStorageMode, StringComparison.Ordinal)
+                && CloudCheckScheduled != null
+                    ? CloudCheckScheduled()
+                    : null;
+            if (checkScheduled == false)
+            {
+                return CheckNotScheduledStatus(read);
+            }
+            OffsiteStatusView status = BuildOffsiteEvidenceStatus(read, failureRead, currentStatus, lastSuccess);
+            // A scheduled check that has left neither a proof nor a failure record is set up, not missing.
+            return checkScheduled == true && status.Kind == OffsiteStatusKind.NotConfigured
+                ? FirstCheckStatus()
+                : status;
+        }
+
+        // A check that is set up and has no result yet waits for its first run. The list of its assets says when it was set up,
+        // so a first result that never comes is overdue as a later one is.
+        private OffsiteStatusView FirstCheckStatus()
+        {
+            OffsiteStatusView result = new OffsiteStatusView();
+            result.Kind = OffsiteStatusKind.Stale;
+            result.ProviderLabel = DriveFsProviderLabel;
+            result.StatusLabel = "The Google Drive copy is waiting for its first check";
+            result.StatusDetail = "Rewindle checks it every night, and the first result appears here.";
+            JsonReadResult assets = ReadJsonObject(
+                EngineProfile.Current.CloudVerificationAssetsManifestPath(),
+                MaximumOffsiteJsonLength);
+            DateTime setUpUtc;
+            if (assets.Document != null
+                && TryGetUtc(assets.Document, "created_utc", out setUpUtc)
+                && IsOffsiteCheckOverdue(setUpUtc))
+            {
+                result.CheckOverdue = true;
+                result.StatusLabel = "The Google Drive copy hasn\u2019t been checked yet";
+                result.StatusDetail = "The check was set up on " + FormatOffsiteTime(setUpUtc)
+                    + ", and none has worked since.\n" + OffsiteCheckOverdueNextStep;
+            }
+            return result;
+        }
+
+        // Whatever an earlier check left, nothing checks the copy until the task is back.
+        private static OffsiteStatusView CheckNotScheduledStatus(JsonReadResult proofRead)
+        {
+            OffsiteStatusView result = new OffsiteStatusView();
+            result.Kind = OffsiteStatusKind.StatusUnavailable;
+            result.CheckNotScheduled = true;
+            result.ProviderLabel = DriveFsProviderLabel;
+            result.StatusLabel = "The Google Drive check isn\u2019t scheduled";
+            result.StatusDetail = "Nothing checks the copy in Google Drive, so a problem with it would go unnoticed.";
+            DateTime verifiedUtc;
+            if (proofRead.Document != null && TryGetUtc(proofRead.Document, "verified_utc", out verifiedUtc))
+            {
+                result.StatusDetail += " The last check that worked was on " + FormatOffsiteTime(verifiedUtc) + ".";
+                result.LastUpdatedLocal = verifiedUtc.ToLocalTime();
+            }
+            result.NextStep = EngineProfile.Current.ReinstallAdvice()
+                + " That schedules the check again. If it still isn\u2019t scheduled, set the check up again as Rewindle\u2019s "
+                + "guide to Google Drive describes.";
+            return result;
+        }
+
+        private OffsiteStatusView BuildOffsiteEvidenceStatus(
+            JsonReadResult read,
+            JsonReadResult failureRead,
+            IDictionary<string, object> currentStatus,
+            IDictionary<string, object> lastSuccess)
+        {
             // A check that failed after the last one that worked is what the card is about, whatever the proof still says.
             OffsiteStatusView failed = BuildOffsiteFailureStatus(read, failureRead);
             if (failed != null)
@@ -1315,10 +1474,10 @@ namespace ResticBackuper.Dashboard
                 && cloudObjectsWithIds == files
                 && GetBool(document, "repository_identity_verified", false)
                 && GetBool(document, "exact_file_inventory_verified", false)
-                && GetBool(
-                    document,
-                    "path_case_size_md5_sha256_verified",
-                    false)
+                // A check run before it went by Restic's content names, and the earlier personal edition's check, record
+                // the flag under the older name.
+                && (GetBool(document, "path_case_size_sha256_verified", false)
+                    || GetBool(document, "path_case_size_md5_sha256_verified", false))
                 && !string.IsNullOrEmpty(inventoryFingerprint)
                 && !string.IsNullOrEmpty(cloudInventoryHash)
                 && !string.IsNullOrEmpty(backupConfigHash);
@@ -1374,7 +1533,11 @@ namespace ResticBackuper.Dashboard
                 return result;
             }
 
+            // The check goes by the last verified backup. The backup in status.json is compared only when that run is a verified
+            // one too: a run that saved a backup and then failed its own checks, or was stopped, leaves that backup's ID there, and
+            // no later check moves to it.
             DateTime lastSuccessFinishedUtc;
+            DateTime currentVerifiedUtc;
             if (!TryReadLastVerifiedFinishedUtc(
                     lastSuccess,
                     out lastSuccessFinishedUtc)
@@ -1385,7 +1548,9 @@ namespace ResticBackuper.Dashboard
                     localRepository,
                     repositoryId,
                     snapshotId,
-                    true))
+                    true)
+                || (TryReadLastVerifiedFinishedUtc(currentStatus, out currentVerifiedUtc)
+                    && CanonicalSnapshotId(GetString(currentStatus, "snapshot_id", string.Empty)) != snapshotId))
             {
                 return StaleOffsiteStatus(
                     result,
@@ -1657,6 +1822,19 @@ namespace ResticBackuper.Dashboard
             }
         }
 
+        // The installed backup plan, or null when it cannot be read.
+        private static SourceConfiguration ReadInstalledPlan()
+        {
+            try
+            {
+                return SourceConfiguration.Load();
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
         // The repository's path below the My Drive root, with forward slashes, or an empty string when the
         // repository is not strictly below that root or the relative path has an empty, "." or ".." part.
         private static string CloudPathForLocalRepository(
@@ -1727,15 +1905,9 @@ namespace ResticBackuper.Dashboard
             {
                 return false;
             }
-            if (!requireSnapshot)
-            {
-                string currentSnapshot = CanonicalSnapshotId(
-                    GetString(document, "snapshot_id", string.Empty));
-                return string.IsNullOrEmpty(currentSnapshot)
-                    || currentSnapshot == snapshotId;
-            }
-            return CanonicalSnapshotId(
-                GetString(document, "snapshot_id", string.Empty)) == snapshotId;
+            return !requireSnapshot
+                || CanonicalSnapshotId(
+                    GetString(document, "snapshot_id", string.Empty)) == snapshotId;
         }
 
         private static bool TryGetJsonInteger(
@@ -1973,6 +2145,20 @@ namespace ResticBackuper.Dashboard
             return snapshot;
         }
 
+        // An acknowledgement silences the warning about unusual changes, so it counts only when nothing running as the
+        // person could have written it. The legacy personal edition's helper leaves its record for the person to change.
+        private IDictionary<string, object> TrustedAcknowledgement(IDictionary<string, object> acknowledgement)
+        {
+            if (acknowledgement == null)
+            {
+                return null;
+            }
+            return !EngineProfile.Current.ProtectsAcknowledgements ||
+                ElevatedRequestSecurity.IsAdminOnlyWritableRecord(anomalyAcknowledgementPath)
+                ? acknowledgement
+                : null;
+        }
+
         private static void ApplyAnomalyAcknowledgement(
             TelemetrySnapshot snapshot,
             IDictionary<string, object> status,
@@ -2027,10 +2213,155 @@ namespace ResticBackuper.Dashboard
             {
                 return;
             }
+            ShowAsReviewed(snapshot);
+        }
+
+        internal const string PendingAnomalyReviewName = "anomaly-pending.json";
+        internal const string PendingAnomalyReviewSchema = "ResticBackuper.PendingAnomalyReview.v1";
+
+        // A run that stopped before it could begin (a missing program file, a setting that can't be read) is a failed run, but
+        // says nothing about where the backups are or how they are set up.
+        private static bool StoppedBeforeStart(IDictionary<string, object> status)
+        {
+            return status != null && GetBool(status, "stopped_before_start", false);
+        }
+
+        // Unusual changes stay a question until the person confirms them. The backup keeps its own record of them
+        // (anomaly-pending.json), so a later backup, which compares itself with the changed files and finds nothing
+        // unusual, does not make the warning go away.
+        private static void ApplyPendingAnomalyReview(
+            TelemetrySnapshot snapshot,
+            JsonReadResult pendingRead,
+            IDictionary<string, object> lastSuccess,
+            IDictionary<string, object> acknowledgement)
+        {
+            IDictionary<string, object> pending = pendingRead == null ? null : pendingRead.Document;
+            if (snapshot == null || pending == null || lastSuccess == null
+                || GetString(pending, "schema", string.Empty) != PendingAnomalyReviewSchema
+                || GetLong(pending, "schema_version", 0) != 1
+                || GetString(pending, "plan_id", string.Empty) != GetString(lastSuccess, "plan_id", string.Empty)
+                || GetString(pending, "repository_id", string.Empty) != GetString(lastSuccess, "repository_id", string.Empty))
+            {
+                return;
+            }
+            string runId = GetString(pending, "run_id", string.Empty);
+            string snapshotId = GetString(pending, "snapshot_id", string.Empty);
+            if (runId.Length == 0 || snapshotId.Length == 0)
+            {
+                return;
+            }
+
+            bool confirmed = acknowledgement != null
+                && GetString(acknowledgement, "schema", string.Empty) == EngineProfile.Current.AnomalyReviewSchema
+                && GetString(acknowledgement, "decision", string.Empty) == "approved"
+                && GetCollection(acknowledgement, "scope").Any(item => EngineProfile.Current.IsAnomalyReviewScope(
+                    Convert.ToString(item, CultureInfo.InvariantCulture)))
+                && GetString(acknowledgement, "plan_id", string.Empty) == GetString(pending, "plan_id", string.Empty)
+                && GetString(acknowledgement, "repository_id", string.Empty)
+                    == GetString(pending, "repository_id", string.Empty)
+                && ((GetString(acknowledgement, "run_id", string.Empty) == runId
+                        && GetString(acknowledgement, "snapshot_id", string.Empty) == snapshotId)
+                    || (!string.IsNullOrEmpty(pendingRead.Sha256)
+                        && GetString(acknowledgement, "backup_evidence_sha256", string.Empty) == pendingRead.Sha256));
+            if (confirmed)
+            {
+                if (snapshot.HasMaintenanceHold && snapshot.RunId == runId && !snapshot.AnomalyReviewAcknowledged)
+                {
+                    ShowAsReviewed(snapshot);
+                }
+                return;
+            }
+
+            bool earlier = runId != GetString(lastSuccess, "run_id", string.Empty);
+            snapshot.HasMaintenanceHold = true;
+            snapshot.AnomalyReviewAcknowledged = false;
+            snapshot.ReviewRunId = runId;
+            snapshot.ReviewSnapshotId = snapshotId;
+            snapshot.ReviewIsEarlierRun = earlier;
+            snapshot.ReviewBeforeSnapshotId = GetString(GetDictionary(pending, "before"), "snapshot_id", string.Empty);
+            snapshot.MaintenanceHoldDetail = BuildChangeAnomalyDetail(pending, earlier);
+            // A backup that is running or failed, and a check-only run, keep saying so; the review stays on offer beside them.
+            if (snapshot.StateKey == "success" || snapshot.StateKey == "success_unchanged")
+            {
+                snapshot.StatusLabel = "Backup verified \u2014 review changes";
+                snapshot.StatusDetail = snapshot.MaintenanceHoldDetail;
+                snapshot.PhaseLabel = "Review changes";
+            }
+        }
+
+        private static void ShowAsReviewed(TelemetrySnapshot snapshot)
+        {
             snapshot.AnomalyReviewAcknowledged = true;
             snapshot.StatusLabel = EngineProfile.Current.AnomalyReview.StatusLabel;
             snapshot.StatusDetail = EngineProfile.Current.AnomalyReview.StatusDetail;
             snapshot.PhaseLabel = "Reviewed";
+        }
+
+        // A backup that was cut short (a shutdown, a power cut) never writes a result. Once it is judged interrupted it is
+        // listed as that; a result written for the same run replaces it, and a run that turns out to be alive takes it back.
+        private bool RecordInterruptedRuns(
+            TelemetrySnapshot snapshot,
+            IDictionary<string, object> status)
+        {
+            if (status == null)
+            {
+                return false;
+            }
+            bool changed = false;
+            // The backup after a cut-short one names it (interrupted_run), for a dashboard that wasn't open to see it. It
+            // carries no counts, so a run this history already has is left as it was recorded.
+            IDictionary<string, object> before = GetDictionary(status, "interrupted_run");
+            string beforeId = CleanIdentifier(GetString(before, "run_id", string.Empty), 100);
+            DateTime startedUtc;
+            DateTime lastUpdateUtc;
+            if (before != null && TryGetUtc(before, "started_utc", out startedUtc)
+                && !historyRecords.Any(item => item.TypeKey == "backup"
+                    && string.Equals(item.RunId, beforeId, StringComparison.OrdinalIgnoreCase)))
+            {
+                changed |= RecordInterrupted(before, TryGetUtc(before, "last_update_utc", out lastUpdateUtc)
+                    ? (lastUpdateUtc - startedUtc).TotalSeconds
+                    : 0);
+            }
+            if (snapshot.StateKey == "interrupted")
+            {
+                changed |= RecordInterrupted(status, snapshot.Elapsed.TotalSeconds);
+            }
+            else if (snapshot.IsActive)
+            {
+                changed |= historyRecords.RemoveAll(item => item.TypeKey == "backup" && item.StateKey == "interrupted"
+                    && string.Equals(item.RunId, snapshot.RunId, StringComparison.OrdinalIgnoreCase)) > 0;
+            }
+            return changed;
+        }
+
+        private bool RecordInterrupted(IDictionary<string, object> document, double seconds)
+        {
+            RunMetricRecord metric = CreateMetric(document, "backup", "interrupted", false);
+            if (metric == null || historyRecords.Any(item => item.TypeKey == "backup" && item.StateKey != "interrupted"
+                && string.Equals(item.RunId, metric.RunId, StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+            metric.DurationSeconds = Clamp(seconds, 0, MaximumEtaSeconds * 2);
+            metric.FinishedUtc = metric.StartedUtc.AddSeconds(metric.DurationSeconds);
+            return UpsertMetric(metric);
+        }
+
+        // The run whose changes are waiting keeps its mark in Activity, also when its own status was never read here.
+        private bool MarkUnusualChanges(IDictionary<string, object> pending)
+        {
+            string runId = pending == null ? string.Empty : GetString(pending, "run_id", string.Empty);
+            bool changed = false;
+            foreach (RunMetricRecord record in historyRecords)
+            {
+                if (runId.Length > 0 && record.TypeKey == "backup" && !record.UnusualChanges
+                    && string.Equals(record.RunId, runId, StringComparison.OrdinalIgnoreCase))
+                {
+                    record.UnusualChanges = true;
+                    changed = true;
+                }
+            }
+            return changed;
         }
 
         private TelemetrySnapshot BuildBackupSnapshot(
@@ -2181,7 +2512,7 @@ namespace ResticBackuper.Dashboard
             snapshot.HasMaintenanceHold = terminalSuccess
                 && GetBool(document, "maintenance_hold", false);
             snapshot.MaintenanceHoldDetail = snapshot.HasMaintenanceHold
-                ? BuildChangeAnomalyDetail(document)
+                ? BuildChangeAnomalyDetail(document, false)
                 : string.Empty;
             snapshot.CancelOutcome = CleanIdentifier(
                 GetString(document, "cancel_outcome", string.Empty),
@@ -2202,9 +2533,12 @@ namespace ResticBackuper.Dashboard
             snapshot.PhaseLabel = phase.PhaseLabel;
             snapshot.LastUpdatedLocal = ToLocalOrNow(lastWriteUtc);
             snapshot.RunId = GetString(document, "run_id", string.Empty);
+            snapshot.StartedUtc = hasStarted ? startedUtc : (DateTime?)null;
             snapshot.SnapshotId = GetString(document, "snapshot_id", string.Empty);
             if (snapshot.HasMaintenanceHold)
             {
+                snapshot.ReviewRunId = snapshot.RunId;
+                snapshot.ReviewSnapshotId = snapshot.SnapshotId;
                 snapshot.StatusLabel = "Backup verified — review changes";
                 snapshot.PhaseLabel = "Review changes";
             }
@@ -2301,7 +2635,9 @@ namespace ResticBackuper.Dashboard
                 // informational, so a record without it reads as a backup with a password, as it always has.
                 string described = DescribeFailureCode(
                     GetString(document, "failure_code", string.Empty),
-                    SourceConfiguration.ReadRepositoryAccess(document));
+                    SourceConfiguration.ReadRepositoryAccess(document),
+                    EngineProfile.Current.OffersCleanUp(GetString(document, "repository_storage_mode", "local_ntfs")),
+                    GetDictionary(document, "failure_details"));
                 if (described.Length > 0)
                 {
                     return described;
@@ -2326,6 +2662,22 @@ namespace ResticBackuper.Dashboard
             {
                 return "Getting ready: opening the backup location and listing your protected folders.";
             }
+            if (snapshot.StateKey == "checking_repository_storage")
+            {
+                return "Checking that the backup drive and folder are ready.";
+            }
+            if (snapshot.StateKey == "preflighting_sources")
+            {
+                return "Checking your protected folders before reading them.";
+            }
+            if (snapshot.StateKey == "authenticating_repository")
+            {
+                return "Opening your backups before reading your files.";
+            }
+            if (snapshot.StateKey == "verifying_repository_storage")
+            {
+                return "Checking the saved backup once more.";
+            }
             if (snapshot.StateKey == "verifying_snapshot")
             {
                 return "Making sure the new backup was saved correctly.";
@@ -2349,25 +2701,46 @@ namespace ResticBackuper.Dashboard
         // sentence never depends on an exception's own text, which can name a path. Each says what happened and, where the person can do
         // something about it, what. Empty for a code this version does not know; the run's recorded failure stays in its details.
         // repositoryAccess is how the run's backups are opened ("password", "no_password", or null when not known): only a backup with
-        // a password has anything to unlock, so every other value gets the words that claim nothing about one.
-        private static string DescribeFailureCode(string code, string repositoryAccess)
+        // a password has anything to unlock, so every other value gets the words that claim nothing about one. offersCleanUp is
+        // whether Old backups can make room on this run's backup location.
+        private static string DescribeFailureCode(string code, string repositoryAccess, bool offersCleanUp,
+            IDictionary<string, object> details)
         {
             switch ((code ?? string.Empty).Trim().ToLowerInvariant())
             {
                 case "source_data_unreadable":
-                    return "Some files couldn\u2019t be read (a program may have had them open), so this backup is incomplete. The next backup tries again.";
+                    return "Some files couldn\u2019t be read (a program may have had them open), so this backup is incomplete. The next backup tries again." +
+                        (EngineProfile.Current.LeavesItemsOut
+                            ? " If a file can never be read, you can leave it out with Leave something out\u2026 on Protection."
+                            : string.Empty);
                 case "repository_low_space":
-                    return "The backup drive doesn\u2019t have enough free space. Free up some space on it by removing other files (never anything inside the backup folder), then try again.";
+                    return offersCleanUp
+                        ? "The backup drive doesn\u2019t have enough free space. Free up some space on it by removing other files (never anything inside the backup folder), or remove old backups under Old backups in Settings, then try again."
+                        : "The backup drive doesn\u2019t have enough free space. Free up some space on it by removing other files (never anything inside the backup folder), then try again.";
                 case "volume_identity_mismatch":
                     return "The drive that holds your backups is not the one Rewindle expects. Plug in the original backup drive.";
                 case "repository_storage_unavailable":
-                    return "Rewindle couldn\u2019t reach the backup location. Check that the backup drive is plugged in, then try again.";
+                    return "Rewindle couldn\u2019t reach the backup location. Check that the backup drive is plugged in (for Google Drive, that Google Drive for desktop is running and signed in), then try again.";
                 case "source_preflight_failed":
                     return "One of the protected folders couldn\u2019t be opened. Check that each protected folder still exists.";
+                case "source_folder_is_link":
+                    return "A protected folder, or a folder above it, is now a link to another place, so nothing was backed up. Rewindle doesn\u2019t back up through links.";
+                case "source_volume_mismatch":
+                    return "A protected folder is on a different drive than before (the drive was replaced or reformatted, or another one has its letter), so nothing was backed up. On Protection, choose This is the new drive, or plug the original drive back in.";
+                case "source_whole_drive":
+                    return "A whole drive is protected, and some folders on it can\u2019t be opened (Windows keeps folders there that no backup can read), so nothing was backed up. On Protection, stop backing up the drive, then add the folders on it instead.";
+                case "source_online_only":
+                    return "Some files in your protected folders are only in the cloud (OneDrive or a similar app), so nothing was backed up. In that app, choose Always keep on this device for them, then try again.";
+                case "drive_cache_low_space":
+                    return TelemetryFormat.DescribeDriveCacheSpace(details) + " Free up space on it, then try again. Your backup location doesn\u2019t need changing.";
                 case "repository_authentication_failed":
                     if (!string.Equals(repositoryAccess, "password", StringComparison.Ordinal))
                         return "Rewindle couldn\u2019t open your backups, so the backup stopped before it began. Check that the backup drive or Google Drive folder is connected, then try again. Your earlier backups are not affected.";
                     return "Rewindle couldn\u2019t unlock the backup location, so the backup stopped before it began. Your earlier backups are not affected.";
+                case "repository_locked":
+                    return "The backups were locked, so this backup couldn\u2019t finish. Another task may still be using them, or one that was cut off left its lock behind. The next backup tries again.";
+                case "repository_open_failed":
+                    return "Rewindle couldn\u2019t open your backups, so the backup stopped before it began. Check that the backup drive or Google Drive folder is connected, then try again. Your earlier backups are not affected.";
                 case "repository_access_mismatch":
                     return "These backups now ask for a password that Rewindle doesn\u2019t have, usually because they were changed outside Rewindle. Rewindle can\u2019t carry on with them. To keep backing up, start new backups in another place.";
                 case "restic_backup_failed":
@@ -2386,13 +2759,28 @@ namespace ResticBackuper.Dashboard
                     return "The backup stopped because of an unexpected problem. Your earlier backups are not affected.";
                 case "cooperative_cancellation_failed":
                     return "Rewindle couldn\u2019t stop the backup cleanly, so it ended without a result. Your earlier backups are not affected.";
+                case "repository_missing":
+                    return "Rewindle couldn\u2019t find your backups where they belong. If their folder was renamed or moved, put it back, then try again.";
+                case "state_low_space":
+                    return "The drive where Rewindle keeps its working files is almost full. Free up some space on it, then try again.";
+                case "program_file_missing":
+                    return "A file Rewindle needs is missing, so the backup couldn\u2019t start. Antivirus software sometimes removes one. "
+                        + EngineProfile.Current.ReinstallAdvice();
+                case "configuration_unavailable":
+                    return "Rewindle couldn\u2019t get its backup settings ready, so the backup didn\u2019t start. Check that your drives are connected and unlocked, then try again.";
+                case "unfinished_change":
+                    return "An earlier change to your backup setup was cut short, so backups wait until it is repaired. Choose the repair Rewindle offers, or save a problem report in Settings.";
+                case "unfinished_folder_change":
+                    return "A change to your protected folders was cut short, so backups wait until it is repaired. Choose Repair interrupted folder change on Protection.";
                 default:
                     return string.Empty;
             }
         }
 
+        // `earlier` says the backup the changes were found in is not the latest one.
         private static string BuildChangeAnomalyDetail(
-            IDictionary<string, object> document)
+            IDictionary<string, object> document,
+            bool earlier)
         {
             IDictionary<string, object> anomaly = GetDictionary(document, "change_anomaly");
             IDictionary<string, object> measurements = GetDictionary(anomaly, "measurements");
@@ -2418,8 +2806,17 @@ namespace ResticBackuper.Dashboard
             string measurementsText = evidence.Count == 0
                 ? "an unusually large number of changes"
                 : string.Join(", ", evidence.Take(3).ToArray());
-            return "This backup was saved and checked, but much more changed than usual (" + measurementsText + ")."
-                + EngineProfile.Current.AnomalyReview.HoldDetailSuffix;
+            DateTime finishedUtc;
+            string subject = !earlier ? "This backup"
+                : TryGetUtc(document, "finished_utc", out finishedUtc)
+                    ? "The backup of " + FormatOffsiteTime(finishedUtc)
+                    : "An earlier backup";
+            DateTime beforeUtc;
+            string lastBefore = TryGetUtc(GetDictionary(document, "before"), "finished_utc", out beforeUtc)
+                ? " The last backup before these changes finished " + FormatOffsiteTime(beforeUtc) + "."
+                : string.Empty;
+            return subject + " was saved and checked, but much more changed than usual (" + measurementsText + ")."
+                + lastBefore + EngineProfile.Current.AnomalyReview.HoldDetailSuffix;
         }
 
         private static string BuildSourceFingerprint(IDictionary<string, object> document)
@@ -2969,7 +3366,8 @@ namespace ResticBackuper.Dashboard
                 && left.SourceFingerprint == right.SourceFingerprint
                 && left.FilesNew == right.FilesNew
                 && left.FilesChanged == right.FilesChanged
-                && left.FilesUnmodified == right.FilesUnmodified;
+                && left.FilesUnmodified == right.FilesUnmodified
+                && left.UnusualChanges == right.UnusualChanges;
         }
 
         private RunMetricRecord CreateBackupMetric(IDictionary<string, object> document)
@@ -3053,6 +3451,8 @@ namespace ResticBackuper.Dashboard
                 metric.FilesChanged = filesChanged;
                 metric.FilesUnmodified = filesUnmodified;
             }
+            metric.UnusualChanges = string.Equals(typeKey, "backup", StringComparison.Ordinal)
+                && GetBool(document, "maintenance_hold", false);
             return metric;
         }
 
@@ -3078,7 +3478,8 @@ namespace ResticBackuper.Dashboard
                     FinishedUtc = item.FinishedUtc,
                     FilesNew = item.FilesNew,
                     FilesChanged = item.FilesChanged,
-                    FilesUnmodified = item.FilesUnmodified
+                    FilesUnmodified = item.FilesUnmodified,
+                    UnusualChanges = item.UnusualChanges
                 })
                 .ToList();
         }
@@ -3103,6 +3504,8 @@ namespace ResticBackuper.Dashboard
                     return "Cancelled";
                 case "cancel_failed":
                     return "Cancellation failed";
+                case "interrupted":
+                    return "Interrupted";
                 default:
                     return state;
             }
@@ -3163,6 +3566,10 @@ namespace ResticBackuper.Dashboard
                 value["files_new"] = metric.FilesNew;
                 value["files_changed"] = metric.FilesChanged;
                 value["files_unmodified"] = metric.FilesUnmodified;
+            }
+            if (metric.UnusualChanges)
+            {
+                value["unusual_changes"] = true;
             }
             return value;
         }
@@ -3239,6 +3646,7 @@ namespace ResticBackuper.Dashboard
                     metric.FilesChanged = filesChanged;
                     metric.FilesUnmodified = filesUnmodified;
                 }
+                metric.UnusualChanges = GetBool(value, "unusual_changes", false);
                 result.Add(metric);
             }
             preservedHistoryRecords = preserved;
@@ -3834,6 +4242,24 @@ namespace ResticBackuper.Dashboard
             return TryGetUtc(document, "finished_utc", out finishedUtc);
         }
 
+        // Restic can't read a name that ends in a dot or a space. A verified backup records what it lacks for that reason
+        // (unreadable_names in last-success.json, written by backup.py): the count, zero when none, and the first paths.
+        private static long ReadNamesLeftOut(IDictionary<string, object> lastSuccess, out IList<string> paths)
+        {
+            paths = new List<string>();
+            DateTime verifiedUtc;
+            if (!TryReadLastVerifiedFinishedUtc(lastSuccess, out verifiedUtc))
+            {
+                return 0;
+            }
+            IDictionary<string, object> record = GetDictionary(lastSuccess, "unreadable_names");
+            foreach (string path in GetCollection(record, "samples").OfType<string>().Take(20))
+            {
+                paths.Add(path);
+            }
+            return Math.Max(0, GetLong(record, "count", 0));
+        }
+
         // How far back the backups go, as the backup service counted them during the last verified backup (snapshot_inventory in
         // last-success.json, written by backup.py; the earlier personal edition does not write it). Bound to the plan and backup
         // location that verified backup names. Null for anything that is not exactly that record: it is only ever shown.
@@ -4353,6 +4779,7 @@ namespace ResticBackuper.Dashboard
         public long FilesNew { get; set; }
         public long FilesChanged { get; set; }
         public long FilesUnmodified { get; set; }
+        public bool UnusualChanges { get; set; }
 
         public RunMetricRecord()
         {

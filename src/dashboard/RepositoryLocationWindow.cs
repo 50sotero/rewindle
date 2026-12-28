@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Threading.Tasks;
@@ -17,6 +18,7 @@ namespace ResticBackuper.Dashboard
         Selecting,
         Reviewing,
         WaitingForApproval,
+        Checking,
         Copying,
         Verifying,
         Activating,
@@ -33,6 +35,7 @@ namespace ResticBackuper.Dashboard
             RepositoryLocationStage.Selecting,
             RepositoryLocationStage.Reviewing,
             RepositoryLocationStage.WaitingForApproval,
+            RepositoryLocationStage.Checking,
             RepositoryLocationStage.Copying,
             RepositoryLocationStage.Verifying,
             RepositoryLocationStage.Activating,
@@ -51,6 +54,7 @@ namespace ResticBackuper.Dashboard
         private TextBlock capacityValue;
         private TextBlock progressMetrics;
         private TextBlock closeNotice;
+        private TextBlock safetyText;
         private ProgressBar progressBar;
         private Button chooseButton;
         private Button primaryButton;
@@ -58,11 +62,26 @@ namespace ResticBackuper.Dashboard
         private string selectedRepository;
         private bool operationStarted;
         private int estimateGeneration;
+        // The folder chosen is the current backup folder, on the same drive under a new letter: nothing is copied.
+        private bool reconnecting;
         private RepositoryLocationStage? animatedStage;
         // The last step that was not a failure, which is the one a failure is drawn on.
         private RepositoryLocationStage lastProgressStage = RepositoryLocationStage.Selecting;
 
         internal bool RepositoryChanged { get; private set; }
+
+        internal bool Reconnected { get; private set; }
+
+        // The only folder the protected manager accepts for backups kept in Google Drive for desktop.
+        private const string MyDriveRoot = @"G:\My Drive";
+
+        private const string CopySafetyText =
+            "Your backups are copied, checked, and only then used. " +
+            "The current location is kept as it is. This does not start a backup.";
+
+        private const string ReconnectSafetyText =
+            "Nothing is copied. Rewindle checks that this is your backup folder, then uses it. " +
+            "This does not start a backup.";
 
         internal RepositoryLocationWindow(
             SourceConfiguration configuration,
@@ -172,6 +191,7 @@ namespace ResticBackuper.Dashboard
             AddStage(stages, RepositoryLocationStage.Selecting, "Selecting");
             AddStage(stages, RepositoryLocationStage.Reviewing, "Reviewing");
             AddStage(stages, RepositoryLocationStage.WaitingForApproval, "Waiting for approval");
+            AddStage(stages, RepositoryLocationStage.Checking, "Checking");
             AddStage(stages, RepositoryLocationStage.Copying, "Copying");
             AddStage(stages, RepositoryLocationStage.Verifying, "Verifying");
             AddStage(stages, RepositoryLocationStage.Activating, "Activating");
@@ -210,9 +230,8 @@ namespace ResticBackuper.Dashboard
             safety.CornerRadius = new CornerRadius(8);
             safety.Padding = new Thickness(12, 10, 12, 10);
             safety.Margin = new Thickness(0, 16, 0, 0);
-            TextBlock safetyText = new TextBlock();
-            safetyText.Text = "The repository is copied, verified, and only then activated. " +
-                "The old repository is kept untouched for recovery. This does not start a backup.";
+            safetyText = new TextBlock();
+            safetyText.Text = CopySafetyText;
             safetyText.FontSize = 12;
             safetyText.Foreground = palette.SafetyText;
             safetyText.TextWrapping = TextWrapping.Wrap;
@@ -230,7 +249,7 @@ namespace ResticBackuper.Dashboard
             progressBar.Background = palette.ProgressTrack;
             progressBar.Visibility = Visibility.Collapsed;
             progressBar.Margin = new Thickness(0, 18, 0, 0);
-            AutomationProperties.SetName(progressBar, "Repository relocation progress");
+            AutomationProperties.SetName(progressBar, "Backup location change progress");
             AutomationProperties.SetHelpText(
                 progressBar,
                 "Progress for the protected copy, verification, and activation steps.");
@@ -268,7 +287,7 @@ namespace ResticBackuper.Dashboard
             AutomationProperties.SetAutomationId(chooseButton, "ChooseRepositoryFolderButton");
             AutomationProperties.SetHelpText(
                 chooseButton,
-                "Choose the exact folder that will contain the copied Restic repository.");
+                "Choose the folder that will hold your backups.");
             actions.Children.Add(chooseButton);
 
             closeButton = CreateButton("Cancel", false);
@@ -287,7 +306,7 @@ namespace ResticBackuper.Dashboard
             AutomationProperties.SetAutomationId(primaryButton, "ConfirmRepositoryRelocationButton");
             AutomationProperties.SetHelpText(
                 primaryButton,
-                "Copy, verify, and activate the reviewed repository location. Windows approval is required.");
+                "Copy, check, and use the reviewed backup location. Windows approval is required.");
             Grid.SetColumn(primaryButton, 3);
             actions.Children.Add(primaryButton);
             Grid.SetRow(actions, 4);
@@ -330,9 +349,9 @@ namespace ResticBackuper.Dashboard
             item.Text = "○  " + label;
             item.FontSize = 12;
             item.Foreground = palette.TextTertiary;
-            item.Margin = new Thickness(0, stageItems.Count == 0 ? 0 : 10, 0, 0);
+            item.Margin = new Thickness(0, stageItems.Count == 0 ? 0 : 7, 0, 0);
             stageItems[stage] = item;
-            AutomationProperties.SetName(item, "Repository relocation stage " + StageLabel(stage));
+            AutomationProperties.SetName(item, "Backup location change step " + StageLabel(stage));
             parent.Children.Add(item);
         }
 
@@ -386,7 +405,7 @@ namespace ResticBackuper.Dashboard
             }
             SetStage(
                 RepositoryLocationStage.Selecting,
-                "Select the exact folder that should contain the Restic repository.");
+                "Select the folder that should hold your backups.");
             string picked;
             try
             {
@@ -398,7 +417,7 @@ namespace ResticBackuper.Dashboard
                     new WindowInteropHelper(this).Handle,
                     "Choose the new backup location",
                     "Use this folder",
-                    "Choose the new Restic backup repository folder");
+                    "Choose the folder for your backups");
             }
             catch (Exception error)
             {
@@ -415,7 +434,7 @@ namespace ResticBackuper.Dashboard
             {
                 if (string.IsNullOrWhiteSpace(selectedRepository))
                 {
-                    detail.Text = "No folder selected. Your current repository is unchanged.";
+                    detail.Text = "No folder selected. Your backup location is unchanged.";
                 }
                 else
                 {
@@ -435,15 +454,18 @@ namespace ResticBackuper.Dashboard
                 string current = RepositoryManagerLauncher.CanonicalizeRepository(configuration.RepositoryPath);
                 if (string.Equals(canonical, current, StringComparison.OrdinalIgnoreCase))
                 {
-                    throw new InvalidOperationException("This is already the active repository.");
+                    throw new InvalidOperationException("This is already your backup location.");
                 }
-                string currentPrefix = current + Path.DirectorySeparatorChar;
-                string newPrefix = canonical + Path.DirectorySeparatorChar;
-                if (canonical.StartsWith(currentPrefix, StringComparison.OrdinalIgnoreCase) ||
-                    current.StartsWith(newPrefix, StringComparison.OrdinalIgnoreCase))
+                // In Google Drive the backups need a folder that does not exist yet, which the folder picker can't
+                // give: a new one inside the chosen folder is proposed, and shown before anything happens.
+                if (IsInMyDrive(canonical))
+                {
+                    canonical = ProposeDriveFolder(canonical);
+                }
+                if (Contains(current, canonical) || Contains(canonical, current))
                 {
                     throw new InvalidOperationException(
-                        "The new and current repositories cannot contain one another.");
+                        "The new and current backup locations can't be inside each other. Choose a separate folder.");
                 }
             }
             catch (Exception error)
@@ -462,23 +484,38 @@ namespace ResticBackuper.Dashboard
             primaryButton.IsEnabled = false;
             // The folder button stays available while the size is measured, which can take a while on a large repository.
             // Choosing again starts a new check, and the generation below makes this one's late answer count for nothing.
+            reconnecting = false;
+            safetyText.Text = CopySafetyText;
             SetStage(
                 RepositoryLocationStage.Reviewing,
-                "Review the destination. Nothing changes until you approve the protected copy.");
+                "Review the new location. Nothing changes until you approve it.");
             int generation = ++estimateGeneration;
-            capacityValue.Text = "Calculating repository size and available space…";
+            capacityValue.Text = "Checking the folder and the space it needs…";
             capacityValue.Foreground = palette.TextSecondary;
             ShowEstimateProgress();
             string destination = canonical;
             StorageEstimate estimate = await Task.Run(delegate
             {
-                return StorageEstimate.Measure(configuration.RepositoryPath, destination);
+                return StorageEstimate.Measure(configuration, destination);
             });
             if (generation != estimateGeneration || operationStarted)
             {
                 return;
             }
             HideEstimateProgress();
+            if (estimate.Refusal != null)
+            {
+                RejectDestination(estimate.Refusal);
+                return;
+            }
+            reconnecting = estimate.Reconnect;
+            if (reconnecting)
+            {
+                safetyText.Text = ReconnectSafetyText;
+                SetStage(
+                    RepositoryLocationStage.Reviewing,
+                    "This is your backup folder, on the same drive under a new letter.");
+            }
             capacityValue.Text = estimate.DisplayText;
             capacityValue.Foreground = estimate.InsufficientSpace
                 ? palette.Danger
@@ -487,7 +524,7 @@ namespace ResticBackuper.Dashboard
                 primaryButton,
                 estimate.InsufficientSpace
                     ? "More space required"
-                    : "Copy and use this location");
+                    : reconnecting ? "Use this folder" : "Copy and use this location");
             primaryButton.IsEnabled = !estimate.InsufficientSpace;
         }
 
@@ -498,6 +535,8 @@ namespace ResticBackuper.Dashboard
             // A size check still running for the earlier pick must not come back and enable the copy for it.
             estimateGeneration++;
             selectedRepository = null;
+            reconnecting = false;
+            safetyText.Text = CopySafetyText;
             newPathValue.Text = "No folder selected";
             newPathValue.ToolTip = null;
             capacityValue.Text = "Storage estimate appears after you choose a folder.";
@@ -523,7 +562,7 @@ namespace ResticBackuper.Dashboard
             {
                 return;
             }
-            AutomationProperties.SetName(progressBar, "Measuring repository size");
+            AutomationProperties.SetName(progressBar, "Measuring your backups");
             progressBar.Visibility = Visibility.Visible;
             DashboardVisualStyle.SetBusy(progressBar, true);
         }
@@ -566,7 +605,7 @@ namespace ResticBackuper.Dashboard
             chooseButton.IsEnabled = false;
             primaryButton.IsEnabled = false;
             closeButton.IsEnabled = false;
-            AutomationProperties.SetName(progressBar, "Repository relocation progress");
+            AutomationProperties.SetName(progressBar, "Backup location change progress");
             progressBar.Visibility = Visibility.Visible;
             DashboardVisualStyle.SetBusy(progressBar, true);
             DashboardVisualStyle.Reveal(
@@ -578,7 +617,9 @@ namespace ResticBackuper.Dashboard
             progressMetrics.Text = "Waiting for Windows approval. No backup will start.";
             SetStage(
                 RepositoryLocationStage.WaitingForApproval,
-                "Approve the protected repository copy in the Windows prompt.");
+                reconnecting
+                    ? "Approve the change in the Windows prompt."
+                    : "Approve the protected copy of your backups in the Windows prompt.");
 
             RepositoryManagerResult result;
             try
@@ -594,9 +635,11 @@ namespace ResticBackuper.Dashboard
                                 new Action(delegate
                                 {
                                     SetStage(
-                                        RepositoryLocationStage.Copying,
-                                        "Approval received. Preparing the verified copy.");
-                                    progressMetrics.Text = "Preparing repository copy…";
+                                        RepositoryLocationStage.Checking,
+                                        reconnecting
+                                            ? "Approval received. Checking your backup folder."
+                                            : "Approval received. Checking your backups.");
+                                    progressMetrics.Text = reconnecting ? "Checking your backup folder…" : "Checking your backups…";
                                 }),
                                 DispatcherPriority.Background);
                         },
@@ -625,7 +668,7 @@ namespace ResticBackuper.Dashboard
                 primaryButton.IsEnabled = true;
                 SetStage(
                     RepositoryLocationStage.Reviewing,
-                    "Windows approval was cancelled. The active repository was not changed.");
+                    "Windows approval was cancelled. Your backup location was not changed.");
                 return;
             }
 
@@ -636,7 +679,8 @@ namespace ResticBackuper.Dashboard
                 independentlyRead != null &&
                 result.OldRepositoryRetained &&
                 !string.IsNullOrWhiteSpace(result.OldRepository) &&
-                Directory.Exists(result.OldRepository) &&
+                // A move keeps the old folder; a new drive letter leaves no folder at the old one.
+                (result.Reconnected || Directory.Exists(result.OldRepository)) &&
                 string.Equals(result.PlanId, configuration.PlanId, StringComparison.Ordinal) &&
                 string.Equals(independentlyRead.PlanId, configuration.PlanId, StringComparison.Ordinal) &&
                 result.PreviousConfigGeneration == configuration.ConfigGeneration &&
@@ -650,12 +694,17 @@ namespace ResticBackuper.Dashboard
             if (independentlyVerified)
             {
                 RepositoryChanged = true;
+                Reconnected = result.Reconnected;
                 DashboardVisualStyle.SetBusy(progressBar, false);
                 DashboardVisualStyle.AnimateProgressValue(progressBar, 100);
-                progressMetrics.Text = "Repository verified and active. The previous repository was retained.";
+                progressMetrics.Text = result.Reconnected
+                    ? "Your backups are where they were, under the drive's new letter."
+                    : "Your backups are checked and in use. The old location was kept.";
                 SetStage(
                     RepositoryLocationStage.Complete,
-                    "The new repository is active. The old copy remains untouched for recovery.");
+                    result.Reconnected
+                        ? "Rewindle now uses your backup folder under its new drive letter."
+                        : "The new location is in use. The old copy remains untouched for recovery.");
                 SetButtonLabel(primaryButton, "Done");
                 primaryButton.IsEnabled = true;
                 primaryButton.Click -= OnPrimaryClick;
@@ -666,14 +715,14 @@ namespace ResticBackuper.Dashboard
 
             string failure = !result.Succeeded
                 ? result.ErrorMessage
-                : "The protected configuration did not independently confirm the new location.";
+                : "Rewindle could not confirm the new location on its own.";
             DashboardVisualStyle.SetBusy(progressBar, false);
             DashboardVisualStyle.AnimateProgressValue(progressBar, 0);
-            progressMetrics.Text = "No destination activation was accepted by the dashboard.";
+            progressMetrics.Text = "The new location was not put into use.";
             SetStage(
                 RepositoryLocationStage.Failed,
                 string.IsNullOrWhiteSpace(failure)
-                    ? "The protected repository relocation failed."
+                    ? "The backup location change failed."
                     : failure);
             chooseButton.IsEnabled = true;
             SetButtonLabel(primaryButton, "Try again");
@@ -689,7 +738,11 @@ namespace ResticBackuper.Dashboard
             RepositoryLocationStage stage = RepositoryLocationStage.Copying;
             string message = string.IsNullOrWhiteSpace(progress.Message) ? null : progress.Message;
             string headlineText = null;
-            if (string.Equals(progress.Stage, "verifying", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(progress.Stage, "preflight", StringComparison.OrdinalIgnoreCase))
+            {
+                stage = RepositoryLocationStage.Checking;
+            }
+            else if (string.Equals(progress.Stage, "verifying", StringComparison.OrdinalIgnoreCase))
             {
                 stage = RepositoryLocationStage.Verifying;
             }
@@ -706,7 +759,8 @@ namespace ResticBackuper.Dashboard
                     ? lastProgressStage
                     : RepositoryLocationStage.Verifying;
                 headlineText = "Verifying the new location";
-                message = "The protected copy finished. Rewindle is now confirming the result independently.";
+                message = (reconnecting ? "The change" : "The protected copy") +
+                    " finished. Rewindle is now confirming the result independently.";
             }
             else if (string.Equals(progress.Stage, "failed", StringComparison.OrdinalIgnoreCase))
             {
@@ -725,7 +779,8 @@ namespace ResticBackuper.Dashboard
             }
 
             List<string> metrics = new List<string>();
-            if (progress.BytesCopied.HasValue)
+            // Nothing is counted while the manager only checks or reads; "0 of 0" says nothing.
+            if (progress.BytesCopied.HasValue && progress.BytesTotal != 0)
             {
                 string bytes = FormatBytes(progress.BytesCopied.Value);
                 if (progress.BytesTotal.HasValue)
@@ -734,7 +789,7 @@ namespace ResticBackuper.Dashboard
                 }
                 metrics.Add(bytes);
             }
-            if (progress.FilesCopied.HasValue)
+            if (progress.FilesCopied.HasValue && progress.FilesTotal != 0)
             {
                 string files = progress.FilesCopied.Value.ToString("N0", CultureInfo.CurrentCulture) + " files";
                 if (progress.FilesTotal.HasValue)
@@ -752,9 +807,9 @@ namespace ResticBackuper.Dashboard
                 metrics.Add(FormatDuration(progress.EstimatedSecondsRemaining.Value) + " remaining");
             }
             progressMetrics.Text = metrics.Count == 0
-                ? (string.IsNullOrWhiteSpace(progress.Message) ? "Protected relocation in progress…" : progress.Message)
+                ? (string.IsNullOrWhiteSpace(progress.Message) ? "Working on your backups…" : progress.Message)
                 : string.Join("  •  ", metrics.ToArray());
-            AutomationProperties.SetName(progressMetrics, "Repository relocation progress: " + progressMetrics.Text);
+            AutomationProperties.SetName(progressMetrics, "Backup location change progress: " + progressMetrics.Text);
         }
 
         private void SetStage(RepositoryLocationStage stage, string message)
@@ -813,7 +868,11 @@ namespace ResticBackuper.Dashboard
                 ? (Brush)palette.Danger
                 : complete ? palette.Success : palette.AccentInk;
             stageBadge.Text = StageLabel(stage).ToUpperInvariant();
-            headline.Text = string.IsNullOrWhiteSpace(headlineText) ? StageHeadline(stage) : headlineText;
+            headline.Text = !string.IsNullOrWhiteSpace(headlineText)
+                ? headlineText
+                : reconnecting && stage == RepositoryLocationStage.Checking ? "Checking your backup folder" : StageHeadline(stage);
+            // A new drive letter copies nothing, so it has no Copying step.
+            stageItems[RepositoryLocationStage.Copying].Visibility = reconnecting ? Visibility.Collapsed : Visibility.Visible;
             detail.Foreground = failed
                 ? (Brush)palette.Danger
                 : complete ? palette.Success : palette.TextSecondary;
@@ -822,7 +881,7 @@ namespace ResticBackuper.Dashboard
             {
                 detail.Text = message;
             }
-            AutomationProperties.SetName(stageBadge, "Repository relocation stage " + StageLabel(stage));
+            AutomationProperties.SetName(stageBadge, "Backup location change step " + StageLabel(stage));
             if (!animatedStage.HasValue || animatedStage.Value != stage)
             {
                 TextBlock activeItem;
@@ -850,6 +909,7 @@ namespace ResticBackuper.Dashboard
             {
                 case RepositoryLocationStage.Reviewing: return "Review the new location";
                 case RepositoryLocationStage.WaitingForApproval: return "Waiting for Windows approval";
+                case RepositoryLocationStage.Checking: return "Checking your backups";
                 case RepositoryLocationStage.Copying: return "Copying your backups";
                 case RepositoryLocationStage.Verifying: return "Verifying the copy";
                 case RepositoryLocationStage.Activating: return "Switching to the new location";
@@ -886,34 +946,292 @@ namespace ResticBackuper.Dashboard
                 : duration.Minutes.ToString(CultureInfo.CurrentCulture) + "m " + duration.Seconds + "s";
         }
 
+        private static bool IsInMyDrive(string path)
+        {
+            return Contains(MyDriveRoot, path);
+        }
+
+        // Whether `path` is `folder` or inside it.
+        private static bool Contains(string folder, string path)
+        {
+            string prefix = folder.TrimEnd('\\') + "\\";
+            return (path.TrimEnd('\\') + "\\").StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool Overlaps(string left, string right)
+        {
+            return Contains(left, right) || Contains(right, left);
+        }
+
+        // "Rewindle", "Rewindle 2", ... inside the chosen folder: the first name not taken.
+        private static string ProposeDriveFolder(string chosen)
+        {
+            for (int number = 1; number <= 100; number++)
+            {
+                string candidate = Path.Combine(
+                    chosen,
+                    number == 1 ? "Rewindle" : "Rewindle " + number.ToString(CultureInfo.InvariantCulture));
+                if (!Directory.Exists(candidate) && !File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+            throw new InvalidOperationException("Choose another folder in Google Drive.");
+        }
+
         private sealed class StorageEstimate
         {
+            private const long DriveFileLimitBytes = 4L * 1024 * 1024 * 1024;
+            private const long DriveCacheMinimumBytes = 10L * 1024 * 1024 * 1024;
+
+            internal string Refusal { get; private set; }
+            internal bool Reconnect { get; private set; }
             internal string DisplayText { get; private set; }
             internal bool InsufficientSpace { get; private set; }
 
-            internal static StorageEstimate Measure(string currentRepository, string newRepository)
+            // The read-only checks of the protected manager, made before Windows asks for approval. The manager makes
+            // them again and has the last word, so anything that can't be read here is left to it.
+            internal static StorageEstimate Measure(SourceConfiguration configuration, string destination)
             {
-                long? required = TryMeasureDirectory(currentRepository);
-                long? available = TryGetFreeSpace(newRepository);
-                bool insufficient = required.HasValue && available.HasValue &&
-                    available.Value < required.Value;
-                string requiredText = required.HasValue
-                    ? FormatBytes(required.Value)
-                    : "Unavailable";
-                string availableText = available.HasValue
-                    ? FormatBytes(available.Value)
-                    : "Unavailable";
+                string current = configuration.RepositoryPath;
+                string pending = Path.Combine(configuration.StateDirectory, "source-update.journal.json");
+                if (File.Exists(pending) ||
+                    File.Exists(Path.Combine(configuration.StateDirectory, "credential-rotation.journal.json")))
+                {
+                    string oldLetter = configuration.ReletteredBackupDrive();
+                    if (oldLetter.Length > 0)
+                    {
+                        return Refused("A change did not finish, and your backup drive now has a new letter. In Windows " +
+                            "Disk Management, give it the letter " + oldLetter +
+                            " again, finish the change, then change the backup location.");
+                    }
+                }
+                if (File.Exists(pending))
+                {
+                    return Refused("A change to the folders you back up did not finish. " +
+                        (EngineProfile.Current.RepairsStoppedChanges
+                            ? "Choose Repair interrupted folder change first, "
+                            : "Add or remove a folder first, ") +
+                        "then change the backup location.");
+                }
+                if (IsSameFolderUnderAnotherLetter(configuration, destination))
+                {
+                    return new StorageEstimate
+                    {
+                        Reconnect = true,
+                        DisplayText = "Same folder, new drive letter. Nothing is copied."
+                    };
+                }
+                if (IsRewindle() && IsBackupDriveAway(configuration))
+                {
+                    return Refused(DriveAwayRefusal(configuration, destination));
+                }
+                try
+                {
+                    string refusal = FindRefusal(configuration, destination);
+                    if (refusal != null)
+                    {
+                        return Refused(refusal);
+                    }
+                }
+                catch (Exception)
+                {
+                    // Can't tell from here; the manager checks it after approval.
+                }
+
+                bool toDrive = IsInMyDrive(destination);
+                string currentRecovery = IsInMyDrive(current)
+                    ? Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                        "ResticBackuperRecoveryTools")
+                    : Path.Combine(Path.GetDirectoryName(current) ?? current, "RecoveryTools");
+                long largest;
+                long ignored;
+                long? backups = TryMeasureDirectory(current, out largest);
+                long? recoveryTools = TryMeasureDirectory(currentRecovery, out ignored);
+                if (toDrive && largest >= DriveFileLimitBytes)
+                {
+                    return Refused("Google Drive can't hold a file of 4 GiB or more, and your backups have one.");
+                }
+                long? available = TryGetFreeSpace(destination);
+                long reserve = Math.Max(0, configuration.MinimumFreeBytes);
+                long? required = backups.HasValue
+                    ? backups.Value + (recoveryTools ?? 0) + reserve
+                    : (long?)null;
+                bool insufficient = required.HasValue && available.HasValue && available.Value < required.Value;
                 return new StorageEstimate
                 {
                     InsufficientSpace = insufficient,
-                    DisplayText = "Repository size: " + requiredText +
-                        "  •  Free at destination: " + availableText +
-                        (insufficient ? "  •  More free space is required." : string.Empty)
+                    DisplayText = "Backup size: " + (backups.HasValue ? FormatBytes(backups.Value) : "Unavailable") +
+                        "  •  Free at destination: " + (available.HasValue ? FormatBytes(available.Value) : "Unavailable") +
+                        (insufficient
+                            ? "  •  It needs " + FormatBytes(required.Value) + " free, with the space Rewindle keeps spare."
+                            : string.Empty)
                 };
             }
 
-            private static long? TryMeasureDirectory(string root)
+            private static StorageEstimate Refused(string reason)
             {
+                return new StorageEstimate { Refusal = reason };
+            }
+
+            // The current backup folder, on the same drive (known by its serial number) under another letter: Windows gave the
+            // backup drive a new letter. The manager asks the same before it takes the folder without copying.
+            private static bool IsSameFolderUnderAnotherLetter(SourceConfiguration configuration, string destination)
+            {
+                string current = configuration.RepositoryPath;
+                return IsRewindle() &&
+                    current.Length > 2 && destination.Length > 2 &&
+                    !string.Equals(current.Substring(0, 2), destination.Substring(0, 2), StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(current.Substring(2), destination.Substring(2), StringComparison.OrdinalIgnoreCase) &&
+                    !IsInMyDrive(current) && !IsInMyDrive(destination) &&
+                    IsBackupDriveAway(configuration) && IsOnBackupDrive(configuration, destination) &&
+                    File.Exists(Path.Combine(destination, "config"));
+            }
+
+            private static bool IsRewindle()
+            {
+                return string.Equals(EngineProfile.Current.Id, EngineProfile.RewindleId, StringComparison.Ordinal);
+            }
+
+            private static bool IsOnBackupDrive(SourceConfiguration configuration, string path)
+            {
+                return string.Equals(SourceConfiguration.ReadVolumeSerial(path), configuration.RepositoryVolumeSerial,
+                    StringComparison.OrdinalIgnoreCase);
+            }
+
+            // The drive the backups are on is not at its letter. Every move reads them, so only a new letter can be followed.
+            private static bool IsBackupDriveAway(SourceConfiguration configuration)
+            {
+                return string.Equals(configuration.RepositoryStorageMode, "local_ntfs", StringComparison.Ordinal) &&
+                    configuration.RepositoryVolumeSerial.Length > 0 &&
+                    !IsOnBackupDrive(configuration, configuration.RepositoryPath);
+            }
+
+            private static string DriveAwayRefusal(SourceConfiguration configuration, string destination)
+            {
+                string drive = "The drive that holds your backups (" + configuration.RepositoryPath.Substring(0, 2) +
+                    ") isn\u2019t connected";
+                const string Remove = "remove Rewindle from Windows Settings (Apps, Installed apps), then run Setup";
+                if (!IsOnBackupDrive(configuration, destination) && File.Exists(Path.Combine(destination, "config")))
+                {
+                    return drive + ", and this folder is on another drive. If it is a copy of your backup folder, Change location " +
+                        "can\u2019t switch to it: " + Remove + ", which can carry on with the backups in this folder. " +
+                        "Otherwise, connect the drive and try again.";
+                }
+                return drive + ". Connect it and try again. If Windows gave it a new letter, choose your backup folder on it. " +
+                    "If the drive is lost or broken, " + Remove + " to start new backups on another drive.";
+            }
+
+            private static string FindRefusal(SourceConfiguration configuration, string destination)
+            {
+                string current = configuration.RepositoryPath;
+                string parent = Path.GetDirectoryName(destination);
+                if (string.Equals(parent, Path.GetDirectoryName(current), StringComparison.OrdinalIgnoreCase))
+                {
+                    return "Choose a folder inside a different folder: the new location can't sit beside the current one.";
+                }
+                foreach (BackupSourceView source in configuration.Sources)
+                {
+                    if (Overlaps(destination, source.SourcePath))
+                    {
+                        return "That folder is part of what you back up (" + source.SourcePath + "). Choose one outside it.";
+                    }
+                }
+                if (Overlaps(destination, configuration.InstallRoot) || Overlaps(destination, configuration.StateDirectory))
+                {
+                    return "Rewindle uses that folder itself. Choose another one.";
+                }
+                return IsInMyDrive(destination)
+                    ? FindDriveRefusal(configuration, parent)
+                    : FindDiskRefusal(configuration, destination, parent);
+            }
+
+            private static string FindDriveRefusal(SourceConfiguration configuration, string parent)
+            {
+                if (string.Equals(configuration.RepositoryStorageMode, "google_drivefs_stream", StringComparison.Ordinal))
+                {
+                    return "Rewindle can't move backups from one Google Drive folder to another. Move them to a folder " +
+                        "on this PC first, then back to Google Drive.";
+                }
+                Process[] drive = Process.GetProcessesByName("GoogleDriveFS");
+                foreach (Process process in drive)
+                {
+                    process.Dispose();
+                }
+                if (drive.Length == 0 || !Directory.Exists(parent))
+                {
+                    return "Google Drive isn't ready. Start Google Drive for desktop, then choose the folder again.";
+                }
+                string cache = Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+                long? free = TryGetFreeSpace(cache);
+                if (free.HasValue && free.Value < DriveCacheMinimumBytes)
+                {
+                    return "Google Drive needs at least 10 GiB free on " + cache.TrimEnd('\\') +
+                        " for its cache. Free some space, then choose the folder again.";
+                }
+                return null;
+            }
+
+            private static string FindDiskRefusal(SourceConfiguration configuration, string destination, string parent)
+            {
+                string root = Path.GetPathRoot(destination);
+                DriveInfo drive = new DriveInfo(root);
+                if (!drive.IsReady || (drive.DriveType != DriveType.Fixed && drive.DriveType != DriveType.Removable))
+                {
+                    return "Choose a folder on a drive connected to this PC, not a network or disc drive.";
+                }
+                if (!string.Equals(drive.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase))
+                {
+                    return root.TrimEnd('\\') + " is formatted as " + drive.DriveFormat +
+                        ". Backups need a drive formatted as NTFS.";
+                }
+                for (DirectoryInfo folder = new DirectoryInfo(destination); folder != null; folder = folder.Parent)
+                {
+                    if (folder.Exists && (folder.Attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        return "That folder is reached through a link (" + folder.FullName + "). Choose the folder itself.";
+                    }
+                }
+                if (File.Exists(destination) || HasEntries(destination))
+                {
+                    return "That folder already holds files. Choose an empty folder, or make a new one.";
+                }
+                string recovery = Path.Combine(parent, "RecoveryTools");
+                if (Overlaps(recovery, destination))
+                {
+                    return "Choose a folder with another name: Rewindle keeps its recovery tools in " + recovery + ".";
+                }
+                foreach (BackupSourceView source in configuration.Sources)
+                {
+                    if (Overlaps(recovery, source.SourcePath))
+                    {
+                        return "Rewindle keeps its recovery tools in " + recovery + ", which you back up. Choose another folder.";
+                    }
+                }
+                if (File.Exists(recovery) || HasEntries(recovery))
+                {
+                    return recovery + " already holds files. Rewindle keeps its recovery tools there, beside the backup " +
+                        "folder, so choose a folder inside a different folder.";
+                }
+                return null;
+            }
+
+            private static bool HasEntries(string directory)
+            {
+                if (!Directory.Exists(directory))
+                {
+                    return false;
+                }
+                using (IEnumerator<string> entries = Directory.EnumerateFileSystemEntries(directory).GetEnumerator())
+                {
+                    return entries.MoveNext();
+                }
+            }
+
+            private static long? TryMeasureDirectory(string root, out long largest)
+            {
+                largest = 0;
                 try
                 {
                     long total = 0;
@@ -928,6 +1246,7 @@ namespace ResticBackuper.Dashboard
                             if ((item.Attributes & FileAttributes.ReparsePoint) == 0)
                             {
                                 checked { total += item.Length; }
+                                largest = Math.Max(largest, item.Length);
                             }
                         }
                         foreach (string child in Directory.GetDirectories(directory))

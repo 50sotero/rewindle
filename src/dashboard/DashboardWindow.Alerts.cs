@@ -30,6 +30,8 @@ namespace ResticBackuper.Dashboard
         private int trayAlertBalloon;
         private bool alertFailureLogged;
         private DateTime? alertProcessStartUtc;
+        // The plan of the configuration last read, kept over a read that fails; empty until the first.
+        private string alertPlanId = string.Empty;
 
         // Called once the tray icon exists. A second dashboard (an isolated presentation store, or a --state-dir other than the
         // engine's own) reads the same backup task, so it shows the mark but never notifies and never writes alerts.json: the
@@ -86,7 +88,9 @@ namespace ResticBackuper.Dashboard
             try
             {
                 BackupAlertNotification toast = backupAlerts.Update(BuildBackupAlertInputs(snapshot), presence);
-                ApplyTrayBadge(backupAlerts.Current.Level);
+                BackupAlertLevel level = backupAlerts.Current.Level;
+                // The amber mark goes up at once for a stopped change, without waiting for a backup to become overdue.
+                ApplyTrayBadge(level == BackupAlertLevel.None && BackupsPausedForRepair() ? BackupAlertLevel.Attention : level);
                 if (toast != null && trayIcon != null)
                 {
                     ShowTrayMessage(
@@ -131,7 +135,10 @@ namespace ResticBackuper.Dashboard
             bool unfinishedMove = recovery != null && recovery.Exists && !recovery.IsMoveRunning;
 
             MissedRunFacts facts = new MissedRunFacts();
-            facts.FreshnessState = freshness.State;
+            // A first backup that never came is explained like any other missed one; the monitor decides when it is missed.
+            facts.FreshnessState = freshness.State == BackupFreshnessState.NoVerifiedBackup
+                ? BackupFreshnessState.Overdue
+                : freshness.State;
             facts.LatestDueUtc = freshness.LatestDueUtc;
             facts.NowUtc = DateTime.UtcNow;
             facts.Zone = TimeZoneInfo.Local;
@@ -143,8 +150,11 @@ namespace ResticBackuper.Dashboard
             facts.BackupDriveMissing = !repositoryVolumeReady;
             facts.BackupDrive = AlertWording.DriveOf(
                 currentSourceConfiguration == null ? string.Empty : currentSourceConfiguration.RepositoryPath);
+            facts.BackupDriveIsGoogle = currentSourceConfiguration != null &&
+                IsGoogleDriveStorage(currentSourceConfiguration.RepositoryStorageMode);
             facts.RepairNeeded = unfinishedMove && recovery.IsRecoverable;
             facts.RepairBlocked = unfinishedMove && !recovery.IsRecoverable;
+            facts.UnfinishedChange = ShownPendingChange();
             facts.FailedRunHasDetails = failedRunHasDetails;
 
             BackupAlertInputs inputs = new BackupAlertInputs();
@@ -156,7 +166,62 @@ namespace ResticBackuper.Dashboard
             inputs.FailedInARow = FailedBackupCounter.CountInARow(history, verified);
             inputs.FailedRunHasDetails = failedRunHasDetails;
             inputs.Explanation = MissedRunExplainer.Explain(facts);
+            inputs.DriveReady = currentSourceConfiguration != null && repositoryVolumeRead
+                ? (bool?)(repositoryVolumeReady && repositoryFolderPresent)
+                : null;
+            // Back up now is off while a stopped change waits to be repaired or automatic backups are paused, so the news that
+            // the drive is back waits too.
+            if (inputs.DriveReady == true &&
+                (pendingChange != PendingChangeKind.None || RepositoryRecoveryBlocksMutations() || BackupSchedulePaused()))
+            {
+                inputs.DriveReady = null;
+            }
+            inputs.LatestRunMissedDrive = snapshot != null && snapshot.FailedForMissingDrive;
+            inputs.Schedule = schedule;
+            inputs.AvailableSinceUtc = AvailableSinceUtc();
+            if (currentSourceConfiguration != null)
+            {
+                alertPlanId = currentSourceConfiguration.PlanId;
+            }
+            inputs.PlanId = alertPlanId;
+            DescribeRunForAlerts(inputs, snapshot, schedule);
             return inputs;
+        }
+
+        // What the monitor needs to tell a run that is getting somewhere from one that is stuck. A task that reads Running
+        // without a status of the run (it never wrote one, or stopped so long ago that it is no longer believed) shows no
+        // progress at all.
+        private static void DescribeRunForAlerts(BackupAlertInputs inputs, TelemetrySnapshot snapshot, TaskSchedule schedule)
+        {
+            bool taskRunning = schedule != null && schedule.State == BackupTaskState.Running;
+            bool statusActive = snapshot != null && snapshot.IsActive;
+            inputs.BackupRunning = statusActive || taskRunning;
+            if (!inputs.BackupRunning)
+            {
+                return;
+            }
+            inputs.RunIsChecking = statusActive && snapshot.IsCheckingBackups;
+            inputs.RunIsStopping = statusActive &&
+                string.Equals(snapshot.StateKey, "cancelling", StringComparison.OrdinalIgnoreCase);
+            // Asking a run to stop is not the run getting anywhere, and nor is its status growing too old to be believed
+            // while the task still runs: neither is given a progress key, so the monitor keeps what it saw last.
+            bool nothingNew = inputs.RunIsStopping ||
+                (snapshot != null && string.Equals(snapshot.StateKey, "interrupted", StringComparison.OrdinalIgnoreCase));
+            inputs.ProgressKey = nothingNew ? null : statusActive
+                ? string.Join("|", new object[]
+                {
+                    snapshot.RunId,
+                    snapshot.StateKey,
+                    snapshot.FilesDone,
+                    snapshot.BytesDone,
+                    snapshot.EstimatedFiles,
+                    snapshot.EstimatedBytes
+                }.Select(value => Convert.ToString(value, CultureInfo.InvariantCulture)).ToArray())
+                : string.Empty;
+            inputs.RunStartedUtc = statusActive
+                ? snapshot.StartedUtc
+                : MissedRunExplainer.LastStartUtc(schedule, DateTime.UtcNow, TimeZoneInfo.Local);
+            inputs.RunCanBeCancelled = statusActive && taskRunning && !inputs.RunIsStopping;
         }
 
         // The PC was seen awake at the slot: this app was already running, and the PC has not come back (a sign-in or a wake)
@@ -292,8 +357,8 @@ namespace ResticBackuper.Dashboard
             trayBadgeShown = BackupAlertLevel.None;
         }
 
-        // Selecting a balloon opens Rewindle. An alert also opens Protection, where it is explained, unless a restore, run details or
-        // the folder chooser is open: those keep the page they are on.
+        // Selecting a balloon opens Rewindle. An alert also opens Protection, where it is explained, unless a restore, run details,
+        // the folder chooser or the list of old backups is open: those keep the page they are on.
         private void OnTrayBalloonClicked(object sender, EventArgs args)
         {
             bool alert = NewestBalloonIsAlert();
@@ -311,7 +376,7 @@ namespace ResticBackuper.Dashboard
 
         private bool AlertBalloonOpensProtection(bool alertBalloon)
         {
-            return alertBalloon && !restoreFlowOpen && webRunDetails == null && !sourcePickerOpen;
+            return alertBalloon && !restoreFlowOpen && webRunDetails == null && !sourcePickerOpen && !retentionReviewOpen;
         }
 
         // Whether the newest balloon is the alert. A click doesn't say which balloon was selected; it is taken as the newest one's.
@@ -342,6 +407,24 @@ namespace ResticBackuper.Dashboard
             return alert.FailedInARow.ToString(CultureInfo.CurrentCulture) + " backups in a row didn’t finish";
         }
 
+        // Added to the hover text of a running backup while it is the thing wrong ("backup running 37%, not finishing").
+        private string DescribeRunAlert()
+        {
+            BackupAlert alert = backupAlerts == null ? null : backupAlerts.Current;
+            return alert != null && alert.Reason == BackupAlertReason.Unfinished ? ", not finishing" : string.Empty;
+        }
+
+        // Whether "Backup started" and "Backup verified" are wanted, and whether "Backup didn't finish" is.
+        private bool RunNoticesWanted()
+        {
+            return backupAlerts == null || backupAlerts.RunNoticesOn;
+        }
+
+        private bool FailureNoticeWanted()
+        {
+            return backupAlerts == null || backupAlerts.FailureNoticesOn;
+        }
+
         // The hover text while the amber mark is up because the schedule couldn't be read for an hour, or empty. The freshness
         // check has nothing to say then, so without this the hover would read "verified 3 days ago" beside the mark.
         private string DescribeScheduleAlert()
@@ -354,8 +437,9 @@ namespace ResticBackuper.Dashboard
             return "can’t read the backup schedule";
         }
 
-        // What the page is told: the switch, the mark, the failing count and threshold, when Windows last started the backup, and
-        // why the latest scheduled backup was missed while it is overdue. Null without alerts (the page then draws no switch).
+        // What the page is told: the notification choice, the mark, the failing count and threshold, when Windows last started the
+        // backup, why the latest scheduled backup was missed while it is overdue, and what is wrong with a run that isn't
+        // finishing. Null without alerts (the page then draws no switch).
         private Dictionary<string, object> BuildWebAlertsState()
         {
             if (backupAlerts == null)
@@ -365,13 +449,27 @@ namespace ResticBackuper.Dashboard
             BackupAlert alert = backupAlerts.Current;
             Dictionary<string, object> alerts = new Dictionary<string, object>();
             alerts["notify"] = backupAlerts.NotificationsOn;
+            alerts["runs"] = backupAlerts.RunNoticesOn;
             alerts["level"] = AlertWording.LevelName(alert.Level);
             alerts["reason"] = AlertWording.ReasonName(alert.Reason);
             alerts["failedRuns"] = alert.Level == BackupAlertLevel.Failing ? alert.FailedInARow : backupAlerts.LastFailedInARow;
             alerts["failingAfter"] = BackupAlertPolicy.FailingRunThreshold;
             alerts["lastRun"] = BuildWebLastRunState(currentTaskSchedule);
             alerts["missedRun"] = BuildWebMissedRunState(backupAlerts.LastExplanation);
+            alerts["run"] = BuildWebRunAlertState(alert);
             return alerts;
+        }
+
+        private static Dictionary<string, object> BuildWebRunAlertState(BackupAlert alert)
+        {
+            if (alert == null || alert.Reason != BackupAlertReason.Unfinished)
+            {
+                return null;
+            }
+            Dictionary<string, object> run = new Dictionary<string, object>();
+            run["text"] = alert.RunSentence(true, DateTime.UtcNow, TimeZoneInfo.Local);
+            run["nextStep"] = alert.RunNextStep(true);
+            return run;
         }
 
         // Left out when Windows recorded no start the card may name: none, one that can't be placed, or "not signed in" (which the
@@ -413,7 +511,7 @@ namespace ResticBackuper.Dashboard
         private bool ExecuteAlertsCommand(IDictionary<string, object> payload, out string message)
         {
             string value = WebReadString(payload, "notify", 8);
-            if (value != "on" && value != "off")
+            if (value != "on" && value != "off" && value != "problems")
             {
                 message = "The requested alert setting is not valid.";
                 return false;
@@ -431,16 +529,20 @@ namespace ResticBackuper.Dashboard
                     "setting isn’t used here. Open Rewindle the usual way to change it.";
                 return true;
             }
-            bool on = value == "on";
-            bool saved = backupAlerts.SetNotifications(on);
+            bool saved = backupAlerts.SetNotifications(value != "off", value == "on");
+            string chosen = value == "problems" ? "set to problems only" : value;
             if (!saved)
             {
-                message = "Backup alerts are " + value + " until Rewindle closes. Rewindle couldn’t save this choice for " +
+                message = "Backup alerts are " + chosen + " until Rewindle closes. Rewindle couldn’t save this choice for " +
                     "next time, so choose it again later.";
+            }
+            else if (value == "problems")
+            {
+                message = "Rewindle will notify you about problems only.";
             }
             else
             {
-                message = on
+                message = value == "on"
                     ? "Backup alerts are on."
                     : "Backup alerts are off. The icon in the notification area still shows when backups need attention.";
             }

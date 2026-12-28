@@ -107,7 +107,8 @@ export function createSampleState(now = Date.now()): DashboardState {
       etaTitle: 'Next backup', eta: formatWhen(next), etaHint: '',
     },
     sources: [
-      { path: 'C:\\Users\\you\\Documents', name: 'Documents', isCanary: false, exists: true, canRemove: true, detail: 'Protected  •  ~\\Documents' },
+      { path: 'C:\\Users\\you\\Documents', name: 'Documents', isCanary: false, exists: true, canRemove: true, detail: 'Protected  •  ~\\Documents',
+        leftOut: [{ path: 'C:\\Users\\you\\Documents\\Virtual machines', relative: 'Virtual machines' }] },
       { path: 'C:\\Users\\you\\Pictures', name: 'Pictures', isCanary: false, exists: true, canRemove: true, detail: 'Protected  •  ~\\Pictures' },
       { path: 'C:\\Users\\you\\Desktop', name: 'Desktop', isCanary: false, exists: true, canRemove: true, detail: 'Protected  •  ~\\Desktop' },
       { path: 'C:\\Users\\you\\Music', name: 'Music', isCanary: false, exists: true, canRemove: true, detail: 'Protected  •  ~\\Music' },
@@ -121,13 +122,14 @@ export function createSampleState(now = Date.now()): DashboardState {
       detail: 'Run missed backups • Wait for AC power',
     },
     // The sample's backups have a password, as a backup does unless the person chose otherwise (`?access=no_password|unknown` shows the others).
-    repository: { path: repositoryPath, volume: 'D:\\  •  Backup drive  •  96.0 GiB free', space: sampleSpace(), repositoryAccess: 'password' },
+    repository: { path: repositoryPath, volume: 'D:\\  •  Backup drive  •  96.0 GiB free', space: sampleSpace(), repositoryAccess: 'password',
+      recoveryKeyPath: 'C:\\Users\\you\\ResticBackuper-RecoveryKey.txt' },
     freshness: {
       title: 'Healthy', detail: `Last verified ${formatWhen(new Date(latest.started))}. Next scheduled ${formatWhen(next)}.`,
       state: 'Healthy', verifiedAt: new Date(Date.parse(latest.started) + latest.durationSeconds * 1000).toISOString(),
     },
     // The sample's backups are on time, so nothing is alerted; `?alerts=` (alertsDemo.ts) shows the other states.
-    alerts: { notify: true, level: 'none', reason: '', failedRuns: 0, failingAfter: 3, lastRun: { at: latest.started, ok: true, code: 'code 0' }, missedRun: null },
+    alerts: { notify: true, runs: true, level: 'none', reason: '', failedRuns: 0, failingAfter: 3, lastRun: { at: latest.started, ok: true, code: 'code 0' }, missedRun: null },
     offsite: {
       title: 'No off-site copy is set up', detail: 'That is optional. Your backup on this computer works without one.',
       evidence: '', kind: 'NotConfigured', checkedAt: '', providerConfirmed: false, restoreVerified: false,
@@ -140,7 +142,8 @@ export function createSampleState(now = Date.now()): DashboardState {
       togglePreview: action('Preview animation'), backupNow: action('Back up now', true, 'Start a backup now. Windows will ask for approval.'),
       cancelBackup: action('Cancel backup'), addSource: action('Add folder'), retrySourceChange: action('Try again', false),
       dismissSourceChange: action('Dismiss', false), editSchedule: action('Edit schedule'), changeRepository: action('Change location'),
-      repairRepository: action('Repair interrupted move', false), reviewChanges: action('Review changes', false), openRestore: action('Restore files…', true, 'Choose a backup and restore files into a separate folder. Windows will ask for your permission.'),
+      repairRepository: action('Repair interrupted move', false), repairFolderChange: action('Repair interrupted folder change', false),
+      reviewChanges: action('Review changes', false), openRestore: action('Restore files…', true, 'Choose a backup and restore files into a separate folder. Windows will ask for your permission.'),
       checkReadiness: action('Check recovery readiness', true, 'Check that your backups can be opened and restored. This only reads; it changes nothing.'), viewRunDetails: action('View run details'), exportDiagnostics: action('Export diagnostics'),
     },
     runDetails: null, restoreFlow: null, retention: createSampleRetention(now),

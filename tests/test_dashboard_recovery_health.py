@@ -172,7 +172,7 @@ class DashboardRecoveryHealthTests(unittest.TestCase):
             self.assertIn(component, self.build)
 
     def test_key_rotation_adds_and_proves_before_switch_and_retains_rollback_key(self) -> None:
-        self.assertIn('"key",\n            "add"', self.key_rotation)
+        self.assertRegex(self.key_rotation, r'"key",\s+"add"')
         self.assertIn("_authenticate_plaintext(", self.key_rotation)
         completion = self.key_rotation[
             self.key_rotation.index("def _finish_rotation(") : self.key_rotation.index("def rotate(")

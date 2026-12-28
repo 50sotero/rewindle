@@ -56,6 +56,8 @@ namespace ResticBackuper.Dashboard
         private readonly AppOptions options;
         private readonly TelemetryReader reader;
         private readonly EventWaitHandle showEvent;
+        // Waits on showEvent, so a second launch is answered at once. Null once the window has closed.
+        private RegisteredWaitHandle showRequest;
         private readonly DispatcherTimer refreshTimer;
         private readonly Forms.NotifyIcon trayIcon;
         private Drawing.Icon trayApplicationIcon;
@@ -210,15 +212,22 @@ namespace ResticBackuper.Dashboard
         private long sourceOperationExpiresAt;
         private bool animateNextSourceOperationEntry;
         private bool animateNextResolvedSourceRow;
+        // The last folder change ended without saying whether it was made, and the folder list doesn't show it.
+        private bool sourceChangeOutcomeUnknown;
         private bool backupStartInProgress;
         private bool anomalyReviewInProgress;
         private bool diagnosticExportInProgress;
         private long backupRequestPendingUntil;
         private string backupRequestBaselineRunId = string.Empty;
+        // When the pending request was made, so that what Task Scheduler recorded can be told apart from an earlier start.
+        private DateTime backupRequestedUtc;
+        private int backupRequestNumber;
         // Windows answers a backup request before it decides whether the task may start, so a task that one of its own
-        // conditions holds back (it waits for AC power, say) leaves no run and nothing else to explain it. When the pending
-        // window ends with no run, this note says so. It rides on the Back up now help until a run shows up or the next
-        // request replaces it; the run it was waiting for is remembered so that a run that did start clears it.
+        // conditions holds back (it waits for AC power, say) leaves no run and nothing else to explain it, and one that starts
+        // and ends at once (busy, not installed as it should be) leaves none either. When the pending window ends with no run,
+        // a note says what Task Scheduler recorded, and this one when it recorded no start. It rides on the Back up now help
+        // until a run shows up or the next request replaces it; the run it was waiting for is remembered so that a run that
+        // did start clears it.
         private const string BackupNotStartedNotice =
             "Windows accepted the last backup request, but the backup did not start. It may be waiting for AC power " +
             "(plug the PC in) or for another condition set in Edit schedule.";
@@ -230,6 +239,8 @@ namespace ResticBackuper.Dashboard
         private string cancellationNotice = string.Empty;
         private Brush cancellationNoticeColor;
         private long cancellationNoticeExpiresAt;
+        // The run a lasting cancel notice is about, so that it goes when another run appears.
+        private string cancellationNoticeRunId;
         private string cancellationUnavailableRunId = string.Empty;
         private TaskSchedule currentTaskSchedule;
         private string scheduleReadError = string.Empty;
@@ -264,6 +275,7 @@ namespace ResticBackuper.Dashboard
         // disconnected network or removable drive.
         private static readonly TimeSpan RepositoryVolumeRefreshInterval = TimeSpan.FromSeconds(60);
         private string repositoryVolumePath = string.Empty;
+        private bool repositoryFolderPresent = true;
         private string repositoryVolumeText = "Storage volume unavailable";
         // False only when the drive answered that it is not ready (unplugged, disconnected). Assumed true until a probe says
         // otherwise, and when the drive could not be asked at all (a network share has no drive to ask), so the page does
@@ -326,6 +338,13 @@ namespace ResticBackuper.Dashboard
             this.reader = new TelemetryReader(
                 options.StateDirectory,
                 !options.UseIsolatedPresentationStore);
+            if (EngineProfile.Current.SchedulesCloudCheck)
+            {
+                CloudCheckTaskProbe cloudCheck = new CloudCheckTaskProbe(
+                    EngineProfile.Current.GoogleDriveSyncTaskName,
+                    EngineProfile.Current.CloudVerificationAssetsManifestPath());
+                this.reader.CloudCheckScheduled = cloudCheck.Read;
+            }
             this.themeResolution = DashboardThemeManager.LoadAndResolve();
             this.themePreference = this.themeResolution.Preference;
             this.motionResolution = DashboardMotion.LoadAndResolve();
@@ -387,6 +406,27 @@ namespace ResticBackuper.Dashboard
             refreshTimer.Interval = TimeSpan.FromSeconds(1);
             refreshTimer.Tick += OnRefreshTick;
             refreshTimer.Start();
+            if (showEvent != null)
+            {
+                showRequest = ThreadPool.RegisterWaitForSingleObject(
+                    showEvent,
+                    OnShowRequested,
+                    null,
+                    Timeout.Infinite,
+                    false);
+            }
+        }
+
+        // A second launch asks for the window. Raised on a thread-pool thread.
+        private void OnShowRequested(object state, bool timedOut)
+        {
+            Dispatcher.BeginInvoke(new Action(delegate
+            {
+                if (showRequest != null)
+                {
+                    ShowDashboard();
+                }
+            }));
         }
 
         private UIElement BuildInterface()
@@ -571,6 +611,12 @@ namespace ResticBackuper.Dashboard
             PublishWebPresentationState();
         }
 
+        // The guides are drawn by the web view only. The native controls, which show when it is not there, stay on Protection meanwhile.
+        private string NativeDashboardPage
+        {
+            get { return string.Equals(selectedDashboardPage, "Guides", StringComparison.Ordinal) ? "Protection" : selectedDashboardPage; }
+        }
+
         private void ShowDashboardPage(string page)
         {
             string requestedPage = string.IsNullOrWhiteSpace(page) ? "Protection" : page;
@@ -578,25 +624,25 @@ namespace ResticBackuper.Dashboard
             selectedDashboardPage = requestedPage;
             if (protectionOverview != null)
             {
-                protectionOverview.Visibility = string.Equals(selectedDashboardPage, "Protection", StringComparison.Ordinal)
+                protectionOverview.Visibility = string.Equals(NativeDashboardPage, "Protection", StringComparison.Ordinal)
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             }
             if (historyLayout != null)
             {
-                historyLayout.Visibility = string.Equals(selectedDashboardPage, "Activity", StringComparison.Ordinal)
+                historyLayout.Visibility = string.Equals(NativeDashboardPage, "Activity", StringComparison.Ordinal)
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             }
             if (settingsPage != null)
             {
-                settingsPage.Visibility = string.Equals(selectedDashboardPage, "Settings", StringComparison.Ordinal)
+                settingsPage.Visibility = string.Equals(NativeDashboardPage, "Settings", StringComparison.Ordinal)
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             }
             if (restorePage != null)
             {
-                restorePage.Visibility = string.Equals(selectedDashboardPage, "Restore", StringComparison.Ordinal)
+                restorePage.Visibility = string.Equals(NativeDashboardPage, "Restore", StringComparison.Ordinal)
                     ? Visibility.Visible
                     : Visibility.Collapsed;
             }
@@ -605,11 +651,11 @@ namespace ResticBackuper.Dashboard
             StyleNavigationButton(restoreNavButton, "Restore");
             StyleNavigationButton(settingsNavButton, "Settings");
 
-            FrameworkElement visiblePage = string.Equals(selectedDashboardPage, "Activity", StringComparison.Ordinal)
+            FrameworkElement visiblePage = string.Equals(NativeDashboardPage, "Activity", StringComparison.Ordinal)
                 ? (FrameworkElement)historyLayout
-                : string.Equals(selectedDashboardPage, "Restore", StringComparison.Ordinal)
+                : string.Equals(NativeDashboardPage, "Restore", StringComparison.Ordinal)
                     ? restorePage
-                    : string.Equals(selectedDashboardPage, "Settings", StringComparison.Ordinal)
+                    : string.Equals(NativeDashboardPage, "Settings", StringComparison.Ordinal)
                         ? settingsPage
                         : protectionOverview;
             if (visiblePage != null && (pageChanged || !object.ReferenceEquals(lastVisiblePage, visiblePage)))
@@ -630,7 +676,7 @@ namespace ResticBackuper.Dashboard
             {
                 return;
             }
-            bool selected = string.Equals(selectedDashboardPage, page, StringComparison.Ordinal);
+            bool selected = string.Equals(NativeDashboardPage, page, StringComparison.Ordinal);
             button.Background = Brushes.Transparent;
             button.BorderBrush = Brushes.Transparent;
             button.Foreground = selected ? PrimaryText : MutedText;
@@ -643,11 +689,11 @@ namespace ResticBackuper.Dashboard
             {
                 return;
             }
-            Button selected = string.Equals(selectedDashboardPage, "Activity", StringComparison.Ordinal)
+            Button selected = string.Equals(NativeDashboardPage, "Activity", StringComparison.Ordinal)
                 ? activityNavButton
-                : string.Equals(selectedDashboardPage, "Restore", StringComparison.Ordinal)
+                : string.Equals(NativeDashboardPage, "Restore", StringComparison.Ordinal)
                     ? restoreNavButton
-                    : string.Equals(selectedDashboardPage, "Settings", StringComparison.Ordinal)
+                    : string.Equals(NativeDashboardPage, "Settings", StringComparison.Ordinal)
                         ? settingsNavButton
                         : protectionNavButton;
             if (selected == null)
@@ -755,6 +801,17 @@ namespace ResticBackuper.Dashboard
                 EngineProfile.Current.AnomalyReview.ButtonHelp);
             actions.Children.Add(reviewChangesButton);
 
+            seeChangesButton = CreateButton("See what changed");
+            seeChangesButton.MinWidth = 126;
+            seeChangesButton.MinHeight = 38;
+            seeChangesButton.Margin = new Thickness(0, 0, 8, 0);
+            seeChangesButton.Background = CardSoftBrush;
+            seeChangesButton.BorderBrush = CardBorderBrush;
+            seeChangesButton.Visibility = Visibility.Collapsed;
+            seeChangesButton.Click += OnSeeChangesClick;
+            AutomationProperties.SetAutomationId(seeChangesButton, "SeeBackupChangesButton");
+            actions.Children.Add(seeChangesButton);
+
             backupNowButton = CreateButton("Back up now");
             backupNowButton.MinWidth = 116;
             backupNowButton.MinHeight = 38;
@@ -788,9 +845,11 @@ namespace ResticBackuper.Dashboard
             pageHeader.Children.Add(actions);
             page.Children.Add(pageHeader);
 
-            UIElement recoveryCard = BuildRepositoryRecoveryCard(true);
-            Grid.SetRow(recoveryCard, 2);
-            page.Children.Add(recoveryCard);
+            StackPanel attentionCards = new StackPanel();
+            attentionCards.Children.Add(BuildRepositoryRecoveryCard(true));
+            attentionCards.Children.Add(BuildPendingChangeCard());
+            Grid.SetRow(attentionCards, 2);
+            page.Children.Add(attentionCards);
 
             protectionHero = (FrameworkElement)BuildHero();
             protectionHero.MinHeight = 168;
@@ -2111,6 +2170,18 @@ namespace ResticBackuper.Dashboard
             path.ToolTip = source.SourcePath;
             path.Margin = new Thickness(0, 2, 10, 0);
             details.Children.Add(path);
+            if (source.LeftOut.Count > 0)
+            {
+                TextBlock leftOut = new TextBlock();
+                leftOut.Text = source.LeftOut.Count == 1
+                    ? "1 folder or file in it is left out"
+                    : source.LeftOut.Count.ToString(CultureInfo.CurrentCulture) + " folders and files in it are left out";
+                leftOut.FontSize = 11;
+                leftOut.Foreground = Amber;
+                leftOut.TextTrimming = TextTrimming.CharacterEllipsis;
+                leftOut.ToolTip = string.Join(Environment.NewLine, source.LeftOut.ToArray());
+                details.Children.Add(leftOut);
+            }
             Grid.SetColumn(details, 1);
             grid.Children.Add(details);
 
@@ -2431,7 +2502,10 @@ namespace ResticBackuper.Dashboard
 
         private bool SourceMotionAllowed()
         {
-            return DashboardVisualStyle.MotionAllowed() &&
+            // These animations move the native controls only. The web presentation covers the whole window and draws its own
+            // motion, so there they would run for the length of every backup with nobody able to see them.
+            return options != null && options.UseNativePresentation &&
+                DashboardVisualStyle.MotionAllowed() &&
                 themeResolution != null &&
                 !themeResolution.IsHighContrast;
         }
@@ -3191,7 +3265,7 @@ namespace ResticBackuper.Dashboard
             }
             if (exportDiagnosticsButton != null)
             {
-                bool conflict = BackupBlocksSourceChanges();
+                bool conflict = ProtectedWorkRunning();
                 bool enabled = currentSourceConfiguration != null &&
                     !diagnosticExportInProgress && !conflict;
                 exportDiagnosticsButton.Content = diagnosticExportInProgress
@@ -3497,6 +3571,7 @@ namespace ResticBackuper.Dashboard
         // sent as soon as it can be seen again instead of at the next refresh.
         private void OnWindowVisibilityChanged(object sender, DependencyPropertyChangedEventArgs args)
         {
+            UpdateWebPresentationMemoryTarget();
             if (IsVisible)
             {
                 PublishWebPresentationState();
@@ -3505,6 +3580,7 @@ namespace ResticBackuper.Dashboard
 
         private void OnWindowStateChanged(object sender, EventArgs args)
         {
+            UpdateWebPresentationMemoryTarget();
             if (WindowState != WindowState.Minimized)
             {
                 PublishWebPresentationState();
@@ -3513,10 +3589,6 @@ namespace ResticBackuper.Dashboard
 
         private async void OnRefreshTick(object sender, EventArgs args)
         {
-            if (showEvent.WaitOne(0))
-            {
-                ShowDashboard();
-            }
             CheckWebPresentationResponsive();
             if (refreshTickInFlight)
             {
@@ -3789,6 +3861,7 @@ namespace ResticBackuper.Dashboard
                 repositoryRecoveryOperationPercent = null;
             }
             UpdateRepositoryRecoverySurface();
+            RefreshPendingChange();
         }
 
         private void UpdateRepositoryRecoverySurface()
@@ -4193,6 +4266,7 @@ namespace ResticBackuper.Dashboard
             }
             UpdateHeaderSubtitle();
             UpdateScheduleButton();
+            UpdateBackupButton(lastSnapshot);
             PublishWebPresentationState();
         }
 
@@ -4208,10 +4282,19 @@ namespace ResticBackuper.Dashboard
         // had: set the time to 18:00 at 21:00 and there was never going to be an 18:00 run today, but the freshness check would
         // call that slot missed until tomorrow's. When backups were current just before the change, they are taken to have been
         // current as of it, so those slots are not held against them, while the first slot after the change still has to be
-        // met. A schedule that was already overdue, paused or unread gets no such allowance, nor does the first one read after
-        // the app starts: a backup that fell behind is still reported as behind.
+        // met. A schedule that was already overdue, paused or unread gets no such allowance: a backup that fell behind is still
+        // reported as behind. An allowance that was given is kept with its run times, and the first schedule read after the app
+        // starts takes it up again when it still runs at those times.
         private void NoteScheduleReplaced(TaskSchedule previous, TaskSchedule replacement)
         {
+            if (previous == null && replacement != null && backupAlerts != null)
+            {
+                DateTime? kept = backupAlerts.CoveredThrough(BackupFreshnessEvaluator.RunTimesKey(replacement));
+                if (kept.HasValue)
+                {
+                    scheduleCoveredThroughUtc = kept;
+                }
+            }
             if (previous == null || replacement == null ||
                 BackupFreshnessEvaluator.SameRunTimes(previous, replacement))
             {
@@ -4230,6 +4313,12 @@ namespace ResticBackuper.Dashboard
             if (before.State == BackupFreshnessState.Healthy)
             {
                 scheduleCoveredThroughUtc = DateTime.UtcNow;
+                if (backupAlerts != null)
+                {
+                    backupAlerts.NoteCoveredThrough(
+                        BackupFreshnessEvaluator.RunTimesKey(replacement),
+                        scheduleCoveredThroughUtc.Value);
+                }
             }
         }
 
@@ -4293,9 +4382,11 @@ namespace ResticBackuper.Dashboard
                 repositoryVolumePath = path;
                 repositoryVolumeText = "Checking storage volume\u2026";
                 repositoryVolumeReady = true;
+                repositoryFolderPresent = true;
                 repositoryVolumeFreeBytes = -1;
                 repositoryVolumeTotalBytes = -1;
                 repositoryVolumeRead = false;
+                repositoryOldDriveLetter = string.Empty;
                 repositoryVolumeNextProbeAt = 0;
             }
             if (!repositoryVolumeProbeInFlight &&
@@ -4311,8 +4402,11 @@ namespace ResticBackuper.Dashboard
             repositoryVolumeProbeInFlight = true;
             string text;
             bool ready = true;
+            bool folderPresent = true;
             long freeBytes = -1;
             long totalBytes = -1;
+            string oldDriveLetter = string.Empty;
+            SourceConfiguration probedConfiguration = currentSourceConfiguration;
             try
             {
                 RepositoryVolumeProbe probed = await Task.Run(delegate
@@ -4327,12 +4421,17 @@ namespace ResticBackuper.Dashboard
                         driveFree = -1;
                         driveTotal = -1;
                     }
-                    return new RepositoryVolumeProbe(described, driveReady, driveFree, driveTotal);
+                    RepositoryVolumeProbe result = new RepositoryVolumeProbe(
+                        described, driveReady, driveReady && Directory.Exists(repositoryPath), driveFree, driveTotal);
+                    result.OldDriveLetter = probedConfiguration == null ? string.Empty : probedConfiguration.ReletteredBackupDrive();
+                    return result;
                 });
                 text = probed.Text;
                 ready = probed.Ready;
+                folderPresent = probed.FolderPresent;
                 freeBytes = probed.FreeBytes;
                 totalBytes = probed.TotalBytes;
+                oldDriveLetter = probed.OldDriveLetter;
             }
             catch
             {
@@ -4350,17 +4449,22 @@ namespace ResticBackuper.Dashboard
             repositoryVolumeNextProbeAt = MonotonicAfter(RepositoryVolumeRefreshInterval);
             if (string.Equals(text, repositoryVolumeText, StringComparison.Ordinal) &&
                 ready == repositoryVolumeReady &&
+                folderPresent == repositoryFolderPresent &&
                 repositoryVolumeRead &&
                 freeBytes == repositoryVolumeFreeBytes &&
-                totalBytes == repositoryVolumeTotalBytes)
+                totalBytes == repositoryVolumeTotalBytes &&
+                string.Equals(oldDriveLetter, repositoryOldDriveLetter, StringComparison.Ordinal))
             {
                 return;
             }
             repositoryVolumeText = text;
             repositoryVolumeReady = ready;
+            repositoryFolderPresent = folderPresent;
             repositoryVolumeFreeBytes = freeBytes;
             repositoryVolumeTotalBytes = totalBytes;
             repositoryVolumeRead = true;
+            repositoryOldDriveLetter = oldDriveLetter;
+            UpdatePendingChangeCard();
             UpdateHeaderSubtitle();
             PublishWebPresentationState();
         }
@@ -4438,7 +4542,8 @@ namespace ResticBackuper.Dashboard
                 string signature = string.Join(
                     "\u001f",
                     configuration.Sources.Select(source =>
-                        (source.IsProtectedCanary ? "canary:" : "user:") + source.SourcePath).ToArray()) +
+                        (source.IsProtectedCanary ? "canary:" : "user:") + source.SourcePath + "\u001e" +
+                        string.Join("\u001e", source.LeftOut.ToArray())).ToArray()) +
                     "\u001fmanager:" + (managerAvailable ? "1" : "0");
 
                 currentSourceConfiguration = configuration;
@@ -4564,7 +4669,9 @@ namespace ResticBackuper.Dashboard
                     "recovery_health.py"));
             bool blocked = BackupBlocksSourceChanges() || repositoryOperationInProgress ||
                 repositoryRecoveryInProgress || repositoryRecoveryStatus.Exists;
-            bool ready = managerAvailable && hasCanary && !blocked;
+            // The restore tool refuses while a key change is unfinished; the readiness check is how it gets finished.
+            bool keysUnfinished = pendingChange == PendingChangeKind.Keys;
+            bool ready = managerAvailable && hasCanary && !blocked && !keysUnfinished;
             openRestoreCenterButton.IsEnabled = ready;
             checkRecoveryReadinessButton.IsEnabled = healthAvailable && !blocked;
             // What the Restore page offers besides the text (`recovery.next` in native-types.ts).
@@ -4615,6 +4722,12 @@ namespace ResticBackuper.Dashboard
                 restoreReadinessTitle.Foreground = Amber;
                 restoreReadinessNext = "wait";
             }
+            else if (keysUnfinished)
+            {
+                restoreReadinessTitle.Text = "Finish the key change first";
+                restoreReadinessDetail.Text = PendingChangeDetail(pendingChange);
+                restoreReadinessTitle.Foreground = Amber;
+            }
             else
             {
                 restoreReadinessTitle.Text = "Ready to restore";
@@ -4649,7 +4762,15 @@ namespace ResticBackuper.Dashboard
                     configuration,
                     themeResolution.Palette);
                 window.Owner = this;
-                window.ShowDialog();
+                recoveryReadinessOpen = true;
+                try
+                {
+                    window.ShowDialog();
+                }
+                finally
+                {
+                    recoveryReadinessOpen = false;
+                }
                 RefreshDashboard();
             }
             catch (Exception error)
@@ -4734,9 +4855,11 @@ namespace ResticBackuper.Dashboard
                 backupStartInProgress ||
                 BackupRequestPending() ||
                 (lastSnapshot != null && lastSnapshot.IsActive);
+            string pendingReason = PendingChangeBlockedReason();
             if (addSourceButton != null)
             {
-                addSourceButton.IsEnabled = !sourceOperationInProgress && !backupConflict && managerAvailable;
+                addSourceButton.IsEnabled = !sourceOperationInProgress && !backupConflict && managerAvailable &&
+                    pendingReason.Length == 0;
                 // Say why the button is off; the dashboard shows this text where the button is.
                 string addSourceHelp = currentSourceConfiguration == null && !string.IsNullOrEmpty(sourceConfigurationNote)
                     ? sourceConfigurationNote
@@ -4744,20 +4867,29 @@ namespace ResticBackuper.Dashboard
                         ? "Folder management is unavailable because the protected manager is missing."
                         : sourceOperationInProgress
                             ? "Wait for the current folder change to finish."
-                            : backupConflict
-                                ? "Folder changes unlock when the current backup or protected operation finishes."
-                                : "Choose a folder to include in future backups. Windows will ask for approval.";
+                            : pendingReason.Length > 0
+                                ? pendingReason
+                                : backupConflict
+                                    ? "Folder changes unlock when the current backup or protected operation finishes."
+                                    : "Choose a folder to include in future backups. Windows will ask for approval.";
                 addSourceButton.ToolTip = addSourceHelp;
                 AutomationProperties.SetItemStatus(addSourceButton, addSourceHelp);
             }
+            bool onlyUserFolder = currentSourceConfiguration != null &&
+                currentSourceConfiguration.Sources.Count(source => !source.IsProtectedCanary) <= 1;
             foreach (Button removeButton in removeSourceButtons)
             {
                 BackupSourceView source = removeButton.Tag as BackupSourceView;
                 removeButton.IsEnabled = !sourceOperationInProgress &&
                     !backupConflict &&
+                    pendingReason.Length == 0 &&
                     managerAvailable &&
+                    !onlyUserFolder &&
                     source != null &&
                     !source.IsProtectedCanary;
+                // The folder tool refuses to remove the last folder, so the button says why before anything is asked.
+                removeButton.ToolTip = onlyUserFolder ? OnlyFolderReason : null;
+                ToolTipService.SetShowOnDisabled(removeButton, true);
             }
             UpdateBackupButton(lastSnapshot);
             UpdateCancelButton(lastSnapshot);
@@ -4765,6 +4897,7 @@ namespace ResticBackuper.Dashboard
             UpdateScheduleButton();
             UpdateRepositoryButtons();
             UpdateRepositoryRecoverySurface();
+            UpdatePendingChangeCard();
         }
 
         private void UpdateBackupButton(TelemetrySnapshot snapshot)
@@ -4789,20 +4922,22 @@ namespace ResticBackuper.Dashboard
             else if (!pending && backupRequestPendingUntil != 0)
             {
                 // The wait is over. Say once that nothing started, but only when the status is readable and shows no
-                // run since the request: an unreadable status says nothing either way. It is worded as a possibility,
-                // because the request was accepted and Windows does not say why a task did not start.
+                // run since the request: an unreadable status says nothing either way.
                 if (snapshot != null && !snapshot.IsActive && !snapshot.IsStatusUnavailable &&
                     string.IsNullOrEmpty(webTelemetryError) && !HasNewerBackupTelemetry(snapshot))
                 {
-                    backupNotStartedText = BackupNotStartedNotice;
-                    backupNotStartedBaselineRunId = backupRequestBaselineRunId;
-                    ShowTrayMessage(
-                        "Backup has not started",
-                        BackupNotStartedNotice,
-                        Forms.ToolTipIcon.Warning);
+                    if (backupRequestedUtc == default(DateTime))
+                    {
+                        ShowBackupNotStarted(BackupNotStartedNotice, backupRequestBaselineRunId);
+                    }
+                    else
+                    {
+                        ReportBackupNotStarted(backupRequestNumber, backupRequestBaselineRunId, backupRequestedUtc);
+                    }
                 }
                 backupRequestPendingUntil = 0;
                 backupRequestBaselineRunId = string.Empty;
+                backupRequestedUtc = default(DateTime);
             }
             // A run that appeared since (this one, or a scheduled one) answers the note.
             if (!string.IsNullOrEmpty(backupNotStartedText) && snapshot != null &&
@@ -4826,6 +4961,11 @@ namespace ResticBackuper.Dashboard
             {
                 label = "Waiting for approval…";
                 helpText = "Waiting for Windows approval to request the installed backup task.";
+            }
+            else if (changeComparisonInProgress)
+            {
+                label = "Comparing backups...";
+                helpText = "Wait for the two backups to be compared before starting a backup.";
             }
             else if (anomalyReviewInProgress)
             {
@@ -4861,6 +5001,11 @@ namespace ResticBackuper.Dashboard
                         ? "Wait for the move of your backup location to finish before starting a backup."
                         : "Repair the interrupted move of your backup location before starting another backup.";
             }
+            else if (pendingChange != PendingChangeKind.None && !sourceOperationInProgress)
+            {
+                label = "Backup paused";
+                helpText = PendingChangeBlockedReason();
+            }
             else if (scheduleOperationInProgress)
             {
                 label = "Schedule updating…";
@@ -4890,6 +5035,12 @@ namespace ResticBackuper.Dashboard
                 label = "Backup unavailable";
                 helpText = "Backups are off because the restore test file is missing. " + EngineProfile.Current.ReinstallAdvice();
             }
+            else if (BackupSchedulePaused())
+            {
+                // A paused task cannot be started on demand either, so the request would only be refused.
+                label = "Backups paused";
+                helpText = "Automatic backups are paused, which turns Back up now off too. Turn them back on in Edit schedule to back up.";
+            }
             else
             {
                 label = "Back up now";
@@ -4908,6 +5059,61 @@ namespace ResticBackuper.Dashboard
             AutomationProperties.SetHelpText(backupNowButton, helpText);
             AutomationProperties.SetItemStatus(backupNowButton, helpText);
             UpdateCancelButton(snapshot);
+        }
+
+        private void ShowBackupNotStarted(string text, string baselineRunId)
+        {
+            backupNotStartedText = text;
+            backupNotStartedBaselineRunId = baselineRunId;
+            // Windows did start this one and it is only slow to report, so nothing is wrong yet.
+            bool starting = text == BackupRequestOutcome.StillStarting;
+            ShowTrayMessage(
+                starting ? "Backup is still starting" : "Backup has not started",
+                text,
+                starting ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
+        }
+
+        // Reads what Task Scheduler recorded before saying why no run appeared. A newer request, or a run that turned up
+        // while it was reading, makes the answer moot.
+        private async void ReportBackupNotStarted(int request, string baselineRunId, DateTime requestedUtc)
+        {
+            TaskScheduleReadResult result = await ReadScheduleOffUiThreadAsync();
+            if (Dispatcher.HasShutdownStarted)
+            {
+                return;
+            }
+            bool read = result.Succeeded && result.Schedule != null;
+            if (read && !scheduleOperationInProgress)
+            {
+                ApplyScheduleReadResult(result);
+            }
+            TelemetrySnapshot snapshot = lastSnapshot;
+            if (request != backupRequestNumber || snapshot == null || snapshot.IsActive || snapshot.IsStatusUnavailable ||
+                (!string.IsNullOrWhiteSpace(snapshot.RunId) &&
+                !string.Equals(snapshot.RunId, baselineRunId, StringComparison.OrdinalIgnoreCase)))
+            {
+                return;
+            }
+            string text = read
+                ? BackupRequestOutcome.Describe(
+                    result.Schedule,
+                    requestedUtc,
+                    DateTime.UtcNow,
+                    TimeZoneInfo.Local,
+                    !repositoryVolumeReady,
+                    AlertWording.DriveOf(
+                        currentSourceConfiguration == null ? string.Empty : currentSourceConfiguration.RepositoryPath),
+                    currentSourceConfiguration != null &&
+                        IsGoogleDriveStorage(currentSourceConfiguration.RepositoryStorageMode))
+                : null;
+            ShowBackupNotStarted(text ?? BackupNotStartedNotice, baselineRunId);
+            UpdateBackupButton(snapshot);
+            PublishWebPresentationState();
+        }
+
+        private bool BackupSchedulePaused()
+        {
+            return currentTaskSchedule != null && !currentTaskSchedule.Enabled;
         }
 
         private bool CancellationBlocksMutations(TelemetrySnapshot snapshot)
@@ -5009,6 +5215,7 @@ namespace ResticBackuper.Dashboard
 
             if (cancelActionStatus != null)
             {
+                ForgetCancelNoticeOfAnEarlierRun(snapshot);
                 if (!string.IsNullOrWhiteSpace(cancellationNotice) &&
                     (cancellationNoticeExpiresAt == MonotonicNever ||
                         !MonotonicReached(cancellationNoticeExpiresAt)))
@@ -5048,11 +5255,16 @@ namespace ResticBackuper.Dashboard
                 (snapshot != null && snapshot.IsActive);
             bool enabled = needsReview && !anomalyReviewInProgress &&
                 helperAvailable && !conflict;
-            string label = anomalyReviewInProgress
+            bool confirming = anomalyReviewInProgress && !changeComparisonInProgress;
+            string label = confirming
                 ? "Waiting for approval..."
                 : "Review changes";
             string helpText;
-            if (anomalyReviewInProgress)
+            if (changeComparisonInProgress)
+            {
+                helpText = "Wait for the comparison of the two backups to finish, then confirm.";
+            }
+            else if (confirming)
             {
                 helpText = "Waiting for you to answer the Windows permission prompt.";
             }
@@ -5083,6 +5295,7 @@ namespace ResticBackuper.Dashboard
             AutomationProperties.SetName(reviewChangesButton, label);
             AutomationProperties.SetHelpText(reviewChangesButton, helpText);
             AutomationProperties.SetItemStatus(reviewChangesButton, helpText);
+            UpdateSeeChangesButton(snapshot, conflict);
         }
 
         private async void OnReviewChangesClick(object sender, RoutedEventArgs args)
@@ -5104,9 +5317,12 @@ namespace ResticBackuper.Dashboard
                 this,
                 wording.ConfirmQuestion + "\n\n" +
                     detail + "\n\n" +
-                    wording.ConfirmEffects + "\n\n" +
+                    (snapshot.ReviewIsEarlierRun ? wording.EarlierConfirmEffects ?? wording.ConfirmEffects : wording.ConfirmEffects) +
+                    "\n\n" +
                     "Windows will ask for your permission.",
-                "Unusual changes in your latest backup",
+                snapshot.ReviewIsEarlierRun
+                    ? "Unusual changes in an earlier backup"
+                    : "Unusual changes in your latest backup",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Warning,
                 MessageBoxResult.No);
@@ -5116,10 +5332,10 @@ namespace ResticBackuper.Dashboard
             }
 
             if (lastSnapshot == null || !lastSnapshot.NeedsAnomalyReview ||
-                !string.Equals(lastSnapshot.RunId, snapshot.RunId, StringComparison.Ordinal) ||
+                !string.Equals(lastSnapshot.ReviewRunId, snapshot.ReviewRunId, StringComparison.Ordinal) ||
                 !string.Equals(
-                    lastSnapshot.SnapshotId,
-                    snapshot.SnapshotId,
+                    lastSnapshot.ReviewSnapshotId,
+                    snapshot.ReviewSnapshotId,
                     StringComparison.Ordinal) ||
                 currentSourceConfiguration == null)
             {
@@ -5200,6 +5416,7 @@ namespace ResticBackuper.Dashboard
             int visibleSeconds)
         {
             cancellationNotice = message ?? string.Empty;
+            cancellationNoticeRunId = null;
             cancellationNoticeColor = foreground ?? MutedText;
             cancellationNoticeExpiresAt = visibleSeconds > 0
                 ? MonotonicAfter(TimeSpan.FromSeconds(visibleSeconds))
@@ -5231,6 +5448,26 @@ namespace ResticBackuper.Dashboard
                 peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
             }
             PublishWebPresentationState();
+        }
+
+        // A notice with no end ("the run stopped with an error") is about one run. The first readable status names that run;
+        // the next run takes the notice away.
+        private void ForgetCancelNoticeOfAnEarlierRun(TelemetrySnapshot snapshot)
+        {
+            if (cancellationNoticeExpiresAt != MonotonicNever || cancellationAwaitingTerminal || cancellationRequestInProgress ||
+                snapshot == null || snapshot.IsStatusUnavailable || string.IsNullOrWhiteSpace(snapshot.RunId))
+            {
+                return;
+            }
+            if (cancellationNoticeRunId == null)
+            {
+                cancellationNoticeRunId = snapshot.RunId;
+            }
+            else if (!string.Equals(cancellationNoticeRunId, snapshot.RunId, StringComparison.OrdinalIgnoreCase))
+            {
+                cancellationNotice = string.Empty;
+                cancellationNoticeExpiresAt = 0;
+            }
         }
 
         private void ObserveCancellationState(TelemetrySnapshot snapshot)
@@ -5373,8 +5610,17 @@ namespace ResticBackuper.Dashboard
             }
             nextScheduleRefreshAt = MonotonicAfter(TimeSpan.FromSeconds(30));
             ApplyScheduleReadResult(scheduleCheck);
-            if (currentTaskSchedule == null ||
-                currentTaskSchedule.State != BackupTaskState.Running)
+            if (currentTaskSchedule == null)
+            {
+                // Not knowing is not the same as finished.
+                SetCancellationStatus(
+                    "Rewindle couldn’t check the backup task just now, so nothing was cancelled. Try again.",
+                    Amber,
+                    12);
+                UpdateCancelButton(snapshot);
+                return;
+            }
+            if (currentTaskSchedule.State != BackupTaskState.Running)
             {
                 SetCancellationStatus(
                     "Nothing to cancel: the backup has already finished.",
@@ -5529,6 +5775,10 @@ namespace ResticBackuper.Dashboard
             {
                 helpText = "Finish or close the location change dialog before changing the schedule.";
             }
+            else if (pendingChange == PendingChangeKind.Keys)
+            {
+                helpText = PendingChangeBlockedReason();
+            }
             else if (currentTaskSchedule == null)
             {
                 // What Windows reported stays available to the web page (schedule.error) and to assistive
@@ -5551,6 +5801,7 @@ namespace ResticBackuper.Dashboard
                 !sourceOperationInProgress &&
                 !repositoryOperationInProgress &&
                 !RepositoryRecoveryBlocksMutations() &&
+                pendingChange != PendingChangeKind.Keys &&
                 currentTaskSchedule != null;
             editScheduleButton.ToolTip = helpText;
             AutomationProperties.SetHelpText(editScheduleButton, helpText);
@@ -5598,6 +5849,7 @@ namespace ResticBackuper.Dashboard
                 (lastSnapshot != null && lastSnapshot.IsActive);
             bool enabled = !repositoryOperationInProgress &&
                 !RepositoryRecoveryBlocksMutations() &&
+                pendingChange == PendingChangeKind.None &&
                 !previewEnabled &&
                 !sourceOperationInProgress &&
                 !scheduleOperationInProgress &&
@@ -5631,6 +5883,10 @@ namespace ResticBackuper.Dashboard
             else if (sourceOperationInProgress)
             {
                 helpText = "Wait for the folder change to finish before changing the backup location.";
+            }
+            else if (pendingChange != PendingChangeKind.None)
+            {
+                helpText = PendingChangeBlockedReason();
             }
             else if (scheduleOperationInProgress)
             {
@@ -5829,6 +6085,16 @@ namespace ResticBackuper.Dashboard
                     "Backup location repaired",
                     "Rewindle checked your backup location. Backups can run again.",
                     Forms.ToolTipIcon.Info);
+                if (!string.IsNullOrWhiteSpace(result.LeftoverPath))
+                {
+                    MessageBox.Show(
+                        this,
+                        "Backups can run again, and your backups are complete in the old location. Part of the unfinished " +
+                            "copy may be left in " + result.LeftoverPath + ".",
+                        "Backup location repaired",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
+                }
             }
         }
 
@@ -5857,6 +6123,7 @@ namespace ResticBackuper.Dashboard
             repositoryOperationInProgress = true;
             UpdateSourceButtons();
             bool changed = false;
+            bool reconnected = false;
             try
             {
                 RepositoryLocationWindow window = new RepositoryLocationWindow(
@@ -5865,6 +6132,7 @@ namespace ResticBackuper.Dashboard
                 window.Owner = this;
                 window.ShowDialog();
                 changed = window.RepositoryChanged;
+                reconnected = window.Reconnected;
             }
             finally
             {
@@ -5876,8 +6144,10 @@ namespace ResticBackuper.Dashboard
             if (changed)
             {
                 ShowTrayMessage(
-                    "Backup location changed",
-                    "New backups go to the new location. The old one was kept, with its backups.",
+                    reconnected ? "Backup folder found" : "Backup location changed",
+                    reconnected
+                        ? "Rewindle uses your backup folder under its drive's new letter."
+                        : "New backups go to the new location. The old one was kept, with its backups.",
                     Forms.ToolTipIcon.Info);
             }
         }
@@ -5986,7 +6256,7 @@ namespace ResticBackuper.Dashboard
             }
             catch (Exception error)
             {
-                managerResult = ScheduleManagerResult.Failure(error.Message, -1);
+                managerResult = ScheduleManagerResult.Failure(error.Message, -1, ScheduleChangeOutcome.Unknown);
             }
 
             if (managerResult.UserCancelled)
@@ -6028,16 +6298,42 @@ namespace ResticBackuper.Dashboard
                 SetCurrentTaskSchedule(independentRead.Succeeded
                     ? independentRead.Schedule
                     : null);
-                SetScheduleStatus(
-                    "Windows did not confirm the new schedule. Check it before relying on it.",
-                    Rose,
-                    "error");
+                ScheduleChangeOutcome outcome = managerResult.Succeeded
+                    ? ScheduleChangeOutcome.Unknown
+                    : managerResult.Outcome;
+                string status;
+                string title = "Schedule change failed";
+                string explanation;
+                switch (outcome)
+                {
+                    case ScheduleChangeOutcome.NotChanged:
+                        status = "The schedule was not changed.";
+                        explanation = "The new schedule could not be applied. The schedule was not changed.";
+                        break;
+                    case ScheduleChangeOutcome.Restored:
+                        status = "The change failed. The previous schedule is back.";
+                        explanation = "The new schedule could not be applied, so the previous schedule was put back.";
+                        break;
+                    case ScheduleChangeOutcome.RestoreFailed:
+                        status = "Check the backup schedule: the previous one may not be back.";
+                        title = "Check the backup schedule";
+                        explanation = "The new schedule could not be applied, and the previous schedule could not be " +
+                            "restored for certain. Check the schedule shown in Rewindle, then set it again in Edit schedule.";
+                        break;
+                    default:
+                        status = "Windows did not confirm the new schedule. Check it before relying on it.";
+                        explanation = "Windows did not confirm the new schedule. Check the schedule shown in Rewindle " +
+                            "before relying on it.";
+                        break;
+                }
+                bool untouched = outcome == ScheduleChangeOutcome.NotChanged || outcome == ScheduleChangeOutcome.Restored;
+                SetScheduleStatus(status, untouched ? Amber : Rose, untouched ? "warning" : "error");
                 // One plain sentence first. What Windows reported follows it, for anyone who needs the reason.
                 DashboardDialog.Notify(
                     this,
                     themeResolution.Palette,
-                    "Schedule change failed",
-                    "Windows did not confirm the new schedule. Check the schedule shown in Rewindle before relying on it.",
+                    title,
+                    explanation,
                     new[] { "What Windows reported: " + scheduleReadError },
                     "Close",
                     true);
@@ -6089,9 +6385,18 @@ namespace ResticBackuper.Dashboard
 
         private bool BackupBlocksSourceChanges()
         {
+            // An interrupted move that is still recorded blocks every change until it is dealt with.
+            return ProtectedWorkRunning() || RepositoryRecoveryBlocksMutations();
+        }
+
+        // Something that changes what Rewindle reads is running now. The record of an interrupted move on its own is not: it
+        // stays until the move is repaired, and saving a problem report is what the page asks for when it cannot be.
+        private bool ProtectedWorkRunning()
+        {
             return scheduleOperationInProgress ||
                 repositoryOperationInProgress ||
-                RepositoryRecoveryBlocksMutations() ||
+                repositoryRecoveryInProgress ||
+                RepositoryMoveRunning() ||
                 CancellationBlocksMutations(lastSnapshot) ||
                 anomalyReviewInProgress ||
                 backupStartInProgress ||
@@ -6102,7 +6407,7 @@ namespace ResticBackuper.Dashboard
         // Why a folder change cannot be asked for now, or an empty string when it can. A change that is already waiting for its
         // Windows approval comes first: a second removal of the same folder (a second click that reached the dashboard after the
         // first was confirmed) must not open a second confirmation or a second approval prompt. BackupBlocksSourceChanges leaves
-        // it out on purpose, because diagnostics export and Restore readiness also ask it, and they are not folder changes.
+        // it out on purpose, because Restore readiness also asks it, and it is not a folder change.
         private string SourceChangeBlockedReason()
         {
             if (sourceOperationInProgress)
@@ -6113,7 +6418,27 @@ namespace ResticBackuper.Dashboard
             {
                 return "A backup is starting or already running.";
             }
-            return string.Empty;
+            string pending = PendingChangeBlockedReason();
+            return pending.Length > 0 ? pending : BackupDriveBlockedReason();
+        }
+
+        // The folder tool reads the backup folder before it changes anything, so without it the Windows prompt would only end
+        // in an error. The drive is looked at once a minute, so a refusal has it looked at again at the next refresh.
+        private string BackupDriveBlockedReason()
+        {
+            // Nothing is held back before the first look at the drive has answered.
+            if (!repositoryVolumeRead || (repositoryVolumeReady && repositoryFolderPresent))
+            {
+                return string.Empty;
+            }
+            ProbeRepositorySpaceSooner();
+            if (!string.IsNullOrEmpty(repositoryOldDriveLetter))
+            {
+                return "Your backup drive has a new letter. Choose Change location and pick your backup folder on it first.";
+            }
+            return currentSourceConfiguration != null && IsGoogleDriveStorage(currentSourceConfiguration.RepositoryStorageMode)
+                ? "Rewindle can\u2019t find your backup folder. Check that Google Drive is running and signed in first."
+                : "Rewindle can\u2019t find your backup folder. Check that its drive is connected first.";
         }
 
         private async void OnBackupNowClick(object sender, RoutedEventArgs args)
@@ -6126,6 +6451,8 @@ namespace ResticBackuper.Dashboard
                 BackupRequestPending() ||
                 currentSourceConfiguration == null ||
                 !currentSourceConfiguration.Sources.Any(source => source.IsProtectedCanary) ||
+                pendingChange != PendingChangeKind.None ||
+                BackupSchedulePaused() ||
                 (lastSnapshot != null && lastSnapshot.IsActive))
             {
                 return;
@@ -6159,6 +6486,8 @@ namespace ResticBackuper.Dashboard
                 BackupRequestPending() ||
                 currentSourceConfiguration == null ||
                 !currentSourceConfiguration.Sources.Any(source => source.IsProtectedCanary) ||
+                pendingChange != PendingChangeKind.None ||
+                BackupSchedulePaused() ||
                 (lastSnapshot != null && lastSnapshot.IsActive))
             {
                 UpdateBackupButton(lastSnapshot);
@@ -6166,6 +6495,7 @@ namespace ResticBackuper.Dashboard
             }
 
             string baselineRunId = lastSnapshot == null ? string.Empty : lastSnapshot.RunId;
+            DateTime requestedUtc = DateTime.UtcNow;
             backupStartInProgress = true;
             UpdateBackupButton(lastSnapshot);
             BackupTaskRequestResult result;
@@ -6206,6 +6536,8 @@ namespace ResticBackuper.Dashboard
             else
             {
                 backupRequestBaselineRunId = baselineRunId ?? string.Empty;
+                backupRequestedUtc = requestedUtc;
+                backupRequestNumber++;
                 backupRequestPendingUntil = MonotonicAfter(TimeSpan.FromSeconds(45));
                 // This request replaces the answer to the last one.
                 backupNotStartedText = string.Empty;
@@ -6268,6 +6600,11 @@ namespace ResticBackuper.Dashboard
                 SetSourceNotice("The folder that holds the restore test file cannot be removed.", Amber, 8);
                 return;
             }
+            if (currentSourceConfiguration.Sources.Count(source => !source.IsProtectedCanary) <= 1)
+            {
+                SetSourceNotice(OnlyFolderReason, Amber, 10);
+                return;
+            }
 
             if (!ConfirmSourceRemoval(selected))
             {
@@ -6283,10 +6620,90 @@ namespace ResticBackuper.Dashboard
             await ApplySourceChange("Remove", selected.SourcePath);
         }
 
+        private const string OnlyFolderReason =
+            "This is your only folder, so it can't be removed. To back up something else instead, add that folder first.";
+
         private bool ConfirmSourceRemoval(BackupSourceView source)
         {
+            return ConfirmSourceChange(
+                "Remove folder from future backups?",
+                "Rewindle will stop backing up this folder. Backups you've already made are kept, " +
+                    "and you can still restore this folder's files from them. Windows will ask for your permission.",
+                new[] { source },
+                "Keep folder",
+                "Remove from future backups",
+                true);
+        }
+
+        // Whether another drive answers at this folder's drive letter than the one it was protected on: it was replaced or
+        // reformatted, or a different drive now has the letter. The backup refuses such a folder. Reads only.
+        private static bool IsOnAnotherDrive(BackupSourceView source)
+        {
+            string serial = SourceConfiguration.ReadVolumeSerial(source.SourcePath);
+            return serial.Length > 0 && Directory.Exists(source.SourcePath) &&
+                !string.Equals(serial, source.ExpectedVolumeSerial, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // "This is the new drive": the folder tool records the drive that is there for every protected folder on that drive letter,
+        // so the question names them all.
+        private async void OnAcceptNewDrive(string sourcePath)
+        {
+            if (currentSourceConfiguration == null)
+            {
+                return;
+            }
+            string unavailable = SourceChangeBlockedReason();
+            if (unavailable.Length > 0)
+            {
+                SetSourceNotice(unavailable, Amber, 10);
+                PublishWebPresentationState();
+                return;
+            }
+            BackupSourceView selected = currentSourceConfiguration.Sources.FirstOrDefault(
+                source => string.Equals(source.SourcePath, sourcePath, StringComparison.OrdinalIgnoreCase));
+            if (selected == null || !IsOnAnotherDrive(selected))
+            {
+                SetSourceNotice("That folder is on the drive Rewindle expects, so nothing needed changing.", Amber, 8);
+                PublishWebPresentationState();
+                return;
+            }
+            string root = System.IO.Path.GetPathRoot(selected.SourcePath);
+            BackupSourceView[] moving = currentSourceConfiguration.Sources
+                .Where(source => string.Equals(System.IO.Path.GetPathRoot(source.SourcePath), root, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            if (!ConfirmSourceChange(
+                "Use the new drive for backups?",
+                "Rewindle expected a different drive at " + root.TrimEnd('\\') + ". Choose This is the new drive only if you replaced or " +
+                    "reformatted that drive, and what is on it now is what you want backed up. The next backup reads these folders " +
+                    "again. Backups you've already made are kept. Windows will ask for your permission.",
+                moving,
+                "Cancel",
+                "This is the new drive",
+                false))
+            {
+                return;
+            }
+            // The dialog was open for a while: check again, including a folder change that started meanwhile.
+            string blocked = SourceChangeBlockedReason();
+            if (blocked.Length > 0)
+            {
+                SetSourceNotice(blocked + " Try the folder change again afterward.", Amber, 10);
+                return;
+            }
+            await ApplySourceChange("AcceptDrive", selected.SourcePath);
+        }
+
+        // Asks before a folder change. True when the person chose to go ahead.
+        private bool ConfirmSourceChange(
+            string heading,
+            string explanation,
+            IList<BackupSourceView> folders,
+            string keepLabel,
+            string confirmLabel,
+            bool destructive)
+        {
             Window dialog = new Window();
-            dialog.Title = "Remove folder from future backups?";
+            dialog.Title = heading;
             dialog.Owner = this;
             dialog.Width = 530;
             dialog.SizeToContent = SizeToContent.Height;
@@ -6306,15 +6723,14 @@ namespace ResticBackuper.Dashboard
 
             StackPanel content = new StackPanel();
             TextBlock title = new TextBlock();
-            title.Text = "Remove folder from future backups?";
+            title.Text = heading;
             title.FontSize = 20;
             title.FontWeight = FontWeights.SemiBold;
             title.Foreground = PrimaryText;
             content.Children.Add(title);
 
             TextBlock warning = new TextBlock();
-            warning.Text = "Rewindle will stop backing up this folder. Backups you've already made are kept, " +
-                "and you can still restore this folder's files from them. Windows will ask for your permission.";
+            warning.Text = explanation;
             warning.FontSize = 13;
             warning.Foreground = BrushFrom("#B7C5D1");
             warning.TextWrapping = TextWrapping.Wrap;
@@ -6328,20 +6744,33 @@ namespace ResticBackuper.Dashboard
             folder.CornerRadius = new CornerRadius(10);
             folder.Padding = new Thickness(13, 10, 13, 10);
             StackPanel folderDetails = new StackPanel();
-            TextBlock folderName = new TextBlock();
-            folderName.Text = source.DisplayName;
-            folderName.FontSize = 14;
-            folderName.FontWeight = FontWeights.SemiBold;
-            folderName.Foreground = PrimaryText;
-            folderDetails.Children.Add(folderName);
-            TextBlock folderPath = new TextBlock();
-            folderPath.Text = source.SourcePath;
-            folderPath.FontSize = 12;
-            folderPath.Foreground = MutedText;
-            folderPath.TextWrapping = TextWrapping.Wrap;
-            folderPath.Margin = new Thickness(0, 3, 0, 0);
-            folderDetails.Children.Add(folderPath);
-            folder.Child = folderDetails;
+            foreach (BackupSourceView source in folders)
+            {
+                TextBlock folderName = new TextBlock();
+                folderName.Text = source.DisplayName;
+                folderName.FontSize = 14;
+                folderName.FontWeight = FontWeights.SemiBold;
+                folderName.Foreground = PrimaryText;
+                folderName.Margin = new Thickness(0, folderDetails.Children.Count == 0 ? 0 : 9, 0, 0);
+                folderDetails.Children.Add(folderName);
+                TextBlock folderPath = new TextBlock();
+                folderPath.Text = source.SourcePath;
+                folderPath.FontSize = 12;
+                folderPath.Foreground = MutedText;
+                folderPath.TextWrapping = TextWrapping.Wrap;
+                folderPath.Margin = new Thickness(0, 3, 0, 0);
+                folderDetails.Children.Add(folderPath);
+            }
+            // A drive can hold many folders (This is the new drive names them all): the list scrolls, so the buttons under it
+            // stay on the screen. It takes the keyboard only when there is more than one folder to scroll through.
+            ScrollViewer folderScroll = new ScrollViewer();
+            folderScroll.MaxHeight = 240;
+            folderScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            folderScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            folderScroll.Focusable = folders.Count > 1;
+            folderScroll.Content = folderDetails;
+            AutomationProperties.SetName(folderScroll, "Folders");
+            folder.Child = folderScroll;
             content.Children.Add(folder);
 
             StackPanel actions = new StackPanel();
@@ -6349,29 +6778,32 @@ namespace ResticBackuper.Dashboard
             actions.HorizontalAlignment = HorizontalAlignment.Right;
             actions.Margin = new Thickness(0, 19, 0, 0);
 
-            Button keep = CreateButton("Keep folder");
+            Button keep = CreateButton(keepLabel);
             keep.MinHeight = 36;
             keep.IsCancel = true;
             keep.Click += delegate { dialog.DialogResult = false; };
-            AutomationProperties.SetName(keep, "Keep folder");
+            AutomationProperties.SetName(keep, keepLabel);
             actions.Children.Add(keep);
 
-            Button remove = CreateButton("Remove from future backups");
-            remove.Margin = new Thickness(10, 0, 0, 0);
-            remove.MinHeight = 36;
-            remove.Background = Rose;
-            remove.BorderBrush = BrushFrom("#FF9AAA");
-            remove.Foreground = BrushFrom("#201016");
-            remove.Click += delegate { dialog.DialogResult = true; };
-            AutomationProperties.SetName(remove, "Remove from future backups");
-            AutomationProperties.SetHelpText(remove, warning.Text);
-            actions.Children.Add(remove);
+            Button confirm = CreateButton(confirmLabel);
+            confirm.Margin = new Thickness(10, 0, 0, 0);
+            confirm.MinHeight = 36;
+            if (destructive)
+            {
+                confirm.Background = Rose;
+                confirm.BorderBrush = BrushFrom("#FF9AAA");
+                confirm.Foreground = BrushFrom("#201016");
+            }
+            confirm.Click += delegate { dialog.DialogResult = true; };
+            AutomationProperties.SetName(confirm, confirmLabel);
+            AutomationProperties.SetHelpText(confirm, warning.Text);
+            actions.Children.Add(confirm);
             content.Children.Add(actions);
 
             frame.Child = content;
             dialog.Content = frame;
             DashboardVisualStyle.ApplyDialogEntrance(dialog);
-            AutomationProperties.SetName(dialog, "Remove folder from future backups");
+            AutomationProperties.SetName(dialog, heading.TrimEnd('?'));
             bool? result = dialog.ShowDialog();
             return result.HasValue && result.Value;
         }
@@ -6386,9 +6818,16 @@ namespace ResticBackuper.Dashboard
                 return;
             }
             bool isAdd = string.Equals(action, "Add", StringComparison.Ordinal);
+            // Leaving a folder or file inside a protected folder out, or including it again: told apart from adding and removing
+            // a protected folder in what is checked afterwards and what is said.
+            bool isExclude = string.Equals(action, "Exclude", StringComparison.Ordinal);
+            bool isInclude = string.Equals(action, "Include", StringComparison.Ordinal);
+            bool isRemove = string.Equals(action, "Remove", StringComparison.Ordinal);
             SourceConfiguration configuration = currentSourceConfiguration;
             int operationGeneration = sourceOperationGeneration + 1;
             sourceOperationInProgress = true;
+            sourceChangeOutcomeUnknown = false;
+            bool managerReturned = false;
             if (isAdd)
             {
                 sourceOperationGeneration = operationGeneration;
@@ -6421,6 +6860,27 @@ namespace ResticBackuper.Dashboard
                         {
                             if (!isAdd)
                             {
+                                // The prompt has been answered. Only Add has stages of its own, so the others' notice says
+                                // what runs now. Skipped when the tool has already finished and said how it went.
+                                Dispatcher.BeginInvoke(
+                                    new Action(delegate
+                                    {
+                                        if (!managerReturned)
+                                        {
+                                            SetSourceNotice(
+                                                isRemove
+                                                    ? "Removing the folder from future backups..."
+                                                    : isExclude
+                                                        ? "Leaving it out of future backups..."
+                                                        : isInclude
+                                                            ? "Including it again..."
+                                                            : "Recording the new drive...",
+                                                BlueText,
+                                                600);
+                                            PublishWebPresentationState();
+                                        }
+                                    }),
+                                    DispatcherPriority.Background);
                                 return;
                             }
                             Dispatcher.BeginInvoke(
@@ -6448,11 +6908,17 @@ namespace ResticBackuper.Dashboard
             }
             finally
             {
+                managerReturned = true;
                 if (!isAdd || sourceOperationGeneration == operationGeneration)
                 {
                     sourceOperationInProgress = false;
                 }
+                // A tick during the change may have seen the tool's own journal, which is gone again when the change went through.
+                RefreshPendingChange();
             }
+            // An answer that couldn't be used says nothing either way. The settings the tool writes do, when they show the change.
+            bool madeAnyway = !result.Succeeded && result.OutcomeUnknown &&
+                FolderChangeIsInPlace(configuration, action, sourcePath);
 
             if (result.UserCancelled)
             {
@@ -6478,8 +6944,9 @@ namespace ResticBackuper.Dashboard
                 RefreshSources(false);
                 return;
             }
-            if (!result.Succeeded)
+            if (!result.Succeeded && !madeAnyway)
             {
+                sourceChangeOutcomeUnknown = result.OutcomeUnknown;
                 string detail = string.IsNullOrWhiteSpace(result.ErrorMessage)
                     ? "Windows didn't finish the change. Rewindle can't tell whether it was made, so check the folder list before you try again."
                     : result.ErrorMessage;
@@ -6499,7 +6966,7 @@ namespace ResticBackuper.Dashboard
                     MessageBox.Show(
                         this,
                         detail,
-                        "Folder change failed",
+                        result.OutcomeUnknown ? "Folder change not confirmed" : "Folder change failed",
                         MessageBoxButton.OK,
                         MessageBoxImage.Error);
                 }
@@ -6527,13 +6994,20 @@ namespace ResticBackuper.Dashboard
                 configuration.ConfigGeneration < long.MaxValue &&
                 result.ConfigGeneration == configuration.ConfigGeneration + 1 &&
                 currentSourceConfiguration.ConfigGeneration == result.ConfigGeneration;
-            bool confirmed = planConfirmed &&
-                (isAdd
-                    ? isPresent
-                    : !isPresent);
+            bool isLeftOut = currentSourceConfiguration != null && currentSourceConfiguration.IsLeftOut(sourcePath);
+            bool confirmed = madeAnyway || (planConfirmed &&
+                (isRemove
+                    ? !isPresent
+                    : isExclude
+                        ? isLeftOut
+                        : isInclude
+                            ? !isLeftOut
+                            : isPresent));
             if (!confirmed)
             {
-                string detail = "Windows reported success, but Rewindle can't see the change in its settings. Nothing was added. Close and reopen Rewindle, then try again.";
+                sourceChangeOutcomeUnknown = true;
+                string detail = "Windows reported success, but Rewindle can't see the change in its settings, so check the folder list " +
+                    "before you try again. Close and reopen Rewindle first.";
                 if (isAdd && sourceOperationGeneration == operationGeneration)
                 {
                     SetSourceOperationStage(
@@ -6569,12 +7043,64 @@ namespace ResticBackuper.Dashboard
                     ShowTrayMessage("Folder added", sourcePath + " will be included in your next backup.", Forms.ToolTipIcon.Info);
                 }
             }
-            else
+            else if (isExclude)
+            {
+                SetSourceNotice("Left out. Rewindle won't back it up any more. Backups you already made keep it, unless clean-up of old backups removes them.", Green, 12);
+                ShowTrayMessage("Left out of your backups", sourcePath + " won't be backed up any more.", Forms.ToolTipIcon.Info);
+            }
+            else if (isInclude)
+            {
+                SetSourceNotice("Included again. It will be backed up from your next backup.", Green, 12);
+                ShowTrayMessage("Included again", sourcePath + " will be included in your next backup.", Forms.ToolTipIcon.Info);
+            }
+            else if (isRemove)
             {
                 SetSourceNotice("Folder removed. Rewindle won't back it up any more; backups you already made are kept.", Green, 12);
                 ShowTrayMessage("Folder removed", sourcePath + " won't be backed up any more.", Forms.ToolTipIcon.Info);
             }
+            else
+            {
+                SetSourceNotice("New drive recorded. The next backup reads its folders again; backups you already made are kept.", Green, 12);
+                ShowTrayMessage("New drive recorded", "Rewindle now backs up the drive that is there.", Forms.ToolTipIcon.Info);
+            }
             UpdateSourceButtons();
+        }
+
+        // Whether the installed settings show this change made, for when the folder tool's own answer couldn't be used.
+        private static bool FolderChangeIsInPlace(SourceConfiguration before, string action, string sourcePath)
+        {
+            try
+            {
+                SourceConfiguration now = SourceConfiguration.Load();
+                // The record of an unfinished change is still there: the next folder change would undo it.
+                if (File.Exists(System.IO.Path.Combine(now.StateDirectory, FolderChangeJournalName)) ||
+                    !string.Equals(now.PlanId, before.PlanId, StringComparison.Ordinal) ||
+                    now.ConfigGeneration != before.ConfigGeneration + 1)
+                {
+                    return false;
+                }
+                // For these two, sourcePath is the folder or file inside a protected folder.
+                if (string.Equals(action, "Exclude", StringComparison.Ordinal))
+                {
+                    return now.IsLeftOut(sourcePath);
+                }
+                if (string.Equals(action, "Include", StringComparison.Ordinal))
+                {
+                    return !now.IsLeftOut(sourcePath);
+                }
+                BackupSourceView source = now.Sources.FirstOrDefault(
+                    item => string.Equals(item.SourcePath, sourcePath, StringComparison.OrdinalIgnoreCase));
+                if (string.Equals(action, "Remove", StringComparison.Ordinal))
+                {
+                    return source == null;
+                }
+                return source != null &&
+                    (string.Equals(action, "Add", StringComparison.Ordinal) || !IsOnAnotherDrive(source));
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         private void SetSourceNotice(string message, Brush color, int seconds)
@@ -6625,7 +7151,8 @@ namespace ResticBackuper.Dashboard
                     // Run details take the run from this list, so counts that arrived later bind it again too.
                     .Append(run.FilesNew.ToString(CultureInfo.InvariantCulture)).Append(',')
                     .Append(run.FilesChanged.ToString(CultureInfo.InvariantCulture)).Append(',')
-                    .Append(run.FilesUnmodified.ToString(CultureInfo.InvariantCulture)).Append('\n');
+                    .Append(run.FilesUnmodified.ToString(CultureInfo.InvariantCulture)).Append(',')
+                    .Append(run.UnusualChanges ? '1' : '0').Append('\n');
             }
             return builder.ToString();
         }
@@ -6633,6 +7160,7 @@ namespace ResticBackuper.Dashboard
         private void ApplySnapshot(TelemetrySnapshot snapshot)
         {
             ObserveCancellationState(snapshot);
+            SettleFailureDetail(snapshot);
             heroTitle.Text = snapshot.StatusLabel;
             heroDetail.Text = snapshot.StatusDetail;
             bool showLiveProgress = snapshot.IsActive || snapshot.IsFailure;
@@ -6712,7 +7240,9 @@ namespace ResticBackuper.Dashboard
                     else
                     {
                     heroTitle.Text = snapshot.NeedsAnomalyReview
-                        ? "Backup verified — confirm these changes"
+                        ? snapshot.ReviewIsEarlierRun
+                            ? "Backup verified — confirm earlier changes"
+                            : "Backup verified — confirm these changes"
                         : "Backup verified";
                     etaTitle.Text = snapshot.NeedsAnomalyReview
                         ? "Next step"
@@ -6723,7 +7253,9 @@ namespace ResticBackuper.Dashboard
                             ? "Unavailable"
                             : currentTaskSchedule.NextRunDisplay;
                     etaHint.Text = snapshot.NeedsAnomalyReview
-                        ? EngineProfile.Current.AnomalyReview.HoldHeroDetail
+                        ? snapshot.ReviewIsEarlierRun
+                            ? "An earlier backup changed far more than usual. Look it over, then choose Confirm these changes."
+                            : EngineProfile.Current.AnomalyReview.HoldHeroDetail
                         : currentTaskSchedule == null
                             ? "Installed schedule could not be verified"
                             : "Latest backup and restore test verified  •  " + currentTaskSchedule.Summary;
@@ -6833,6 +7365,7 @@ namespace ResticBackuper.Dashboard
             ApplyFreshnessStatus(snapshot);
             ApplyOffsiteStatus(snapshot);
             ApplyRepositoryRecoveryPrimaryStatus(snapshot);
+            ApplyPendingChangePrimaryStatus(snapshot);
 
             IList<RunMetricView> history = snapshot.History ?? new List<RunMetricView>();
             RunMetricView selectedRun = historyGrid.SelectedItem as RunMetricView;
@@ -6909,9 +7442,9 @@ namespace ResticBackuper.Dashboard
                 status = new OffsiteStatusView();
             }
 
-            // A check that failed says what to do about it on a line of its own, in the same plain style (the web page words
-            // it as the card's next step, and keeps this text as the details).
-            string offsiteDetail = status.Kind == OffsiteStatusKind.Failed && !string.IsNullOrEmpty(status.NextStep)
+            // A check that failed, or that isn't scheduled, says what to do about it on a line of its own, in the same plain style
+            // (the web page words it as the card's next step, and keeps this text as the details).
+            string offsiteDetail = (status.Kind == OffsiteStatusKind.Failed || status.CheckNotScheduled) && !string.IsNullOrEmpty(status.NextStep)
                 ? status.StatusDetail + "\n" + status.NextStep
                 : status.StatusDetail;
             settingsOffsiteStatus.Text = status.StatusLabel;
@@ -7264,16 +7797,18 @@ namespace ResticBackuper.Dashboard
                 // The state key is the run's phase (starting, backing up, verifying, checking...), so every step of one run
                 // lands here. Only the step from "not running" to "running" is a backup starting; the steps inside a run, and
                 // a cancel being carried out, have nothing new to announce.
-                if (!wasActive)
+                if (!wasActive && RunNoticesWanted())
                 {
                     ShowTrayMessage("Backup started", "Rewindle is backing up your files.", Forms.ToolTipIcon.Info);
                 }
             }
-            else if (snapshot.NeedsAnomalyReview)
+            else if (snapshot.NeedsAnomalyReview &&
+                snapshot.StateKey.StartsWith("success", StringComparison.Ordinal))
             {
                 ShowTrayMessage(
                     "Backup finished: please look it over",
-                    "Far more files changed than usual. Open Rewindle and choose Confirm these changes. Nothing was deleted.",
+                    (snapshot.ReviewIsEarlierRun ? "An earlier backup changed far more files than usual." : "Far more files changed than usual.")
+                        + " Open Rewindle and choose Confirm these changes. Nothing was deleted.",
                     Forms.ToolTipIcon.Warning);
             }
             else if (snapshot.AnomalyReviewAcknowledged)
@@ -7285,12 +7820,18 @@ namespace ResticBackuper.Dashboard
             }
             else if (snapshot.IsSuccess)
             {
-                ShowTrayMessage("Backup verified", "Your files were backed up, checked, and test-restored.", Forms.ToolTipIcon.Info);
+                if (RunNoticesWanted())
+                {
+                    ShowTrayMessage("Backup verified", "Your files were backed up, checked, and test-restored.", Forms.ToolTipIcon.Info);
+                }
             }
             else if (snapshot.IsFailure && !alertToastShownThisRefresh)
             {
                 // Not when this refresh already said "Backups keep failing" (see UpdateBackupAlerts), which includes this run.
-                ShowTrayMessage("Backup didn\u2019t finish", snapshot.StatusDetail, Forms.ToolTipIcon.Error);
+                if (FailureNoticeWanted())
+                {
+                    ShowTrayMessage("Backup didn\u2019t finish", snapshot.StatusDetail, Forms.ToolTipIcon.Error);
+                }
             }
             lastStateKey = snapshot.StateKey;
         }
@@ -7481,7 +8022,12 @@ namespace ResticBackuper.Dashboard
             {
                 double percent = Math.Max(0.0, Math.Min(1.0, snapshot.Percent)) * 100.0;
                 return prefix + "backup running " +
-                    Math.Round(percent, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.CurrentCulture) + "%";
+                    Math.Round(percent, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.CurrentCulture) + "%" +
+                    DescribeRunAlert();
+            }
+            if (BackupsPausedForRepair())
+            {
+                return prefix + "backups paused, open to repair";
             }
             string failingStreak = DescribeFailingStreak();
             if (failingStreak.Length > 0)
@@ -7567,6 +8113,24 @@ namespace ResticBackuper.Dashboard
             trayIcon.BalloonTipText = ShortenBalloonText(message);
             trayIcon.BalloonTipIcon = icon;
             trayIcon.ShowBalloonTip(4500);
+        }
+
+        // A restore can take hours: when nobody is looking at the window, the tray says how it ended. Selecting it opens
+        // Rewindle on the result.
+        private void NotifyRestoreFlowFinished(string title, string message, bool problem)
+        {
+            if (trayIcon != null && !ReadAlertPresence().WindowInFront)
+            {
+                ShowTrayMessage(title, message, problem ? Forms.ToolTipIcon.Warning : Forms.ToolTipIcon.Info);
+            }
+        }
+
+        // A restore that is writing now, on the Restore page or in the older Restore Center. The protected step carries on
+        // without Rewindle.
+        private bool RestoreIsWriting()
+        {
+            return restoreFlowOpen && restoreFlowBusy && restoreFlowStep == "progress" ||
+                OwnedWindows.OfType<RestoreWindow>().Any(window => window.RestoreRunning);
         }
 
         private void OpenDataFolder()
@@ -7664,6 +8228,27 @@ namespace ResticBackuper.Dashboard
 
         private void ExitApplication()
         {
+            if (RestoreIsWriting())
+            {
+                // The question needs a window to belong to: one hidden in the tray is brought back first.
+                if (!IsVisible)
+                {
+                    ShowDashboard();
+                }
+                MessageBoxResult leave = MessageBox.Show(
+                    this,
+                    "Rewindle is still restoring your files. The restore carries on if you exit, but Rewindle will not " +
+                        "tell you how it ended, and the files appear in the folder you chose only when it finishes." +
+                        "\n\nExit Rewindle?",
+                    "A restore is still running",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning,
+                    MessageBoxResult.No);
+                if (leave != MessageBoxResult.Yes)
+                {
+                    return;
+                }
+            }
             if (cancellationRequestInProgress || cancellationAwaitingTerminal)
             {
                 MessageBoxResult choice = MessageBox.Show(
@@ -7756,6 +8341,15 @@ namespace ResticBackuper.Dashboard
         {
             // A restore approval session ends with the app (its broker also notices the closed channel and this process exiting).
             CloseRestoreFlowApprovalSession();
+            if (changeComparisonSession != null)
+            {
+                changeComparisonSession.Close();
+            }
+            if (showRequest != null)
+            {
+                showRequest.Unregister(null);
+                showRequest = null;
+            }
             DisposeWebPresentation();
             WriteHeartbeat(lastSnapshot, false);
             refreshTimer.Stop();

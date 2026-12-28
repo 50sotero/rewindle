@@ -21,13 +21,18 @@ export const reinstallAdvice = (state: Pick<DashboardState, 'setup'>): string =>
 
 /** Something that stops the next backup, or leaves the page unable to judge it, that the host's title does not say. At most one: the most urgent. */
 export function heroConcern(state: DashboardState): HeroConcern | null {
-  if (state.status.active || state.recovery.repairNeeded || state.recovery.moveRunning) return null;
+  // The one thing said while a backup runs: that it isn't finishing.
+  const stuck = state.alerts?.run;
+  if (stuck && !state.recovery.moveRunning) return { tone: 'warning', text: stuck.nextStep ? `${stuck.text} ${stuck.nextStep}` : stuck.text };
+  if (state.status.active || state.recovery.repairNeeded || state.recovery.moveRunning || state.recovery.pendingChange) return null;
   const { repository, sources, freshness } = state;
   if (repository.volumeReady === false) {
     // Google Drive for desktop's drive is not unplugged: it answers "not ready" when the app is not running or not signed in.
     if (repository.space?.kind === 'googleDrive') return { tone: 'danger', text: 'Google Drive for desktop isn’t running, so the next backup can’t run. Start it and sign in.' };
     const drive = driveOf(repository.path);
-    return { tone: 'danger', text: `The backup drive${drive ? ` (${drive})` : ''} isn’t connected, so the next backup can’t run. Plug it back in.` };
+    // Windows may only have given the drive another letter, which Change location can follow (not in the earlier edition).
+    const relettered = state.setup?.engineProfile === 'legacy' ? '' : ' If it has a new letter, choose Change location and pick your backup folder on it.';
+    return { tone: 'danger', text: `The backup drive${drive ? ` (${drive})` : ''} isn’t connected, so the next backup can’t run. Plug it back in.${relettered}` };
   }
   // Too little space for the next backup comes right after the drive itself; space that is running low comes last.
   const space = spaceConcern(repository);
@@ -36,7 +41,13 @@ export function heroConcern(state: DashboardState): HeroConcern | null {
   // The folder that holds the restore test file can't be taken out of the backup, so reconnecting or removing it is no remedy.
   if (missing.some(source => source.isCanary)) return { tone: 'danger', text: `The restore test file is missing, so backups can’t be checked. ${reinstallAdvice(state)}` };
   const gone = missing.length;
-  if (gone) return { tone: 'danger', text: `${gone === 1 ? 'A protected folder' : `${gone} protected folders`} can’t be found. Backups can’t run until ${gone === 1 ? 'it is' : 'they are'} reconnected or removed (see Protected folders below).` };
+  // The last folder of the person's own can't be removed, so when every one of them is gone another has to be added first.
+  const addFirst = sources.every(source => source.isCanary || !source.exists)
+    ? `. ${gone === 1 ? 'It is your only folder, so add another one before you remove it' : 'Add another folder before you remove them all'}`
+    : '';
+  if (gone) return { tone: 'danger', text: `${gone === 1 ? 'A protected folder' : `${gone} protected folders`} can’t be found. Backups can’t run until ${gone === 1 ? 'it is' : 'they are'} reconnected or removed${addFirst} (see Protected folders below).` };
+  const moved = sources.filter(source => source.driveChanged).length;
+  if (moved) return { tone: 'danger', text: `${moved === 1 ? 'A protected folder is' : `${moved} protected folders are`} on a different drive than before, so backups can’t run (see Protected folders below).` };
   // A host that could not read its folders (the setup problem) is not a plan with nothing in it.
   if (!sources.length && !state.setup?.problem && !state.dataError) return { tone: 'warning', text: 'No folders are being backed up yet. Add a folder below.' };
   if (freshness.state === 'Unavailable' && !state.dataError && !state.status.unavailable) {
@@ -45,9 +56,26 @@ export function heroConcern(state: DashboardState): HeroConcern | null {
   // While the schedule has the hero's words (an overdue or paused backup), the change review would be a button with nothing
   // above it to say why. With the backups on time the host's own title and detail are about the review.
   if (state.actions.reviewChanges?.visible && freshness.state !== 'Healthy') {
-    return { tone: 'warning', text: 'Your last backup also found far more changes than usual. Look them over, then choose Confirm these changes.' };
+    const which = state.status.reviewEarlier ? 'An earlier backup' : 'Your last backup';
+    return { tone: 'warning', text: `${which} also found far more changes than usual. Look them over, then choose Confirm these changes.` };
   }
-  return alertConcern(state) ?? space;
+  return alertConcern(state) ?? movedFolderConcern(state) ?? namesLeftOutConcern(state) ?? space;
+}
+
+/** Documents, Desktop or another usual folder that Windows has since moved somewhere that isn’t backed up (see state.movedFolders). */
+function movedFolderConcern(state: DashboardState): HeroConcern | null {
+  const names = (state.movedFolders ?? []).map(folder => folder.name);
+  if (!names.length) return null;
+  const list = names.length === 1 ? `${names[0]} folder` : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} folders`;
+  return { tone: 'warning', text: `Windows now keeps your ${list} somewhere that isn’t backed up (see Protected folders below).` };
+}
+
+/** Names ending in a dot or a space, which the latest verified backup could not read (see state.namesLeftOut). */
+function namesLeftOutConcern(state: DashboardState): HeroConcern | null {
+  const count = state.namesLeftOut?.count ?? 0;
+  if (!count) return null;
+  const which = count === 1 ? 'A file or folder isn’t backed up, because its name ends' : `${count} files or folders aren’t backed up, because their names end`;
+  return { tone: 'warning', text: `${which} in a dot or a space (see Protected folders below).` };
 }
 
 // Missed-run explanations the page already says elsewhere: the hero's own overdue words ('unknown'), its failed run with its button
@@ -69,6 +97,12 @@ export function alertConcern(state: DashboardState): HeroConcern | null {
       : `${count} Open Activity and choose the latest failed backup to see why, then choose Back up now to try again.` };
   }
   const missed = alerts.missedRun;
+  if (alerts.reason === 'unverified') {
+    const why = missed && !SAID_ELSEWHERE.has(missed.kind)
+      ? `${missed.text}${missed.nextStep ? ` ${missed.nextStep}` : ''}`
+      : 'The scheduled backups haven’t produced one yet. Choose Back up now.';
+    return { tone: missed?.tone === 'danger' ? 'danger' : 'warning', text: `Your files aren’t backed up yet. ${why}` };
+  }
   if (!missed || state.freshness.state !== 'Overdue' || SAID_ELSEWHERE.has(missed.kind)) return null;
   return { tone: missed.tone === 'danger' ? 'danger' : 'warning', text: missed.nextStep ? `${missed.text} ${missed.nextStep}` : missed.text };
 }
@@ -87,7 +121,7 @@ export const lastStartedAt = (state: Pick<DashboardState, 'alerts'>): string | n
 export function heroTone(state: DashboardState): HeroTone {
   const s = state.status, freshness = state.freshness.state, concern = heroConcern(state);
   if (s.active || state.recovery.repairBusy || state.recovery.moveRunning) return 'active';
-  if (s.failure || state.recovery.repairNeeded || freshness === 'Overdue' || freshness === 'ClockAnomaly' || concern?.tone === 'danger') return 'danger';
+  if (s.failure || state.recovery.repairNeeded || state.recovery.pendingChange || freshness === 'Overdue' || freshness === 'ClockAnomaly' || concern?.tone === 'danger') return 'danger';
   const catchingUp = freshness === 'CatchingUp';
   const warning = (freshness !== 'Healthy' && !catchingUp) || !!state.actions.reviewChanges?.visible || !!state.dataError || !!concern || !!s.unavailable;
   if ((s.cancelled || catchingUp) && !warning) return 'neutral';
@@ -182,12 +216,13 @@ export function forecastWords(weeks: number, rounded?: number | null): string {
 }
 
 const NEVER_INSIDE = '(never anything inside the backup folder)';
+// Said only where clean-up of old backups can make room (the host's `cleanUpOffered`).
+const OLD_BACKUPS = 'remove old backups under Old backups in Settings';
 const ONCE_THERES_ROOM = 'Once there’s room, the next scheduled backup runs, or choose Back up now.';
 
-function freeUpStep(google: boolean, onDrive: string): string {
-  return google
-    ? `Free up Google storage by removing other files ${NEVER_INSIDE}, get more storage from Google, or choose Change location to move your backups to a drive.`
-    : `Free up space on ${onDrive} by removing other files ${NEVER_INSIDE}, or choose Change location to move your backups to a bigger drive.`;
+function freeUpStep(google: boolean, onDrive: string, cleanUp: boolean): string {
+  if (google) return `Free up Google storage by removing other files ${NEVER_INSIDE}, get more storage from Google, or choose Change location to move your backups to a drive.`;
+  return `Free up space on ${onDrive} by removing other files ${NEVER_INSIDE},${cleanUp ? ` ${OLD_BACKUPS},` : ''} or choose Change location to move your backups to a bigger drive.`;
 }
 
 /** Every line the Backup location card shows about space. Without `space` (an older host) it is today's volume text. */
@@ -220,13 +255,13 @@ export function describeSpace(repository: SpaceRepository): SpaceView {
     const status = google
       ? reserve ? `Your Google storage is too full to back up. Rewindle needs at least ${reserve} of it free, and ${space.freeDisplay} is free.` : 'Your Google storage is full, so backups can’t run.'
       : reserve ? `The backup drive is too full to back up. Rewindle needs at least ${reserve} free on ${onDrive}, and ${space.freeDisplay} is free.` : 'The backup drive is full, so backups can’t run.';
-    return { ...quiet, usage, status, tone: 'danger', nextStep: `${freeUpStep(google, onDrive)} ${ONCE_THERES_ROOM}` };
+    return { ...quiet, usage, status, tone: 'danger', nextStep: `${freeUpStep(google, onDrive, !!space.cleanUpOffered)} ${ONCE_THERES_ROOM}` };
   }
   if (space.level === 'low') {
     const status = space.reason === 'forecast' && when
       ? `Space is running low: ${google ? 'your Google storage' : 'the backup drive'} will be full in ${when} at this rate.`
       : `Space is running low: only ${space.freeDisplay} is free ${google ? 'in your Google storage' : `on ${onDrive}`}${reserve ? `, and backups stop below ${reserve}` : ''}.`;
-    return { ...quiet, usage, status, tone: 'warning', nextStep: freeUpStep(google, onDrive), how: spaceHow(space) };
+    return { ...quiet, usage, status, tone: 'warning', nextStep: freeUpStep(google, onDrive, !!space.cleanUpOffered), how: spaceHow(space) };
   }
   if (space.level !== 'ok') return { ...quiet, usage };
   const fills = google ? 'your Google storage will be full' : 'the drive will be full';
@@ -279,7 +314,7 @@ export function spaceConcern(repository: SpaceRepository): HeroConcern | null {
     if (space.runStoppedForSpace) return null;
     return { tone: 'danger', text: google
       ? `Your Google storage is too full for the next backup. Free some up by removing other files ${NEVER_INSIDE}, or get more storage from Google (see Backup location below).`
-      : `The backup drive is too full for the next backup. Free up space on ${space.drive || 'it'} by removing other files ${NEVER_INSIDE}, or move your backups to a bigger drive (see Backup location below).` };
+      : `The backup drive is too full for the next backup. Free up space on ${space.drive || 'it'} by removing other files ${NEVER_INSIDE},${space.cleanUpOffered ? ` ${OLD_BACKUPS},` : ''} or move your backups to a bigger drive (see Backup location below).` };
   }
   const weeks = space.forecast.weeksLeft;
   if (space.level === 'low' && space.reason === 'forecast' && weeks != null) {

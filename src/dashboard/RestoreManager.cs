@@ -107,6 +107,8 @@ namespace ResticBackuper.Dashboard
         public string EntryPath { get; private set; }
         public string EntryType { get; private set; }
         public long Size { get; private set; }
+        // When the item was last changed, as the backup records it.
+        public DateTimeOffset? Modified { get; private set; }
 
         public string SizeDisplay
         {
@@ -135,6 +137,12 @@ namespace ResticBackuper.Dashboard
             EntryType = type;
             Size = size;
         }
+
+        internal RestoreTreeEntry(string name, string path, string type, long size, DateTimeOffset? modified)
+            : this(name, path, type, size)
+        {
+            Modified = modified;
+        }
     }
 
     internal sealed class ProtectedRestoreReport
@@ -147,6 +155,10 @@ namespace ResticBackuper.Dashboard
         public int ResticExitCode { get; private set; }
         public string ErrorMessage { get; private set; }
         public string SnapshotBinding { get; private set; }
+        // What restore.py kept of the items Restic could not restore: how many, the first of them, and why.
+        public long FailedCount { get; internal set; }
+        public IList<string> FailedItems { get; internal set; }
+        public string FailureReason { get; internal set; }
 
         internal ProtectedRestoreReport(
             string result,
@@ -166,6 +178,8 @@ namespace ResticBackuper.Dashboard
             ResticExitCode = resticExitCode;
             ErrorMessage = errorMessage;
             SnapshotBinding = snapshotBinding;
+            FailedItems = new List<string>();
+            FailureReason = string.Empty;
         }
     }
 
@@ -183,6 +197,31 @@ namespace ResticBackuper.Dashboard
         }
     }
 
+    // Files added, changed and removed between two backups, for one folder or for all of them.
+    internal sealed class ChangedFolder
+    {
+        internal string Path = string.Empty;
+        internal long Added;
+        internal long Changed;
+        internal long Removed;
+    }
+
+    // What changed from the last backup before unusual changes to the backup they were found in (show_changes).
+    internal sealed class ChangeSummary
+    {
+        internal DateTime? FromUtc;
+        internal DateTime? ToUtc;
+        // False when the engine stopped at its time limit, so that the counts are of the part it had compared by then.
+        internal bool Complete;
+        internal ChangedFolder Total = new ChangedFolder();
+        internal readonly List<ChangedFolder> Folders = new List<ChangedFolder>();
+        // Folders with changes beyond those listed.
+        internal long MoreFolders;
+        internal readonly List<string> AddedFiles = new List<string>();
+        internal readonly List<string> ChangedFiles = new List<string>();
+        internal readonly List<string> RemovedFiles = new List<string>();
+    }
+
     internal sealed class RestoreManagerResult
     {
         public bool Succeeded { get; private set; }
@@ -190,25 +229,36 @@ namespace ResticBackuper.Dashboard
         public bool Partial { get; private set; }
         public int ExitCode { get; private set; }
         public string ErrorMessage { get; private set; }
+        // A folder listing that failed because the backup does not hold the folder.
+        public bool NotInBackup { get; private set; }
         public IList<RestoreSnapshot> Snapshots { get; private set; }
+        // How many backups a list of backups leaves out, because their records cannot be read.
+        public long UnreadableBackups { get; private set; }
         public IList<RestoreTreeEntry> Entries { get; private set; }
         public ProtectedRestoreReport Report { get; private set; }
         public bool? HistoryRecorded { get; private set; }
         public string HistoryError { get; private set; }
         public RestoreFileSearchPage FileSearch { get; private set; }
+        internal ChangeSummary Changes { get; private set; }
+
+        internal static RestoreManagerResult SuccessChanges(ChangeSummary changes)
+        {
+            return new RestoreManagerResult { Succeeded = true, ExitCode = 0, Changes = changes };
+        }
 
         internal static RestoreManagerResult SuccessFileSearch(RestoreFileSearchPage page)
         {
             return new RestoreManagerResult { Succeeded = true, ExitCode = 0, FileSearch = page };
         }
 
-        internal static RestoreManagerResult SuccessSnapshots(IList<RestoreSnapshot> snapshots)
+        internal static RestoreManagerResult SuccessSnapshots(IList<RestoreSnapshot> snapshots, long unreadableBackups)
         {
             return new RestoreManagerResult
             {
                 Succeeded = true,
                 ExitCode = 0,
-                Snapshots = snapshots ?? new List<RestoreSnapshot>()
+                Snapshots = snapshots ?? new List<RestoreSnapshot>(),
+                UnreadableBackups = unreadableBackups
             };
         }
 
@@ -285,6 +335,14 @@ namespace ResticBackuper.Dashboard
                     : message,
                 ExitCode = exitCode
             };
+        }
+
+        internal static RestoreManagerResult FolderNotInBackup()
+        {
+            // The page puts "That folder could not be opened." before this.
+            RestoreManagerResult result = Failure("It is not in this backup. Try another backup.", -1);
+            result.NotInBackup = true;
+            return result;
         }
     }
 
@@ -437,6 +495,28 @@ namespace ResticBackuper.Dashboard
                 fromSnapshotId);
         }
 
+        // What changed between the backup that unusual changes were found in and the last backup before them. The manager takes
+        // that earlier backup from its own record of those changes. Only an approved restore session serves it.
+        internal static RestoreManagerResult ShowChanges(
+            SourceConfiguration configuration,
+            RestoreSessionHost session,
+            string snapshotId,
+            Action onElevatedProcessStarted)
+        {
+            return Run(
+                configuration,
+                "show_changes",
+                NormalizeSnapshotId(snapshotId),
+                string.Empty,
+                string.Empty,
+                new string[0],
+                false,
+                session,
+                null,
+                onElevatedProcessStarted,
+                null);
+        }
+
         internal static RestoreManagerResult RunRecoveryDrill(
             SourceConfiguration configuration,
             Action onElevatedProcessStarted,
@@ -502,6 +582,10 @@ namespace ResticBackuper.Dashboard
                 if (action == "find_files" && session == null)
                 {
                     throw new ArgumentException("A file search is only served by a restore session.");
+                }
+                if (action == "show_changes" && session == null)
+                {
+                    throw new ArgumentException("A comparison of backups is only served by a restore session.");
                 }
                 string configHash = ComputeFileSha256(configuration.ConfigurationPath);
                 string includesJson = new JavaScriptSerializer().Serialize(includes);
@@ -955,12 +1039,20 @@ namespace ResticBackuper.Dashboard
             string historyError = ReadOptionalString(document, "history_error");
             if (action == "list_snapshots" && ok && exitCode == 0 && backendExitCode == 0)
             {
-                return RestoreManagerResult.SuccessSnapshots(ParseSnapshots(payload, planId));
+                return RestoreManagerResult.SuccessSnapshots(
+                    ParseSnapshots(payload, planId),
+                    ReadOptionalLong(payload, "unreadable_backups") ?? 0);
             }
             if (action == "list_tree" && ok && exitCode == 0 && backendExitCode == 0)
             {
-                return RestoreManagerResult.SuccessTree(
-                    ParseTree(payload, snapshotId, planId, allowLegacyUnbound));
+                IList<RestoreTreeEntry> entries = ParseTree(payload, snapshotId, planId, allowLegacyUnbound, treePath);
+                return entries == null
+                    ? RestoreManagerResult.FolderNotInBackup()
+                    : RestoreManagerResult.SuccessTree(entries);
+            }
+            if (action == "show_changes" && ok && exitCode == 0 && backendExitCode == 0)
+            {
+                return RestoreManagerResult.SuccessChanges(ParseChanges(payload, planId, snapshotId));
             }
             if (action == "find_files" && ok && exitCode == 0 && backendExitCode == 0)
             {
@@ -1023,7 +1115,7 @@ namespace ResticBackuper.Dashboard
                 {
                     return RestoreManagerResult.PartialRestore(
                         report,
-                        Sanitize(error ?? report.ErrorMessage),
+                        SanitizeAnswer(DescribeResticFailure(error ?? report.ErrorMessage, report), action),
                         exitCode,
                         historyRecorded,
                         Sanitize(historyError));
@@ -1031,7 +1123,9 @@ namespace ResticBackuper.Dashboard
             }
             if (!ok && exitCode != 0)
             {
-                return RestoreManagerResult.Failure(Sanitize(error), exitCode);
+                // A search's refusals keep the service's words, which the window reads, and a restore's never say nothing changed
+                // (see SanitizeAnswer).
+                return RestoreManagerResult.Failure(SanitizeAnswer(error, action), exitCode);
             }
             return RestoreManagerResult.Failure(
                 "Rewindle could not confirm the result of this step. Try again.",
@@ -1127,11 +1221,13 @@ namespace ResticBackuper.Dashboard
             return result;
         }
 
+        // Null when the backup does not hold the folder, which Restic lists as it does a folder with nothing in it.
         private static IList<RestoreTreeEntry> ParseTree(
             IDictionary<string, object> payload,
             string snapshotId,
             string planId,
-            bool allowLegacyUnbound)
+            bool allowLegacyUnbound,
+            string treePath)
         {
             if (payload == null || ReadString(payload, "schema") !=
                     EngineProfile.Current.SnapshotTreeSchema ||
@@ -1151,12 +1247,27 @@ namespace ResticBackuper.Dashboard
                 throw new InvalidDataException("The snapshot tree belongs to another backup plan.");
             }
             List<RestoreTreeEntry> entries = new List<RestoreTreeEntry>();
+            string folder = (treePath ?? string.Empty).TrimEnd('/');
+            bool sawSnapshotRecord = false;
+            bool sawFolderRecord = false;
             foreach (object item in ReadItems(payload, "entries"))
             {
                 IDictionary<string, object> entry = item as IDictionary<string, object>;
                 if (entry == null)
                 {
                     throw new InvalidDataException("The snapshot tree contains a non-object entry.");
+                }
+                // `restic ls` also prints a record that describes the backup, and the listed folder itself. restore.py leaves
+                // both out, but the restore.py of an engine installed earlier passes on everything Restic printed.
+                if (ReadOptionalString(entry, "struct_type") == "snapshot")
+                {
+                    sawSnapshotRecord = true;
+                    continue;
+                }
+                if (folder.Length > 0 && string.Equals(ReadOptionalString(entry, "path"), folder, StringComparison.Ordinal))
+                {
+                    sawFolderRecord = true;
+                    continue;
                 }
                 string type = ReadOptionalString(entry, "type") ?? string.Empty;
                 if (type != "file" && type != "dir" && type != "symlink" && type != "socket" &&
@@ -1168,9 +1279,98 @@ namespace ResticBackuper.Dashboard
                     ReadOptionalString(entry, "name") ?? string.Empty,
                     ReadOptionalString(entry, "path") ?? string.Empty,
                     type,
-                    ReadOptionalLong(entry, "size") ?? 0));
+                    ReadOptionalLong(entry, "size") ?? 0,
+                    ReadOptionalTime(entry, "mtime")));
             }
-            return entries;
+            // Folders first, then names as Explorer orders them: without regard to capitals, and "file2" before "file10".
+            entries.Sort(delegate(RestoreTreeEntry left, RestoreTreeEntry right)
+            {
+                int order = (left.EntryType == "dir" ? 0 : 1).CompareTo(right.EntryType == "dir" ? 0 : 1);
+                if (order == 0)
+                {
+                    order = StrCmpLogicalW(left.Name, right.Name);
+                }
+                return order != 0 ? order : string.CompareOrdinal(left.Name, right.Name);
+            });
+            // restore.py says whether it found the folder. In what an earlier one passes on, a missing folder shows as the
+            // snapshot's record with none for the folder.
+            bool missing = ReadOptionalBoolean(payload, "folder_found") == false ||
+                (folder.Length > 0 && sawSnapshotRecord && !sawFolderRecord);
+            return missing ? null : entries;
+        }
+
+        [DllImport("shlwapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int StrCmpLogicalW(string left, string right);
+
+        private static DateTimeOffset? ReadOptionalTime(IDictionary<string, object> document, string name)
+        {
+            object value;
+            DateTimeOffset parsed;
+            return document.TryGetValue(name, out value) && value is string &&
+                DateTimeOffset.TryParse((string)value, CultureInfo.InvariantCulture, DateTimeStyles.None, out parsed) &&
+                parsed.Year > 1
+                    ? parsed
+                    : (DateTimeOffset?)null;
+        }
+
+        internal static ChangeSummary ParseChanges(IDictionary<string, object> payload, string planId, string snapshotId)
+        {
+            if (payload == null || ReadString(payload, "schema") != EngineProfile.Current.ChangeSummarySchema ||
+                !ElevatedRequestSecurity.FixedEquals(ReadString(ReadObject(payload, "binding"), "plan_id"), planId) ||
+                !ElevatedRequestSecurity.FixedEquals(ReadString(payload, "to_snapshot_id"), snapshotId))
+            {
+                throw new InvalidDataException("The comparison is of other backups.");
+            }
+            ChangeSummary summary = new ChangeSummary();
+            DateTimeOffset? from = ReadOptionalTime(payload, "from_time");
+            DateTimeOffset? to = ReadOptionalTime(payload, "to_time");
+            summary.FromUtc = from.HasValue ? from.Value.UtcDateTime : (DateTime?)null;
+            summary.ToUtc = to.HasValue ? to.Value.UtcDateTime : (DateTime?)null;
+            summary.Complete = ReadBoolean(payload, "complete");
+            summary.Total = ReadChangedFolder(payload, string.Empty);
+            summary.MoreFolders = ReadLong(payload, "more_folders");
+            foreach (object item in ReadItems(payload, "folders"))
+            {
+                IDictionary<string, object> folder = item as IDictionary<string, object>;
+                if (folder != null && summary.Folders.Count < 30)
+                {
+                    summary.Folders.Add(ReadChangedFolder(folder, PrintableText(ReadString(folder, "path"))));
+                }
+            }
+            IDictionary<string, object> examples = ReadObject(payload, "examples");
+            ReadExampleFiles(examples, "added", summary.AddedFiles);
+            ReadExampleFiles(examples, "changed", summary.ChangedFiles);
+            ReadExampleFiles(examples, "removed", summary.RemovedFiles);
+            return summary;
+        }
+
+        private static ChangedFolder ReadChangedFolder(IDictionary<string, object> document, string path)
+        {
+            return new ChangedFolder
+            {
+                Path = path,
+                Added = ReadLong(document, "added"),
+                Changed = ReadLong(document, "changed"),
+                Removed = ReadLong(document, "removed")
+            };
+        }
+
+        private static void ReadExampleFiles(IDictionary<string, object> examples, string name, IList<string> files)
+        {
+            foreach (object item in ReadItems(examples, name))
+            {
+                string path = item as string;
+                if (path != null && files.Count < 10)
+                {
+                    files.Add(PrintableText(path));
+                }
+            }
+        }
+
+        // A file name from a backup, which may hold characters that would break the line it is shown on.
+        private static string PrintableText(string value)
+        {
+            return Regex.Replace(value, @"[\p{Cc}]", " ");
         }
 
         private static ProtectedRestoreReport ParseReport(
@@ -1197,7 +1397,7 @@ namespace ResticBackuper.Dashboard
             {
                 throw new InvalidDataException("The protected restore report result is invalid.");
             }
-            return new ProtectedRestoreReport(
+            ProtectedRestoreReport report = new ProtectedRestoreReport(
                 result,
                 snapshotId,
                 target,
@@ -1206,6 +1406,21 @@ namespace ResticBackuper.Dashboard
                 checked((int)(ReadOptionalLong(payload, "restic_exit_code") ?? -1)),
                 ReadOptionalString(payload, "error"),
                 expectedBinding);
+            report.FailedCount = Math.Max(0, ReadOptionalLong(payload, "failed_item_count") ?? 0);
+            report.FailureReason = ReadOptionalString(payload, "failure_reason") ?? string.Empty;
+            object listed;
+            if (payload.TryGetValue("failed_items", out listed) && listed != null)
+            {
+                foreach (object item in ReadItems(payload, "failed_items"))
+                {
+                    string path = item as string;
+                    if (path != null && report.FailedItems.Count < 10)
+                    {
+                        report.FailedItems.Add(Regex.Replace(path, @"[\p{Cc}]", " "));
+                    }
+                }
+            }
+            return report;
         }
 
         // The credential a restore drill used, by how the bound configuration opens its backups: a backup with a password is drilled with
@@ -1324,11 +1539,11 @@ namespace ResticBackuper.Dashboard
             bool allowLegacyUnbound)
         {
             if (action != "list_snapshots" && action != "list_tree" &&
-                action != "restore" && action != "restore_drill" && action != "find_files")
+                action != "restore" && action != "restore_drill" && action != "find_files" && action != "show_changes")
             {
                 throw new ArgumentException("The protected restore action is invalid.");
             }
-            if ((action == "list_tree" || action == "restore") && !IsExactSnapshotId(snapshotId))
+            if ((action == "list_tree" || action == "restore" || action == "show_changes") && !IsExactSnapshotId(snapshotId))
             {
                 throw new ArgumentException("Choose one exact snapshot before continuing.");
             }
@@ -1340,6 +1555,10 @@ namespace ResticBackuper.Dashboard
             if (action == "find_files" && (treePath.Length != 0 || target.Length != 0))
             {
                 throw new ArgumentException("A file search takes no folder or destination.");
+            }
+            if (action == "show_changes" && (treePath.Length != 0 || target.Length != 0 || allowLegacyUnbound))
+            {
+                throw new ArgumentException("A comparison takes only the backup the changes were found in.");
             }
             if ((action == "list_snapshots" || action == "restore_drill" || action == "find_files") && allowLegacyUnbound)
             {
@@ -1511,6 +1730,11 @@ namespace ResticBackuper.Dashboard
                 }
             }
             string safe = result.ToString().Trim();
+            // A search words this one itself (the window's DescribeRestoreFlowSearchFailure).
+            if (action != "find_files" && safe.IndexOf("already holds the run lock", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "A backup or another task is using your backups right now. Try again when it has finished.";
+            }
             return safe.Length == 0 ? "The restore step failed." : PlainBackendMessage(safe, action == "restore");
         }
 
@@ -1536,6 +1760,15 @@ namespace ResticBackuper.Dashboard
             if (text.Contains("restore session"))
             {
                 return "Rewindle lost its connection to the restore step." + outcome;
+            }
+            // The restore tool refuses while a change is unfinished, naming that change's record.
+            if (text.Contains("pending protected-operation journal"))
+            {
+                return text.Contains("credential-rotation")
+                    ? "A key change didn’t finish, so your backups can’t be opened yet. Open Recovery readiness, choose Resume key rotation, then try again."
+                    : text.Contains("repository-relocation")
+                        ? "A move of your backup location didn’t finish, so your backups can’t be opened yet. Choose Repair interrupted move, then try again."
+                        : "A change to your backup settings didn’t finish, so your backups can’t be opened yet. Restart Rewindle, then try again.";
             }
             if (text.Contains("restore target must be absent or an empty directory"))
             {
@@ -1600,7 +1833,88 @@ namespace ResticBackuper.Dashboard
             {
                 return "Choose a folder on the drive, not the top of the drive itself. A new folder named Rewindle restore works well.";
             }
-            return message;
+            // What stops a restore before it chooses a backup.
+            if (text.Contains("the record of the backup you chose cannot be read"))
+            {
+                return "The record of the backup you chose cannot be read, so it may be damaged. Choose another backup.";
+            }
+            if (text.Contains("did not match a snapshot") || text.Contains("is not part of this backup plan"))
+            {
+                return "That backup is no longer there, so nothing was restored. Close Restore, open it again and choose a backup from the list.";
+            }
+            if (text.Contains("repository volume mismatch"))
+            {
+                return "The drive holding your backups is not the one Rewindle set them up on, so nothing was restored. Connect your usual backup drive and try again.";
+            }
+            if (text.Contains("not an initialized restic repository") || text.Contains("the backup location could not be opened"))
+            {
+                return "Rewindle could not open your backup location. Check that the backup drive or Google Drive folder is connected, then try again.";
+            }
+            return DescribeResticFailure(message, null);
+        }
+
+        private static readonly Regex ResticExitFailure = new Regex(
+            @"^Restic (restore|restore check|repository query|snapshot query|tree query|comparison|bounded representative sample query) failed with exit code (\d{1,4})(; the alternate target was retained for inspection)?(; (.*))?$",
+            RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline);
+
+        // restore.py's words for a Restic that failed name an exit code. This says why in plain words, with how many items were
+        // left out when restore.py counted them, and keeps what it wrote after that; anything else is returned as it is (for a
+        // locked backup, exit code 11, restore.py says so itself in place of the code).
+        internal static string DescribeResticFailure(string message, ProtectedRestoreReport report)
+        {
+            Match match = ResticExitFailure.Match((message ?? string.Empty).Trim());
+            if (!match.Success)
+            {
+                return message;
+            }
+            int code = int.Parse(match.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture);
+            bool restore = string.Equals(match.Groups[1].Value, "restore", StringComparison.OrdinalIgnoreCase);
+            string text;
+            switch (report == null ? string.Empty : report.FailureReason)
+            {
+                case "disk_full":
+                    text = "The drive you restored to ran out of space.";
+                    break;
+                case "antivirus":
+                    text = "Antivirus software stopped some files from being written.";
+                    break;
+                case "backup_unreadable":
+                    text = "Some of your backup could not be read. Check that the backup drive or Google Drive folder is connected, then restore again.";
+                    break;
+                case "access_denied":
+                    text = "Windows did not allow some items to be written.";
+                    break;
+                case "in_use":
+                    text = "Another program was using some of the files.";
+                    break;
+                case "drive_error":
+                    text = "A drive stopped responding. Check that it is still connected.";
+                    break;
+                default:
+                    if (code == 10)
+                    {
+                        text = "Rewindle did not find your backups where it keeps them. Check that the backup drive or Google Drive folder is connected, then try again.";
+                    }
+                    else if (code == 12)
+                    {
+                        text = "Your backups did not accept their saved password or recovery key. Open the Restore page and choose Check recovery readiness.";
+                    }
+                    else
+                    {
+                        text = restore
+                            ? "The restore stopped before it finished."
+                            : "Rewindle could not read your backups. Check that the backup drive or Google Drive folder is connected, then try again.";
+                    }
+                    break;
+            }
+            if (report != null && report.FailedCount > 0)
+            {
+                text += report.FailedCount == 1
+                    ? " 1 item could not be restored."
+                    : " " + report.FailedCount.ToString("N0", CultureInfo.CurrentCulture) + " items could not be restored.";
+            }
+            string rest = match.Groups[5].Value.Trim();
+            return rest.Length == 0 ? text : text + " " + rest;
         }
 
         private static readonly Regex MissingChosenItemsCount = new Regex(
@@ -1623,13 +1937,14 @@ namespace ResticBackuper.Dashboard
         }
 
         // A restore that Restic finished without bringing back any of the chosen items: none of them is in the folder, so nothing
-        // that describes the result may say that some files were copied there.
+        // that describes the result may say that some files were copied there. Nor may it when Restic could not open the backups
+        // at all (locked, exit code 11, or their password refused, 12).
         internal static bool NoChosenItemRestored(ProtectedRestoreReport report)
         {
             int missing;
             int chosen;
-            return report != null && report.ResticExitCode == 0 &&
-                TryReadMissingChosenItems(report.ErrorMessage, out missing, out chosen) && missing == chosen;
+            return report != null && (report.ResticExitCode == 11 || report.ResticExitCode == 12 || report.ResticExitCode == 0 &&
+                TryReadMissingChosenItems(report.ErrorMessage, out missing, out chosen) && missing == chosen);
         }
 
         private static bool PathOrEmptyEquals(string left, string right)
@@ -1820,12 +2135,21 @@ namespace ResticBackuper.Dashboard
         // answer under find_files. An older engine has no such key; the legacy edition has no session at all.
         internal static bool SupportsFileSearch(EngineProfile profile, string installRoot)
         {
-            IDictionary<string, object> session = profile == null || string.IsNullOrEmpty(profile.FileSearchSchema)
-                ? null
-                : ReadSession(profile, installRoot);
+            return profile != null && Serves(profile, installRoot, "find_files", profile.FileSearchSchema);
+        }
+
+        // Whether the session also compares two backups (show_changes), named in the same way.
+        internal static bool SupportsChanges(EngineProfile profile, string installRoot)
+        {
+            return profile != null && Serves(profile, installRoot, "show_changes", profile.ChangeSummarySchema);
+        }
+
+        private static bool Serves(EngineProfile profile, string installRoot, string key, string schema)
+        {
+            IDictionary<string, object> session = string.IsNullOrEmpty(schema) ? null : ReadSession(profile, installRoot);
             object value;
-            return session != null && session.TryGetValue("find_files", out value) &&
-                string.Equals(value as string, profile.FileSearchSchema, StringComparison.Ordinal);
+            return session != null && session.TryGetValue(key, out value) &&
+                string.Equals(value as string, schema, StringComparison.Ordinal);
         }
 
         // The capability document's restore_session, when it names this profile's protocol, request domain and manager; else null.
@@ -2416,9 +2740,10 @@ namespace ResticBackuper.Dashboard
                 {
                     return new RestoreSessionExchange { EndedBeforeRequest = true };
                 }
-                if (action != "list_snapshots" && action != "list_tree" && action != "restore" && action != "find_files")
+                if (action != "list_snapshots" && action != "list_tree" && action != "restore" && action != "find_files" &&
+                    action != "show_changes")
                 {
-                    return new RestoreSessionExchange { Error = "A restore session serves only listings, file searches and one restore." };
+                    return new RestoreSessionExchange { Error = "A restore session serves only listings, file searches, comparisons and one restore." };
                 }
                 serving = true;
                 channel = pipe;

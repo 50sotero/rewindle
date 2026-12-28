@@ -17,6 +17,7 @@ namespace ResticBackuper.Dashboard
         private long repositoryVolumeFreeBytes = -1;
         private long repositoryVolumeTotalBytes = -1;
         private bool repositoryVolumeRead;
+        private string repositoryOldDriveLetter = string.Empty;
         // The person's Low space warning, in weeks (4, 8 or 12), read once at start-up and kept by DashboardSpaceWarningStore.
         private int spaceWarningWeeks = BackupSpaceEvaluator.DefaultWarnWeeks;
         // What the last answer worked out while no backup was running was based on, and the location it was for (see
@@ -27,18 +28,23 @@ namespace ResticBackuper.Dashboard
 
         private sealed class RepositoryVolumeProbe
         {
-            public RepositoryVolumeProbe(string text, bool ready, long freeBytes, long totalBytes)
+            public RepositoryVolumeProbe(string text, bool ready, bool folderPresent, long freeBytes, long totalBytes)
             {
                 Text = text;
                 Ready = ready;
+                FolderPresent = folderPresent;
                 FreeBytes = freeBytes;
                 TotalBytes = totalBytes;
             }
 
             public string Text { get; private set; }
             public bool Ready { get; private set; }
+            // The backup folder is there on that drive (the drive-is-back notification, DashboardWindow.Alerts.cs).
+            public bool FolderPresent { get; private set; }
             public long FreeBytes { get; private set; }
             public long TotalBytes { get; private set; }
+            // The backup drive's old letter while it answers under another one (SourceConfiguration.ReletteredBackupDrive).
+            public string OldDriveLetter { get; set; }
         }
 
         // The free space and size of the drive a path is on, as the backup service sees them: TotalFreeSpace is what the engine's own
@@ -185,6 +191,8 @@ namespace ResticBackuper.Dashboard
             bool cleanUpsKnown = TryGetRetentionSpaceChanges(out cleanUps);
             facts.HistoryReadable = readable && cleanUpsKnown;
             facts.CleanUps = cleanUps;
+            facts.CleanUpOffered = RetentionCapabilityResolved() &&
+                EngineProfile.Current.OffersCleanUp(configuration.RepositoryStorageMode);
             facts.ForecastAvailable = EngineProfile.Current.ForecastsBackupSpace;
             facts.Samples = readable && snapshot.History != null
                 ? snapshot.History
@@ -251,6 +259,7 @@ namespace ResticBackuper.Dashboard
                 ? known.WarnWeeks
                 : BackupSpaceEvaluator.DefaultWarnWeeks;
             space["runStoppedForSpace"] = known.RunStoppedForSpace;
+            space["cleanUpOffered"] = known.CleanUpOffered;
             return space;
         }
 

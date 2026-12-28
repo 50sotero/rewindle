@@ -4,6 +4,17 @@ param(
     [string]$Add,
     [Parameter(Mandatory = $true, ParameterSetName = 'Remove')]
     [string]$Remove,
+    # Leave a folder or file inside a protected folder out of future backups, or include it again.
+    [Parameter(Mandatory = $true, ParameterSetName = 'Exclude')]
+    [string]$Exclude,
+    [Parameter(Mandatory = $true, ParameterSetName = 'Include')]
+    [string]$Include,
+    # Only put back a folder change that stopped part-way, so backups can run again. Changes nothing else.
+    [Parameter(Mandatory = $true, ParameterSetName = 'Recover')]
+    [switch]$Recover,
+    # A protected folder whose drive was replaced or reformatted: record the drive it is on now.
+    [Parameter(Mandatory = $true, ParameterSetName = 'AcceptDrive')]
+    [string]$AcceptDrive,
     [string]$ExpectedUserSid,
     [string]$ResultPath,
     [string]$RequestNonce,
@@ -71,6 +82,13 @@ $journalTargetMaximumBytes = 4MB
 $resultRoot = Join-Path $stateRoot 'SourceManagerResults'
 $sourceRequestDomain = 'ResticBackuper.SourceRequest.v1'
 $resultChannelReady = $false
+# The folders and files a person left out: backup-config.json "excluded_paths". Only this manager writes it, and the engine
+# (configured_exclusions in restic_common.py) checks the same rules on every run.
+$maximumExcludedPaths = 200
+$maximumExcludedPathCharacters = 4096
+# All of them together: the configuration and every backup's status record carry the list, and the dashboard and the
+# restore tool read those only up to 1 MiB.
+$maximumExcludedTotalCharacters = 32768
 $requestDigest = $null
 $lockStream = $null
 $currentSid = $null
@@ -139,6 +157,18 @@ function Assert-NormalDirectoryChain {
         }
         $current = Get-Item -LiteralPath $parent.FullName -Force
     }
+}
+
+# Whether the folder, or one above it, is now a link.
+function Test-DirectoryChainHasLink {
+    param([string]$Directory)
+    $current = Get-Item -LiteralPath $Directory -Force
+    while ($null -ne $current) {
+        if ($current.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $true }
+        if ($null -eq $current.Parent) { break }
+        $current = Get-Item -LiteralPath $current.Parent.FullName -Force
+    }
+    return $false
 }
 
 function Assert-NormalFile {
@@ -602,6 +632,14 @@ function Assert-ConfiguredStorageLocations {
         [string]$RecoveryTools,
         [pscustomobject]$Storage
     )
+    # Asked first: an unplugged backup drive is the usual reason these folders are missing, and every change needs them.
+    if (-not [IO.Directory]::Exists($Repository)) {
+        $remedy = if ($Storage.Mode -eq $localNtfsMode) {
+            'Connect the drive that holds your backups and try again. If Windows gave it a new letter, choose Change location and pick your backup folder on it.'
+        }
+        else { 'Check that Google Drive is running and signed in, then try again.' }
+        throw "Nothing was changed: Rewindle can't find your backup folder ($Repository). $remedy"
+    }
     foreach ($directory in @($Repository, $RecoveryTools)) {
         Assert-NormalDirectoryChain -Directory $directory
     }
@@ -893,21 +931,26 @@ function Assert-FileMatchesBytes {
 }
 
 function Write-SourceUpdateJournal {
-    param([byte[]]$Bytes, [string]$UserSid)
+    param([byte[]]$Bytes, [string]$UserSid, [string]$TransactionId)
     if ($Bytes.Length -le 0 -or $Bytes.Length -gt $journalMaximumBytes) {
         throw "The source-update journal is outside its supported size range: $($Bytes.Length) bytes."
     }
     if ([IO.File]::Exists($journalPath) -or [IO.Directory]::Exists($journalPath)) {
         throw 'A source-update recovery journal already exists.'
     }
+    # Written beside the journal and renamed into place, so a stop part-way never leaves a journal that can't be read.
+    foreach ($leftover in [IO.Directory]::GetFiles($stateRoot, 'source-update.journal.*.tmp')) {
+        [IO.File]::Delete($leftover)
+    }
+    $temporary = Join-Path $stateRoot "source-update.journal.$TransactionId.tmp"
     $stream = $null
     try {
         if ($isTestMode) {
-            $stream = [IO.File]::Open($journalPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+            $stream = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
         }
         else {
             $stream = [IO.FileStream]::new(
-                $journalPath,
+                $temporary,
                 [IO.FileMode]::CreateNew,
                 [Security.AccessControl.FileSystemRights]::Write,
                 [IO.FileShare]::Read,
@@ -918,14 +961,39 @@ function Write-SourceUpdateJournal {
         }
         $stream.Write($Bytes, 0, $Bytes.Length)
         $stream.Flush($true)
+        $stream.Dispose()
+        $stream = $null
+        [IO.File]::Move($temporary, $journalPath)
     }
     finally {
         if ($null -ne $stream) { $stream.Dispose() }
+        if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
     }
     Assert-NormalFile -File $journalPath
     if (-not $isTestMode) {
         Assert-ProtectedSourceUpdateAcl -Path $journalPath -UserSid $UserSid
     }
+}
+
+# True for an empty or cut-short journal, which earlier versions could leave by writing it in place.
+function Test-SourceUpdateJournalCutShort {
+    param([string]$UserSid)
+    Assert-NormalFile -File $journalPath
+    if (-not $isTestMode) {
+        Assert-ProtectedSourceUpdateAcl -Path $stateRoot -UserSid $UserSid
+        Assert-ProtectedSourceUpdateAcl -Path $journalPath -UserSid $UserSid
+    }
+    $length = (Get-Item -LiteralPath $journalPath -Force).Length
+    if ($length -eq 0) { return $true }
+    if ($length -gt $journalMaximumBytes) { return $false }
+    try {
+        [void](ConvertFrom-StrictJsonBytes -Bytes ([IO.File]::ReadAllBytes($journalPath)) `
+            -Description 'Source-update recovery journal')
+    }
+    catch {
+        return $true
+    }
+    return $false
 }
 
 function Get-ValidatedSourceUpdateJournal {
@@ -1021,6 +1089,36 @@ function Remove-DerivedTransactionStagingFiles {
     }
 }
 
+function Get-JournalExclusions {
+    param([object]$Configuration)
+    $property = $Configuration.PSObject.Properties['excluded_paths']
+    if ($null -eq $property) { return }
+    foreach ($item in @($property.Value)) { if ($null -ne $item) { [string]$item } }
+}
+
+function Get-ReletteredBackupDrive {
+    # The letter the backup drive had ('D:') when Windows now shows that drive, known by its serial number, under another
+    # one; otherwise ''. An unfinished change recorded its paths under the old letter, so only there can it be finished.
+    try {
+        $configuration = (Read-JsonObject -File $configPath).Json
+        $repository = Get-CanonicalLocalPath -Value ([string]$configuration.repository)
+        $serial = [string]$configuration.repository_volume_serial
+        $mode = $configuration.PSObject.Properties['repository_storage_mode']
+        if ($serial -notmatch '^[0-9A-Fa-f]{8}$' -or ($null -ne $mode -and [string]$mode.Value -cne $localNtfsMode)) { return '' }
+        $serialAt = { param([string]$Path) try { Get-LocalVolumeSerialHex -Directory $Path } catch { '' } }
+        if ((& $serialAt $repository) -eq $serial) { return '' }
+        foreach ($drive in [IO.DriveInfo]::GetDrives()) {
+            if ($drive.DriveType -in @([IO.DriveType]::Fixed, [IO.DriveType]::Removable) -and
+                (& $serialAt $drive.Name) -eq $serial) {
+                return $repository.Substring(0, 2)
+            }
+        }
+    }
+    catch { }
+    return ''
+}
+
+# Returns $false when no folder change was left unfinished, otherwise what putting it back undid.
 function Invoke-SourceUpdateRecovery {
     param([string]$UserSid)
     if (-not [IO.File]::Exists($journalPath)) {
@@ -1029,7 +1127,28 @@ function Invoke-SourceUpdateRecovery {
         }
         return $false
     }
+    $oldLetter = Get-ReletteredBackupDrive
+    if ($oldLetter) {
+        throw "A folder change didn't finish, and the drive that holds your backups now has a new letter. In Windows Disk Management, give it the letter $oldLetter again, then choose Repair interrupted folder change."
+    }
+    if (Test-SourceUpdateJournalCutShort -UserSid $UserSid) {
+        # Nothing is published before the journal is whole and has been read back, so when the four files agree with one
+        # another there is nothing to undo. When they don't, this throws and the journal is kept.
+        $current = Get-ValidatedConfiguration -File $configPath -AllowOfflineNonCanary
+        [void](Get-ValidatedRuntimeManifest -Validated $current)
+        [void](Get-ValidatedRecoveryBundle -Validated $current)
+        [IO.File]::Delete($journalPath)
+        return [pscustomobject]@{ NotAdded = @(); NotRemoved = @(); NotLeftOut = @(); NotIncluded = @() }
+    }
     $journal = Get-ValidatedSourceUpdateJournal -UserSid $UserSid
+    $oldConfiguration = ConvertFrom-StrictJsonBytes -Bytes ([byte[]]$journal.Entries['protected_config'].OldBytes) `
+        -Description 'Old protected configuration in the source-update journal'
+    $newConfiguration = ConvertFrom-StrictJsonBytes -Bytes ([byte[]]$journal.Entries['protected_config'].NewBytes) `
+        -Description 'New protected configuration in the source-update journal'
+    $oldSources = @($oldConfiguration.sources)
+    $newSources = @($newConfiguration.sources)
+    $oldExcluded = @(Get-JournalExclusions -Configuration $oldConfiguration)
+    $newExcluded = @(Get-JournalExclusions -Configuration $newConfiguration)
     $undoCount = 0
     foreach ($targetId in $journal.TargetIds) {
         $entry = $journal.Entries[$targetId]
@@ -1064,7 +1183,31 @@ function Invoke-SourceUpdateRecovery {
     if ([IO.File]::Exists($journalPath) -or [IO.Directory]::Exists($journalPath)) {
         throw 'The source-update recovery journal could not be deleted after full OLD-state verification.'
     }
-    return $true
+    $notRemoved = @($oldSources | Where-Object { $newSources -notcontains $_ })
+    return [pscustomobject]@{
+        NotAdded = @($newSources | Where-Object { $oldSources -notcontains $_ })
+        NotRemoved = $notRemoved
+        NotLeftOut = @($newExcluded | Where-Object { $oldExcluded -notcontains $_ })
+        # What was left out of a folder that was being removed went with it, and stays with the folder.
+        NotIncluded = @($oldExcluded | Where-Object {
+            $item = $_
+            $newExcluded -notcontains $item -and
+                @($notRemoved | Where-Object { Test-IsWithin -Candidate $item -Parent $_ }).Count -eq 0
+        })
+    }
+}
+
+function Assert-NoPendingProtectedChange {
+    # An unfinished key change, move or plan change is bound to the configuration as it is: changing folders under one of
+    # them can leave it impossible to finish. The other managers refuse the same way.
+    foreach ($pending in @(
+        @('credential-rotation.journal.json', 'A key change didn''t finish, so your folders can''t be changed yet. Open Recovery readiness, choose Resume key rotation, then try again.'),
+        @('repository-relocation.journal.json', 'A move of your backup location didn''t finish, so your folders can''t be changed yet. Choose Repair interrupted move, then try again.'),
+        @('plan-migration.journal.json', 'A change to your backup plan didn''t finish, so your folders can''t be changed yet.')
+    )) {
+        $file = Join-Path $stateRoot $pending[0]
+        if ([IO.File]::Exists($file) -or [IO.Directory]::Exists($file)) { throw $pending[1] }
+    }
 }
 
 function Invoke-AtomicFileSet {
@@ -1106,7 +1249,7 @@ function Invoke-AtomicFileSet {
         targets = @($records)
     }
     [byte[]]$journalBytes = ConvertTo-Utf8JsonBytes -Value $journalDocument
-    Write-SourceUpdateJournal -Bytes $journalBytes -UserSid $UserSid
+    Write-SourceUpdateJournal -Bytes $journalBytes -UserSid $UserSid -TransactionId $transactionId
     [void](Get-ValidatedSourceUpdateJournal -UserSid $UserSid)
     Invoke-TestPauseBoundary -Boundary 'JournalPrepared'
     try {
@@ -1274,6 +1417,58 @@ function Assert-SourceDrive {
     }
 }
 
+# A whole drive holds folders that only Windows can open (System Volume Information, the Recycle Bin and, on some drives,
+# apps), so every backup of one fails. Only drives that keep permissions (NTFS, ReFS) have that problem.
+function Assert-SourceIsNotWholeDrive {
+    param([string]$Directory)
+    $root = [IO.Path]::GetPathRoot($Directory)
+    if (-not (Test-PathEqual -Left $Directory -Right $root)) { return }
+    if ([IO.DriveInfo]::new($root).DriveFormat -in @('NTFS', 'ReFS')) {
+        throw "A whole drive can't be backed up, because Windows keeps folders on it that no backup can open. Choose the folders on it instead: $Directory"
+    }
+}
+
+# Whether the names of a path, from the drive down, hold a run that an exclusion rule matches, as Restic matches an
+# --iexclude-file line: any run of names, "**" standing for any number of them, "*", "?" and "[...]" within one name, in
+# any letter case.
+function Test-SourceRuleMatch {
+    param([string]$Directory, [string]$Rule)
+    $expression = '(?:^|(?<=/))'
+    foreach ($part in $Rule.Replace('\', '/').Split([char[]]@('/'), [StringSplitOptions]::RemoveEmptyEntries)) {
+        if ($part -eq '**') {
+            $expression += '(?:[^/]+/)*'
+            continue
+        }
+        for ($index = 0; $index -lt $part.Length; $index++) {
+            $character = [string]$part[$index]
+            $end = if ($character -eq '[') { $part.IndexOf(']', $index + 1) } else { -1 }
+            if ($character -eq '*') { $expression += '[^/]*' }
+            elseif ($character -eq '?') { $expression += '[^/]' }
+            elseif ($end -gt $index + 1) {
+                $expression += '[' + $part.Substring($index + 1, $end - $index - 1).Replace('\', '\\').Replace('[', '\[') + ']'
+                $index = $end
+            }
+            else { $expression += [regex]::Escape($character) }
+        }
+        $expression += '/'
+    }
+    $names = $Directory.Replace('\', '/').TrimEnd('/') + '/'
+    return [regex]::IsMatch($names, $expression, [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
+}
+
+# The rule of the exclusion list that leaves out everything in a folder chosen as a source, or $null. Restic keeps a folder
+# named on its command line, but matches each item below it by its full path, so a folder that is, or is inside, something a
+# rule names would be backed up empty. Negated rules are not read (the list has none).
+function Find-SourceExclusionRule {
+    param([string]$Directory, [string]$ExcludeFile)
+    foreach ($line in [IO.File]::ReadAllLines($ExcludeFile)) {
+        $rule = $line.Trim()
+        if ($rule.Length -eq 0 -or $rule.StartsWith('#') -or $rule.StartsWith('!')) { continue }
+        if (Test-SourceRuleMatch -Directory $Directory -Rule $rule) { return $rule }
+    }
+    return $null
+}
+
 function Get-LocalVolumeSerialHex {
     param([string]$Directory)
     $root = [IO.Path]::GetPathRoot($Directory)
@@ -1328,6 +1523,141 @@ function Assert-RecoveryRepositoryAccess {
         (Get-RepositoryAccess -Configuration $Manifest) -cne $expected) {
         throw 'Recovery repository_access is not synchronized with the protected configuration.'
     }
+}
+
+function Test-ExactPathNames {
+    # Windows drops a dot or a space at the end of a name before Restic matches it, and a control character or a lone
+    # surrogate cannot be written into its exclusion file: such a path cannot be left out exactly.
+    param([string]$Value)
+    foreach ($name in $Value.Split([char[]]@('\', '/'), [StringSplitOptions]::RemoveEmptyEntries)) {
+        if ($name -cne '.' -and $name -cne '..' -and ($name.EndsWith(' ') -or $name.EndsWith('.'))) { return $false }
+    }
+    if ($Value -match '[\x00-\x1f]') { return $false }
+    # .NET also drops a no-break space or U+0085 from the end of a whole path, which would then name another item.
+    if ($Value -match '[\x85\xa0][\\/]*$') { return $false }
+    try { [void][Text.UTF8Encoding]::new($false, $true).GetByteCount($Value) } catch { return $false }
+    return $true
+}
+
+function Get-ExclusionOwner {
+    # The one protected folder of the person's that the path is strictly inside, or nothing.
+    param([string]$Path, [string[]]$Sources, [string]$CanarySource)
+    $owners = @($Sources | Where-Object {
+        -not (Test-PathEqual -Left $_ -Right $CanarySource) -and
+        -not (Test-PathEqual -Left $_ -Right $Path) -and
+        (Test-IsWithin -Candidate $Path -Parent $_)
+    })
+    if ($owners.Count -eq 1) { return $owners[0] }
+}
+
+function Assert-ExclusionPlacement {
+    param([string]$Path, [string[]]$Sources, [string]$CanarySource, [string]$CanaryFile, [string[]]$Others)
+    if (@($Sources | Where-Object { Test-PathEqual -Left $_ -Right $Path }).Count -gt 0) {
+        throw "This is a protected folder itself. To stop backing up a whole folder, remove it instead: $Path"
+    }
+    if ($null -eq (Get-ExclusionOwner -Path $Path -Sources $Sources -CanarySource $CanarySource) -or
+        (Test-IsWithin -Candidate $Path -Parent $CanarySource)) {
+        throw "Only a folder or file inside one of your protected folders can be left out: $Path"
+    }
+    if (Test-IsWithin -Candidate $CanaryFile -Parent $Path) {
+        throw "The restore test file cannot be left out: $Path"
+    }
+    foreach ($other in $Others) {
+        if (Test-IsWithin -Candidate $Path -Parent $other) {
+            throw "This is already left out: $Path"
+        }
+        if (Test-IsWithin -Candidate $other -Parent $Path) {
+            throw "Something inside this is already left out ($other). Include it again first, then leave out: $Path"
+        }
+    }
+}
+
+function Test-IsLink {
+    # A junction or a symbolic link. Other reparse points (a OneDrive folder or a file kept only online, say) are not links.
+    param([IO.FileSystemInfo]$Item)
+    if (-not ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+    $linkType = $Item.PSObject.Properties['LinkType']
+    return ($null -ne $linkType -and [string]$linkType.Value -in @('Junction', 'SymbolicLink'))
+}
+
+function Assert-ExclusionTarget {
+    # The folder or file to leave out is there and is reached without a link, so leaving out its path leaves out it.
+    param([string]$Path, [string]$Owner)
+    if (-not (Test-Path -LiteralPath $Path)) { throw "That folder or file does not exist: $Path" }
+    $item = Get-Item -LiteralPath $Path -Force
+    if (Test-IsLink -Item $item) {
+        throw "A link can't be left out. Choose the folder or file itself: $Path"
+    }
+    $directory = [IO.Path]::GetDirectoryName($Path)
+    while ($null -ne $directory -and -not (Test-PathEqual -Left $directory.TrimEnd('\') -Right $Owner.TrimEnd('\'))) {
+        if (Test-IsLink -Item (Get-Item -LiteralPath $directory -Force)) {
+            throw "This is inside a link, which backups don't follow, so there is nothing to leave out: $Path"
+        }
+        $directory = [IO.Path]::GetDirectoryName($directory)
+    }
+}
+
+function Test-CaseTwin {
+    # Restic matches a left-out path without regard to letter case, so another entry beside it (or beside a folder above
+    # it, inside the protected folder) whose name differs only in case would be left out with it.
+    param([string]$Source, [string]$Path)
+    $current = $Source
+    foreach ($name in $Path.Substring($Source.TrimEnd('\').Length + 1).Split('\')) {
+        $matching = 0
+        foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($current)) {
+            if ([string]::Equals([IO.Path]::GetFileName($entry).TrimEnd([char[]]@(' ', '.')), $name,
+                    [StringComparison]::OrdinalIgnoreCase)) {
+                $matching++
+            }
+        }
+        if ($matching -gt 1) { return $true }
+        $current = [IO.Path]::Combine($current, $name)
+    }
+    return $false
+}
+
+function Get-ConfiguredExclusions {
+    # The configuration's "excluded_paths", each checked again. No key (every configuration before this feature) is none.
+    param([object]$Configuration, [string[]]$Sources, [string]$CanarySource, [string]$CanaryFile)
+    $property = $Configuration.PSObject.Properties['excluded_paths']
+    if ($null -eq $property -or $null -eq $property.Value) { return }
+    if ($property.Value -isnot [object[]] -or $property.Value.Count -gt $maximumExcludedPaths) {
+        throw "excluded_paths must be a list of at most $maximumExcludedPaths paths."
+    }
+    $accepted = [Collections.Generic.List[string]]::new()
+    $total = 0
+    foreach ($value in $property.Value) {
+        if ($value -isnot [string] -or $value.Length -gt $maximumExcludedPathCharacters -or
+            -not (Test-ExactPathNames -Value $value)) {
+            throw 'excluded_paths holds an unusable path.'
+        }
+        $total += $value.Length
+        if ($total -gt $maximumExcludedTotalCharacters) { throw 'excluded_paths is too long in total.' }
+        $path = Get-CanonicalLocalPath -Value $value
+        if (-not [string]::Equals($path, $value, [StringComparison]::Ordinal)) {
+            throw "excluded_paths holds a non-canonical path: $value"
+        }
+        Assert-ExclusionPlacement -Path $path -Sources $Sources -CanarySource $CanarySource -CanaryFile $CanaryFile `
+            -Others $accepted.ToArray()
+        $accepted.Add($path)
+    }
+    return $accepted.ToArray()
+}
+
+function Set-ExcludedPathsProperty {
+    # No key when nothing is left out, so such a configuration looks as it did before.
+    param([object]$Object, [string[]]$Paths)
+    if (@($Paths).Count -eq 0) { $Object.PSObject.Properties.Remove('excluded_paths') }
+    else { Set-JsonProperty -Object $Object -Name 'excluded_paths' -Value @($Paths) }
+}
+
+function Assert-RecoveryExclusions {
+    param([object]$Configuration, [pscustomobject]$Validated)
+    $property = $Configuration.PSObject.Properties['excluded_paths']
+    $recorded = @()
+    if ($null -ne $property -and $null -ne $property.Value) { $recorded = @($property.Value) }
+    Assert-SourceListsEqual -Expected @($Validated.ExcludedPaths) -Actual $recorded `
+        -Message 'Recovery excluded_paths is not synchronized with the protected configuration.'
 }
 
 function Assert-RecoveryStorageBinding {
@@ -1530,7 +1860,11 @@ function Get-ValidatedConfiguration {
         if (-not $sourceIsOnline -and ($isCanarySource -or -not $AllowOfflineNonCanary)) {
             throw "Configured source directory does not exist or is offline: $source"
         }
-        if ($sourceIsOnline) {
+        # A configured folder since replaced by a link stops the backup. Like an offline one, it must not stand in the
+        # way of adding the folder it points to, or of removing it; nothing is read through it here.
+        $linkedLeftover = $sourceIsOnline -and -not $isCanarySource -and $AllowOfflineNonCanary -and
+            (Test-DirectoryChainHasLink -Directory $source)
+        if ($sourceIsOnline -and -not $linkedLeftover) {
             Assert-NormalDirectoryChain -Directory $source
             Assert-SourceDrive -Directory $source -UseVss ([bool]$configuration.use_vss)
         }
@@ -1545,6 +1879,8 @@ function Get-ValidatedConfiguration {
         }
         $validatedRemaining.Add($source)
     }
+    $excluded = @(Get-ConfiguredExclusions -Configuration $configuration -Sources @($sources) `
+        -CanarySource $canarySource -CanaryFile $canaryFile)
     return [pscustomobject]@{
         Json = $configuration
         RawBytes = $loaded.RawBytes
@@ -1552,6 +1888,8 @@ function Get-ValidatedConfiguration {
         RecoveryTools = $recoveryTools
         CanarySource = $canarySource
         Sources = @($sources)
+        CanaryFile = $canaryFile
+        ExcludedPaths = $excluded
         SourceIdentities = $configuration.source_identities
         PlanId = [string]$configuration.plan_id
         ConfigGeneration = [long]$configuration.config_generation
@@ -1668,6 +2006,7 @@ function Get-ValidatedRecoveryBundle {
     Assert-RecoveryStorageBinding -Configuration $recoveryConfig -Validated $Validated
     Assert-RecoveryRepositoryAccess -Configuration $recoveryConfig -Manifest $manifest -Validated $Validated
     Assert-SourceListsEqual -Expected $Validated.Sources -Actual @($recoveryConfig.sources) -Message 'Recovery source list is not synchronized with the protected configuration.'
+    Assert-RecoveryExclusions -Configuration $recoveryConfig -Validated $Validated
     if ($recoveryConfig.plan_id -isnot [string] -or
         -not [string]::Equals([string]$recoveryConfig.plan_id, $Validated.PlanId, [StringComparison]::Ordinal) -or
         ($recoveryConfig.config_generation -isnot [int] -and $recoveryConfig.config_generation -isnot [long]) -or
@@ -1716,7 +2055,7 @@ function New-ManifestBytesForReplacement {
 
 function Assert-SourceConfigurationTransition {
     param([object]$Before, [object]$After, [string]$Message)
-    $mutable = @('sources', 'source_identities', 'config_generation')
+    $mutable = @('sources', 'source_identities', 'excluded_paths', 'config_generation')
     $beforeNames = @($Before.PSObject.Properties.Name | Where-Object { $_ -notin $mutable } | Sort-Object)
     $afterNames = @($After.PSObject.Properties.Name | Where-Object { $_ -notin $mutable } | Sort-Object)
     if (($beforeNames -join "`n") -ne ($afterNames -join "`n")) { throw $Message }
@@ -1740,12 +2079,14 @@ function Set-ConfigurationAndRecovery {
         [pscustomobject]$Runtime,
         [pscustomobject]$Recovery,
         [string[]]$NewSources,
+        [string[]]$NewExcluded,
         [byte[]]$NewConfigBytes,
         [int]$FailAfterPublish
     )
     $beforeLive = ([Text.UTF8Encoding]::new($false, $true).GetString($Validated.RawBytes) | ConvertFrom-Json)
     $beforeRecovery = ([Text.UTF8Encoding]::new($false, $true).GetString($Recovery.RawConfigBytes) | ConvertFrom-Json)
     $Recovery.Config.sources = @($NewSources)
+    Set-ExcludedPathsProperty -Object $Recovery.Config -Paths @($NewExcluded)
     Set-JsonProperty -Object $Recovery.Config -Name 'source_identities' -Value $Validated.Json.source_identities
     Set-JsonProperty -Object $Recovery.Config -Name 'config_generation' -Value ([long]$Validated.Json.config_generation)
     $newRecoveryConfigBytes = ConvertTo-Utf8JsonBytes -Value $Recovery.Config
@@ -1766,6 +2107,7 @@ function Set-ConfigurationAndRecovery {
     $verify = {
         $finalLive = Get-ValidatedConfiguration -File $configPath -AllowOfflineNonCanary
         Assert-SourceListsEqual -Expected $NewSources -Actual $finalLive.Sources -Message 'Published protected source list differs from staged data.'
+        Assert-SourceListsEqual -Expected @($NewExcluded) -Actual @($finalLive.ExcludedPaths) -Message 'Published protected left-out list differs from staged data.'
         Assert-SourceConfigurationTransition -Before $beforeLive -After $finalLive.Json -Message 'The protected configuration transition is invalid.'
         [void](Get-ValidatedRuntimeManifest -Validated $finalLive)
         $finalRecovery = Get-ValidatedRecoveryBundle -Validated $finalLive
@@ -1775,7 +2117,14 @@ function Set-ConfigurationAndRecovery {
 }
 
 try {
-    $Path = if ($Action -eq 'Add') { $Add } elseif ($Action -eq 'Remove') { $Remove } else { $null }
+    $Path = switch ($Action) {
+        'Add' { $Add }
+        'Remove' { $Remove }
+        'Exclude' { $Exclude }
+        'Include' { $Include }
+        'AcceptDrive' { $AcceptDrive }
+        default { $null }
+    }
     if (-not [Environment]::Is64BitOperatingSystem -or -not [Environment]::Is64BitProcess) {
         throw 'ResticBackuper source management requires 64-bit Windows PowerShell.'
     }
@@ -1816,13 +2165,13 @@ try {
         Assert-ProtectedSourceUpdateAcl -Path $stateRoot -UserSid $currentSid
     }
 
-    if ($Action -ne 'List' -and [string]::IsNullOrWhiteSpace($Path)) {
-        throw 'The add or remove path must not be empty.'
+    if ($Action -notin @('List', 'Recover') -and [string]::IsNullOrWhiteSpace($Path)) {
+        throw 'The path of the folder or file to change must not be empty.'
     }
     # Bind the result to the exact request before any protected state is touched. An installed run
     # always needs the dashboard's nonce-bound result channel; a disposable test may pass a nonce to
     # receive the same bound document on standard output.
-    $requestPath = if ($Action -eq 'List') { '' } else { Get-CanonicalLocalPath -Value $Path }
+    $requestPath = if ($Action -in @('List', 'Recover')) { '' } else { Get-CanonicalLocalPath -Value $Path }
     if (-not $isTestMode) {
         Initialize-ResultChannel -UserSid $currentSid -CanonicalPath $requestPath
     }
@@ -1833,21 +2182,32 @@ try {
     }
 
     $lockStream = Enter-RunLock -File $lockPath
-    [void](Invoke-SourceUpdateRecovery -UserSid $currentSid)
+    $recovered = Invoke-SourceUpdateRecovery -UserSid $currentSid
+    # After the recovery above, which puts the configuration back as the other journals know it.
+    if ($Action -notin @('List', 'Recover')) { Assert-NoPendingProtectedChange }
     $removalCandidate = if ($Action -eq 'Remove') { Get-CanonicalLocalPath -Value $Path } else { $null }
     $validated = Get-ValidatedConfiguration -File $configPath -RemovalCandidate $removalCandidate `
-        -AllowOfflineNonCanary:($Action -in @('Add', 'Remove'))
+        -AllowOfflineNonCanary:($Action -ne 'List')
     $runtime = Get-ValidatedRuntimeManifest -Validated $validated
     $recovery = Get-ValidatedRecoveryBundle -Validated $validated
     $sources = [Collections.Generic.List[string]]::new()
     foreach ($source in $validated.Sources) { $sources.Add($source) }
+    $excluded = [Collections.Generic.List[string]]::new()
+    foreach ($item in $validated.ExcludedPaths) { $excluded.Add($item) }
     $changedPath = $null
     $changed = $false
+    # Folders whose recorded drive serial is read again (AcceptDrive).
+    $acceptedDrive = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 
     if ($Action -eq 'Add') {
         $candidate = Get-CanonicalLocalPath -Value $Path -RequireDirectory
         Assert-NormalDirectoryChain -Directory $candidate
         Assert-SourceDrive -Directory $candidate -UseVss $validated.UseVss
+        Assert-SourceIsNotWholeDrive -Directory $candidate
+        $exclusionRule = Find-SourceExclusionRule -Directory $candidate -ExcludeFile ([string]$validated.Json.exclude_file)
+        if ($null -ne $exclusionRule) {
+            throw "Nothing in this folder would be backed up, because Rewindle always leaves out '$exclusionRule': $candidate"
+        }
         Assert-NoOverlap -Candidate $candidate -Other $validated.Repository -Message 'Source overlaps the repository'
         Assert-NoOverlap -Candidate $candidate -Other $installRoot -Message 'Source overlaps the app runtime'
         Assert-NoOverlap -Candidate $candidate -Other $stateRoot -Message 'Source overlaps the app state'
@@ -1888,6 +2248,64 @@ try {
         }
         $changedPath = $sources[$matchIndex]
         $sources.RemoveAt($matchIndex)
+        # What was left out of the removed folder goes with it.
+        foreach ($item in $excluded.ToArray()) {
+            if (Test-IsWithin -Candidate $item -Parent $changedPath) { [void]$excluded.Remove($item) }
+        }
+        $changed = $true
+    }
+    elseif ($Action -eq 'Exclude') {
+        if (-not (Test-ExactPathNames -Value $Path)) {
+            throw "A name in this path ends in a dot or a space, or can't be written down, so it can't be left out exactly: $Path"
+        }
+        $candidate = Get-CanonicalLocalPath -Value $Path
+        if ($candidate.Length -gt $maximumExcludedPathCharacters) { throw 'This path is too long to be left out.' }
+        $total = $candidate.Length
+        foreach ($item in $excluded) { $total += $item.Length }
+        if ($excluded.Count -ge $maximumExcludedPaths -or $total -gt $maximumExcludedTotalCharacters) {
+            throw 'Too many folders and files are left out already. Include one again, or leave out a folder that holds several of them.'
+        }
+        Assert-ExclusionPlacement -Path $candidate -Sources @($sources) -CanarySource $validated.CanarySource `
+            -CanaryFile $validated.CanaryFile -Others $excluded.ToArray()
+        $owner = Get-ExclusionOwner -Path $candidate -Sources @($sources) -CanarySource $validated.CanarySource
+        Assert-ExclusionTarget -Path $candidate -Owner $owner
+        if (Test-CaseTwin -Source $owner -Path $candidate) {
+            throw "Another name beside this one differs only in capital letters, so both would be left out: $candidate"
+        }
+        $excluded.Add($candidate)
+        $changedPath = $candidate
+        $changed = $true
+    }
+    elseif ($Action -eq 'Include') {
+        $candidate = Get-CanonicalLocalPath -Value $Path
+        $matching = @($excluded | Where-Object { Test-PathEqual -Left $_ -Right $candidate })
+        if ($matching.Count -ne 1) { throw "This is not in the list of folders and files left out: $candidate" }
+        $changedPath = $matching[0]
+        [void]$excluded.Remove($changedPath)
+        $changed = $true
+    }
+    elseif ($Action -eq 'AcceptDrive') {
+        # The drive a protected folder is on was replaced or reformatted, and the person confirmed the one that is there
+        # now. A serial belongs to the drive, so every protected folder on that drive letter is recorded on it at once.
+        $candidate = Get-CanonicalLocalPath -Value $Path -RequireDirectory
+        $configured = @($sources | Where-Object { Test-PathEqual -Left $_ -Right $candidate })
+        if ($configured.Count -ne 1) {
+            throw "Only a protected folder's drive can be accepted: $candidate"
+        }
+        Assert-NormalDirectoryChain -Directory $candidate
+        Assert-SourceDrive -Directory $candidate -UseVss $validated.UseVss
+        $root = [IO.Path]::GetPathRoot($candidate)
+        $driveSerial = Get-LocalVolumeSerialHex -Directory $candidate
+        foreach ($source in $sources) {
+            if ((Test-PathEqual -Left ([IO.Path]::GetPathRoot($source)) -Right $root) -and
+                [string]$validated.SourceIdentities.PSObject.Properties[$source].Value.expected_volume_serial -cne $driveSerial) {
+                [void]$acceptedDrive.Add($source)
+            }
+        }
+        if ($acceptedDrive.Count -eq 0) {
+            throw "This folder's drive is already the one Rewindle expects, so nothing was changed: $candidate"
+        }
+        $changedPath = $configured[0]
         $changed = $true
     }
 
@@ -1898,7 +2316,7 @@ try {
             $existingIdentity = @($validated.SourceIdentities.PSObject.Properties | Where-Object {
                 [string]::Equals($_.Name, $source, [StringComparison]::OrdinalIgnoreCase)
             })
-            $serial = if ($existingIdentity.Count -eq 1) {
+            $serial = if ($existingIdentity.Count -eq 1 -and -not $acceptedDrive.Contains($source)) {
                 [string]$existingIdentity[0].Value.expected_volume_serial
             }
             else {
@@ -1907,14 +2325,16 @@ try {
             $newIdentities[$source] = [ordered]@{ expected_volume_serial = $serial.ToUpperInvariant() }
         }
         Set-JsonProperty -Object $validated.Json -Name 'source_identities' -Value ([pscustomobject]$newIdentities)
+        Set-ExcludedPathsProperty -Object $validated.Json -Paths $excluded.ToArray()
         Set-JsonProperty -Object $validated.Json -Name 'config_generation' -Value ($validated.ConfigGeneration + 1)
         $newConfigBytes = ConvertTo-Utf8JsonBytes -Value $validated.Json
         Set-ConfigurationAndRecovery -Validated $validated -Runtime $runtime -Recovery $recovery `
-            -NewSources @($sources) -NewConfigBytes $newConfigBytes -FailAfterPublish $TestFailAfterPublish
+            -NewSources @($sources) -NewExcluded $excluded.ToArray() -NewConfigBytes $newConfigBytes `
+            -FailAfterPublish $TestFailAfterPublish
     }
 
     $userSources = @($sources | Where-Object { -not (Test-PathEqual -Left $_ -Right $validated.CanarySource) })
-    Write-ManagerResult -Response ([ordered]@{
+    $response = [ordered]@{
         ok = $true
         action = $Action.ToLowerInvariant()
         changed = $changed
@@ -1927,7 +2347,18 @@ try {
         canary_source = $validated.CanarySource
         required_sources = @($validated.CanarySource)
         sources = @($sources)
-    })
+    }
+    # Only List reports what is left out: the dashboard rereads the configuration after a change, and refuses a result
+    # over 64 KiB.
+    if ($Action -eq 'List') { $response['excluded_paths'] = @($excluded.ToArray()) }
+    if ($Action -eq 'Recover') {
+        $response.recovered = [bool]$recovered
+        $response.not_added = @(if ($recovered) { $recovered.NotAdded })
+        $response.not_removed = @(if ($recovered) { $recovered.NotRemoved })
+        $response.not_left_out = @(if ($recovered) { $recovered.NotLeftOut })
+        $response.not_included = @(if ($recovered) { $recovered.NotIncluded })
+    }
+    Write-ManagerResult -Response $response
 }
 catch {
     $failureMessage = $_.Exception.Message
@@ -1938,7 +2369,10 @@ catch {
             }
         }
         catch {
-            $failureMessage = "$failureMessage Source-update recovery also failed and the protected journal was retained: $($_.Exception.Message)"
+            # A repair that fails for the reason already given is not said twice.
+            if ($_.Exception.Message -cne $failureMessage) {
+                $failureMessage = "$failureMessage Source-update recovery also failed and the protected journal was retained: $($_.Exception.Message)"
+            }
         }
     }
     $resultAction = if ($null -ne $Action) { $Action.ToLowerInvariant() } else { $PSCmdlet.ParameterSetName.ToLowerInvariant() }

@@ -214,7 +214,7 @@ class MyDriveCloudVerifierScriptTests(unittest.TestCase):
         self.assertIn("'--no-cache'", SCRIPT)
         self.assertIn("@('snapshots', '--json')", SCRIPT)
         self.assertIn("Get-ResticSnapshotListingFromJson", SCRIPT)
-        self.assertIn("direct_cloud_latest_snapshot_verified = $true", SCRIPT)
+        self.assertIn("direct_cloud_latest_snapshot_verified = $latestSnapshotMatches", SCRIPT)
         self.assertIn("'restore', ($SnapshotId + ':'", SCRIPT)
         self.assertIn("'--verify'", SCRIPT)
 
@@ -743,9 +743,12 @@ class MyDriveCloudVerifierWaitTests(unittest.TestCase):
                         SCRIPT,
                         "Assert-NormalFile",
                         "Get-RemainingMilliseconds",
+                        "Get-DeadlineAfterSleep",
                         "Format-PlainDuration",
                         "New-CheckFailureDetail",
                         "Stop-Check",
+                        "Get-PowerNativeMethods",
+                        "Set-CheckAwake",
                         "Enter-ProtectedRunLock",
                         "Enter-ProtectedRunLockWhenFree",
                     ),
@@ -796,6 +799,9 @@ class MyDriveCloudVerifierWaitTests(unittest.TestCase):
                 powershell_functions(
                     SCRIPT,
                     "Get-RemainingMilliseconds",
+                    "Get-DeadlineAfterSleep",
+                    "Get-PowerNativeMethods",
+                    "Set-CheckAwake",
                     "Wait-Until",
                     "New-CheckFailureDetail",
                     "Stop-Check",
@@ -888,6 +894,9 @@ class MyDriveCloudVerifierWaitTests(unittest.TestCase):
                         SCRIPT,
                         "Read-Utf8Json",
                         "Get-RemainingMilliseconds",
+                        "Get-DeadlineAfterSleep",
+                        "Get-PowerNativeMethods",
+                        "Set-CheckAwake",
                         "Wait-Until",
                         "Get-LatestBackupStartUtc",
                         "Wait-ForBackupHeadStart",
@@ -936,6 +945,9 @@ class MyDriveCloudVerifierWaitTests(unittest.TestCase):
                     powershell_functions(
                         SCRIPT,
                         "Get-RemainingMilliseconds",
+                        "Get-DeadlineAfterSleep",
+                        "Get-PowerNativeMethods",
+                        "Set-CheckAwake",
                         "Wait-Until",
                         "New-CheckFailureDetail",
                         "Stop-Check",
@@ -982,9 +994,10 @@ class MyDriveCloudVerifierDeadlineTests(unittest.TestCase):
                     self.assertIn("-TimeoutSeconds $TimeoutSeconds", launch)
                 else:
                     self.assertIn("-TimeoutSeconds (Get-NativeTimeoutSeconds", launch)
-        # The steps that read the repository are sized from its bytes, the listing from its file count.
+        # The test restore is sized from the repository's bytes; the listing and the comparison, which reads only the files
+        # not named after their SHA-256, from its file count.
         helper = next(launch for launch in launches if "$inventoryHelper," in launch)
-        self.assertIn("-Bytes $localRepositorySize.bytes", helper)
+        self.assertIn("-Files $localRepositorySize.files", helper)
         listing = next(launch for launch in launches if "'lsjson'" in launch)
         self.assertIn("-Files $localRepositorySize.files", listing)
         restore = next(launch for launch in launches if "'restore'" in launch)

@@ -214,7 +214,7 @@ class DashboardThemeTests(unittest.TestCase):
         self.assertGreaterEqual(self.window_source.count("BackupBlocksSourceChanges()"), 5)
         self.assertIn("get { return EngineProfile.Current.BackupTaskName; }", self.backup_task_source)
         self.assertIn("Environment.SpecialFolder.System", self.backup_task_source)
-        self.assertIn('startInfo.Arguments = "/Query /TN', self.task_schedule_source)
+        self.assertIn('InvokeCom(task, "Xml", BindingFlags.GetProperty, null)', self.task_schedule_source)
         self.assertIn('startInfo.Arguments = "/Run /TN "', self.backup_task_source)
         self.assertIn('startInfo.Verb = "runas"', self.backup_task_source)
         self.assertIn("TryValidateInstalledTaskForStart", self.backup_task_source)

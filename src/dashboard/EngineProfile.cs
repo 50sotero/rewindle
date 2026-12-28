@@ -28,6 +28,9 @@ namespace ResticBackuper.Dashboard
         public string ButtonHelp;
         public string ConfirmQuestion;
         public string ConfirmEffects;
+        // For a backup before the latest one, or null when ConfirmEffects holds for it too: nothing holds clean-up back for an
+        // earlier backup, its list asks about it instead.
+        public string EarlierConfirmEffects;
         public string RecordingLabel;
         public string RecordingName;
         public string CancelledMessage;
@@ -84,6 +87,27 @@ namespace ResticBackuper.Dashboard
             return Id == RewindleId
                 ? "Open Rewindle Setup and choose Reinstall or repair."
                 : "Reinstall the backup program (Rewindle Setup doesn't change the earlier personal edition).";
+        }
+
+        // Saved backup data that is damaged cannot be repaired here, and Change location would copy the damage: how to start new
+        // backups instead. Rewindle Setup leaves the earlier personal edition alone, as above. Setup refuses a folder beside the old
+        // one, and after Google Drive backups any other Google Drive folder: the old backups' recovery tools are in the way.
+        public string NewBackupsAdvice()
+        {
+            const string where = "a new, empty folder on a drive in this PC or a USB drive, another drive if you can";
+            const string whereNot = " Don't pick one in Google Drive or next to the old backup folder.";
+            return (Id == RewindleId
+                ? "Open Rewindle Setup, choose Reinstall or repair, and under Backup location choose " + where + "."
+                : "Set the backup program up again with " + where + ".") + whereNot;
+        }
+
+        // Added where the backup drive is missing: Windows may only have given it another letter, which the Rewindle
+        // manager's Change location can follow. The earlier personal edition can't, so it says nothing more.
+        public string NewDriveLetterAdvice()
+        {
+            return Id == RewindleId
+                ? " If Windows gave the drive a new letter, choose Change location and pick your backup folder on it."
+                : string.Empty;
         }
         // The folder name under Program Files (install root) and under ProgramData (protected state).
         public string ProductDirectoryName { get; private set; }
@@ -148,6 +172,11 @@ namespace ResticBackuper.Dashboard
         // so with it the card shows only what the dashboard reads itself (free space, the drive's size and the engine's reserve) and
         // says that the forecast isn't available with that backup program.
         public bool ForecastsBackupSpace { get; private set; }
+        // The Rewindle engine writes its records of reviewed changes so that only Administrators can change them.
+        public bool ProtectsAcknowledgements { get; private set; }
+        // The Rewindle installer registers a nightly Google Drive check, so a check that was set up and whose task is gone is
+        // one Rewindle can say is not scheduled. The legacy personal edition's check is its own to manage.
+        public bool SchedulesCloudCheck { get; private set; }
 
         internal static EngineProfile Rewindle
         {
@@ -381,6 +410,16 @@ namespace ResticBackuper.Dashboard
                 : Path.Combine(programData, CloudVerificationDirectoryName, CloudVerificationProofRelativePath);
         }
 
+        // The list of the check's protected assets, which exists once the check was set up, or an empty string when ProgramData
+        // cannot be located.
+        internal string CloudVerificationAssetsManifestPath()
+        {
+            string programData = FolderRoots.ProgramData;
+            return string.IsNullOrWhiteSpace(programData)
+                ? string.Empty
+                : Path.Combine(programData, CloudVerificationDirectoryName, "assets-manifest.json");
+        }
+
         // The failure record of the nightly check, or an empty string when the engine writes none or ProgramData cannot be located.
         internal string CloudVerificationFailurePath()
         {
@@ -532,15 +571,35 @@ namespace ResticBackuper.Dashboard
         {
             get { return Id == RewindleId ? ProductDirectoryName + ".FileSearch.v1" : null; }
         }
+
+        // The comparison of two backups a session serves (show_changes). Null for the legacy edition, likewise.
+        internal string ChangeSummarySchema
+        {
+            get { return Id == RewindleId ? ProductDirectoryName + ".ChangeSummary.v1" : null; }
+        }
         // ---- end of the restore approval session block ---------------------------------------------------------------
 
         // ---- Clean-up of old backups ------------------------------------------------------------------------------------
         // Only the Rewindle engine has a clean-up manager (Manage-Retention.ps1); for the legacy personal edition these are
         // null, nothing in its state folder is read for clean-up, and the page says clean-up is not available. Whether the
         // installed engine has it is read from engine-capabilities.json (RetentionCapability in RetentionManager.cs).
+        // Whether this engine can put back a stopped folder change on its own (Manage-Sources.ps1 -Recover) and finish a
+        // stopped key change. The earlier personal edition does both through its own actions, which stay as they were.
+        internal bool RepairsStoppedChanges
+        {
+            get { return Id == RewindleId; }
+        }
+
         internal string RetentionManagerFileName
         {
             get { return Id == RewindleId ? "Manage-Retention.ps1" : null; }
+        }
+
+        // Whether advice about a full backup drive can point to Old backups: this engine has a clean-up manager, and the
+        // backups are on a local drive, the only place clean-up works.
+        internal bool OffersCleanUp(string repositoryStorageMode)
+        {
+            return RetentionManagerFileName != null && string.Equals(repositoryStorageMode, "local_ntfs", StringComparison.Ordinal);
         }
 
         internal string RetentionRequestDomain
@@ -564,6 +623,20 @@ namespace ResticBackuper.Dashboard
         }
         // ---- end of the clean-up block ----------------------------------------------------------------------------------
 
+        // Leaving folders and files out of a protected folder: only the Rewindle engine's folder tool takes -Exclude and
+        // -Include, and only its backups read the list.
+        internal bool LeavesItemsOut
+        {
+            get { return Id == RewindleId; }
+        }
+
+        // Only the Rewindle engine's folder tool can record the drive a protected folder is on now, after that drive was replaced
+        // or reformatted (Manage-Sources.ps1 -AcceptDrive).
+        internal bool AcceptsNewDrive
+        {
+            get { return Id == RewindleId; }
+        }
+
         private static EngineProfile CreateRewindle()
         {
             EngineProfile profile = CreateCommon("ResticBackuper");
@@ -584,6 +657,8 @@ namespace ResticBackuper.Dashboard
             });
             profile.CloudProofRequiresAssetBinding = true;
             profile.ForecastsBackupSpace = true;
+            profile.ProtectsAcknowledgements = true;
+            profile.SchedulesCloudCheck = true;
             profile.AnomalyReview = new AnomalyReviewWording
             {
                 ButtonHelp = "Far more changed in this backup than usual. If that's expected, confirm it here. This doesn't delete or change any backup.",
@@ -593,6 +668,12 @@ namespace ResticBackuper.Dashboard
                     "\u2022 Rewindle records that you reviewed this backup\n" +
                     "\u2022 nothing in your backups is changed or deleted\n" +
                     "\u2022 Rewindle keeps holding back clean-up of old backups for now\n" +
+                    "\u2022 uploads of your backups carry on as normal",
+                EarlierConfirmEffects =
+                    "If you continue:\n" +
+                    "\u2022 Rewindle records that you reviewed this backup\n" +
+                    "\u2022 nothing in your backups is changed or deleted\n" +
+                    "\u2022 clean-up asks about your files separately before it removes old backups\n" +
                     "\u2022 uploads of your backups carry on as normal",
                 RecordingLabel = "Saving your confirmation...",
                 RecordingName = "Saving your confirmation",
@@ -632,6 +713,8 @@ namespace ResticBackuper.Dashboard
             profile.AnomalyReviewScopes = Array.AsReadOnly(new[] { "offsite_promotion" });
             profile.CloudProofRequiresAssetBinding = false;
             profile.ForecastsBackupSpace = false;
+            profile.ProtectsAcknowledgements = false;
+            profile.SchedulesCloudCheck = false;
             profile.AnomalyReview = new AnomalyReviewWording
             {
                 ButtonHelp = "Far more changed in this backup than usual, so sending it to your off-site copy is on hold. If that's expected, approve it here. Nothing is deleted.",

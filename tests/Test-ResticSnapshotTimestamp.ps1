@@ -152,8 +152,8 @@ Assert-True (
     $verifierText -match "@\('snapshots', '--json'\)"
 ) 'The verifier must obtain the direct-cloud snapshot listing read-only.'
 Assert-True (
-    $verifierText -match 'direct_cloud_latest_snapshot_verified = \$true'
-) 'The immutable proof must record successful latest-snapshot verification.'
+    $verifierText -match 'direct_cloud_latest_snapshot_verified = \$latestSnapshotMatches'
+) 'The immutable proof must record whether the verified snapshot was the newest in Google Drive.'
 
 [ordered]@{
     schema_version = 1

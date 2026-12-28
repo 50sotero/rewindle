@@ -3,7 +3,7 @@ import { motion } from 'motion/react';
 import { ArchiveRestore, ArrowUpRight, Check, ChevronDown, Clock3, Cloud, HardDrive, LoaderCircle, OctagonAlert, Play, RefreshCw, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/atoms/Button';
 import { usableLocale, type CommandName, type DashboardState } from '@/src/native-types';
-import { heroOffersRunDetails, offsiteOverdueWords, offsiteTone } from '@/src/protectionTone';
+import { heroConcern, heroOffersRunDetails, offsiteOverdueWords, offsiteTone } from '@/src/protectionTone';
 import { formatClock, formatWhen, formatWhenAgo } from '@/src/when';
 import { usePendingCommand } from '@/src/pendingCommands';
 import './protection-health.css';
@@ -95,12 +95,17 @@ export function protectionHealthItems(state: DashboardState, context: HealthCont
   // old restore test is not a second problem: the next backup runs it again.
   const behind = freshness.state === 'Overdue' || freshness.state === 'ClockAnomaly';
   const calmStop = s.cancelled && !s.failure && freshness.state === 'Healthy';
+  // A backup that is on time says nothing about the next one, which a stopped change or a missing drive or folder holds up.
+  const nextBlocked = !unavailable && !s.active && !s.failure && freshness.state === 'Healthy'
+    && (state.recovery.repairNeeded || !!state.recovery.pendingChange || heroConcern(state)?.tone === 'danger');
+  // On time is not the same as complete: a usual folder Windows has moved, or names that can't be read, are not in the backup.
+  const uncovered = !!state.movedFolders?.length || !!state.namesLeftOut?.count;
   const restoreTone: Tone = restoreFailed ? 'danger' : restoreRunning ? 'active'
     : hasTest ? (freshness.state === 'Healthy' ? 'success' : 'neutral')
     : unavailable || freshness.state === 'ClockAnomaly' ? 'warning' : 'neutral';
   // A backup missed while the PC was off or asleep, which Windows is about to start, asks for nothing (see heroTone).
   const localTone: Tone = unavailable ? 'warning' : s.active ? 'active'
-    : s.failure || behind ? 'danger' : calmStop ? 'neutral' : s.cancelled ? 'warning' : freshness.state === 'Healthy' ? 'success'
+    : s.failure || behind ? 'danger' : nextBlocked ? 'warning' : calmStop ? 'neutral' : s.cancelled ? 'warning' : freshness.state === 'Healthy' ? (uncovered ? 'warning' : 'success')
     : freshness.state === 'CatchingUp' ? 'neutral' : 'warning';
   // An off-site copy waiting for its next check is neutral: Rewindle does the check by itself, so nothing is asked of the person. Once no
   // check has worked for two days it is a warning with its own words and a next step (see offsiteTone and offsiteOverdueWords).
@@ -115,6 +120,8 @@ export function protectionHealthItems(state: DashboardState, context: HealthCont
   // reports would only be inside the closed disclosure. It is brought up as one line and the disclosure opens with it. A status that
   // could not be read has no current cause to report.
   const cloudProblem = !unavailable && (cloudTone === 'danger' || cloudTone === 'warning');
+  // The check was set up but nothing runs it any more: its own words, with the host's next step.
+  const cloudUnscheduled = !unavailable && !!cloud.checkNotScheduled;
   // A backup with no off-site copy is not a problem and asks for nothing: it is one quiet line, not a card (see `compact`). It names no
   // provider, because nothing says there is one.
   const cloudOptional = !unavailable && cloud.kind === 'NotConfigured';
@@ -154,8 +161,9 @@ export function protectionHealthItems(state: DashboardState, context: HealthCont
       detail: unavailable ? (!state.dataError && s.detail) || 'Rewindle could not read the backup status just now. It tries again on its own.'
         : s.active ? (here ? 'A backup is running now. Progress is shown above.' : s.detail)
         : s.failure ? (here ? 'This run is not counted as a backup.' : s.detail)
+        : nextBlocked ? 'Your last backup is on time, but the next one can’t run. See above.'
         : s.cancelled ? (calmStop ? 'You stopped the latest backup before it finished. Your earlier backups are not affected.' : here ? 'The latest backup was stopped before it finished.' : s.detail)
-        : freshness.state === 'Healthy' ? 'Nothing needs your attention.'
+        : freshness.state === 'Healthy' ? (uncovered ? `Your last backup is on time, but it doesn’t cover everything. See Protected folders ${here ? 'below' : 'on Protection'}.` : 'Nothing needs your attention.')
         : (here && FRESHNESS_CAUSE[freshness.state]) || freshness.detail,
       // The hero already says when the last verified backup finished.
       timestamp: unavailable || here ? '' : freshness.verifiedAt, timestampLabel: 'Last verified',
@@ -165,6 +173,7 @@ export function protectionHealthItems(state: DashboardState, context: HealthCont
         : freshness.state === 'ClockAnomaly' ? 'Set the date and time in Windows Settings, then choose Try again.'
         : s.failure ? (heroOffersRun ? '' : 'Open the latest run in Activity to see what happened.')
         : needsBackup ? (here ? 'Choose Back up now at the top of this page.' : 'Choose Back up now below.')
+        : nextBlocked ? ''
         : s.cancelled ? (calmStop ? '' : here ? 'Choose Back up now at the top of this page to run it again.' : 'Start a backup from Protection to run it again.')
         : freshness.state === 'Unavailable' ? (here ? 'Open Settings to check the schedule under Automatic backups.' : 'Check the schedule under Automatic backups, above.')
         : '',
@@ -173,18 +182,22 @@ export function protectionHealthItems(state: DashboardState, context: HealthCont
     },
     {
       key: 'cloud', label: 'Off-site copy', tone: cloudTone,
-      title: unavailable ? 'Status unavailable' : cloudOverdue?.title || cloudTitles[cloud.kind] || 'Can’t be confirmed yet',
-      detail: unavailable ? 'Rewindle could not read the off-site status just now.' : cloudOverdue?.detail || cloudDetails[cloud.kind] || 'There is no current check result.',
+      title: unavailable ? 'Status unavailable' : cloudUnscheduled ? 'Check not scheduled' : cloudOverdue?.title || cloudTitles[cloud.kind] || 'Can’t be confirmed yet',
+      detail: unavailable ? 'Rewindle could not read the off-site status just now.'
+        // The host says why, and when a check last worked.
+        : cloudUnscheduled ? cloud.detail
+        : cloudOverdue?.detail || cloudDetails[cloud.kind] || 'There is no current check result.',
       timestamp: unavailable || cloudOptional ? '' : cloud.checkedAt,
       timestampLabel: cloudTone === 'success' ? 'Last verified' : 'Last checked',
       // Rewindle checks the off-site copy by itself (nothing on this page starts that check), so there is no button and nothing to wait for.
       nextStep: cloudOverdue ? cloudOverdue.nextStep
+        : cloudUnscheduled ? cloud.nextStep?.trim() || ''
         : cloud.kind === 'Failed' ? cloud.nextStep?.trim() || `Make sure ${provider || 'the off-site location'} is available. Rewindle checks again automatically.`
         : cloud.kind === 'StatusUnavailable' ? 'Rewindle checks again automatically. The details below say what it found.' : '',
-      reason: cloudProblem ? briefReason(cloud.detail) : '',
+      reason: cloudProblem && !cloudUnscheduled ? briefReason(cloud.detail) : '',
       evidence: cloudOptional ? undefined : [cloud.title, cloud.detail, cloud.evidence].filter(Boolean).join('\n\n'),
       // An overdue check already says why and what to do above; its details stay folded.
-      openEvidence: cloudProblem && !cloudOverdue,
+      openEvidence: cloudProblem && !cloudOverdue && !cloudUnscheduled,
       compact: cloudOptional,
     },
     {

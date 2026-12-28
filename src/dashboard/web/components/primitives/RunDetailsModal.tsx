@@ -333,6 +333,11 @@ export default function RunDetailsModal({
               {!resolver && !result.cancelled && !activeDetails.success && !activeDetails.remediation.trim() && (hasDetail ? <p><strong>Next step</strong>{tryAgain}</p> : <p>No reason was recorded for this run. {tryAgain}</p>)}
             </section>}
 
+            {activeDetails.note?.trim() && <section className="run-detail-issue warning" aria-label="Unusual changes">
+              <div className="run-detail-issue-title"><Info size={15} /><strong>Unusual changes</strong></div>
+              <p>{activeDetails.note}</p>
+            </section>}
+
             <details className="run-detail-technical">
               <summary><span><Hash size={14} />Technical details</span><span className="run-detail-summary-hint">{technical.length + 1 + (snapshotId ? 1 : 0)} recorded<ChevronDown size={13} /></span></summary>
               {technical.length > 0 && <div className="run-detail-technical-grid">{technical.map(([label, value]) => <div key={label}><span>{label}</span><code>{value}</code></div>)}</div>}

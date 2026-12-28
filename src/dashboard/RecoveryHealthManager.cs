@@ -99,6 +99,40 @@ namespace ResticBackuper.Dashboard
         }
     }
 
+    // Why a repair or key tool stopped, from its exit code (credential_repair.py names them). The tools run with Windows
+    // approval, so their own words never reach the window.
+    internal static class HelperStop
+    {
+        internal static string Sentence(int exitCode, string otherwise)
+        {
+            switch (exitCode)
+            {
+                case 4:
+                    return "Rewindle was busy with a backup or another protected job. Try again when it has finished.";
+                case 5:
+                    return "Windows approved this with a different account from the one you\u2019re signed in with. These " +
+                        "repairs only run as your own account, which needs to be an administrator.";
+                case 6:
+                    return "The password Rewindle saved and your recovery key don\u2019t match. Choose Repair active credential first.";
+                case 7:
+                    return "Rewindle\u2019s program files aren\u2019t as they were installed. " +
+                        EngineProfile.Current.ReinstallAdvice();
+                case 8:
+                    return "Your backup settings changed while this was waiting. Run the checks again, then try once more.";
+                case 9:
+                    return "An earlier change didn\u2019t finish. Finish or repair that first, then try again.";
+                case 10:
+                    return "Rewindle couldn\u2019t reach your backups. Check that their drive is connected, then try again.";
+                case 11:
+                    return "Your recovery key is missing, can\u2019t be read or doesn\u2019t open these backups.";
+                case 12:
+                    return "Your keys weren\u2019t changed. The current ones still work, and backups aren\u2019t paused.";
+                default:
+                    return otherwise;
+            }
+        }
+    }
+
     internal static class RecoveryHealthLauncher
     {
         private static string ExpectedSchema
@@ -203,12 +237,41 @@ namespace ResticBackuper.Dashboard
                 }
                 IDictionary<string, object> document =
                     new JavaScriptSerializer().DeserializeObject(output.Value) as IDictionary<string, object>;
-                return ParseBoundReport(document, configuration);
+                RecoveryHealthReport report = ParseBoundReport(document, configuration);
+                NameNewDriveLetter(report, configuration);
+                return report;
             }
             catch (Exception error)
             {
                 return RecoveryHealthReport.Failure(Sanitize(error.Message));
             }
+        }
+
+        // The backups can't be found because Windows gave their drive another letter: say that, not "connect the drive". An
+        // unfinished change recorded its paths under the old letter, so only there can it be finished.
+        private static void NameNewDriveLetter(RecoveryHealthReport report, SourceConfiguration configuration)
+        {
+            if (!report.Loaded) return;
+            int location = -1;
+            bool unfinished = false;
+            for (int index = 0; index < report.Checks.Count; index++)
+            {
+                RecoveryHealthCheck check = report.Checks[index];
+                if (check.Id == "repository_storage" && check.Status == "fail") location = index;
+                if (check.Id == "pending_transaction" && check.Status != "pass") unfinished = true;
+            }
+            if (location < 0) return;
+            string oldLetter = configuration.ReletteredBackupDrive();
+            if (oldLetter.Length == 0) return;
+            // The earlier personal edition can't follow a new letter (no advice for it), so it needs the old one back too.
+            string advice = unfinished || EngineProfile.Current.NewDriveLetterAdvice().Length == 0
+                ? "In Windows Disk Management, give it the letter " + oldLetter + " again, then run the checks again."
+                : "Close this window, choose Change location and pick your backup folder on it.";
+            report.Checks[location] = new RecoveryHealthCheck(
+                "repository_storage",
+                "fail",
+                "Your backup drive has a new letter, so Rewindle can\u2019t find your backups. " + advice,
+                report.Checks[location].Detail);
         }
 
         private static void JoinCaptures(BoundedUtf8Capture output, BoundedUtf8Capture error)
@@ -218,10 +281,32 @@ namespace ResticBackuper.Dashboard
             error.JoinUntil(deadline);
         }
 
+        // A checker that stopped before it could read the settings reports only that, bound to no plan.
+        private static string StoppedCheckMessage(IDictionary<string, object> document)
+        {
+            object rawChecks;
+            IList checks = document.TryGetValue("checks", out rawChecks) ? rawChecks as IList : null;
+            IDictionary<string, object> check = checks != null && checks.Count == 1
+                ? checks[0] as IDictionary<string, object>
+                : null;
+            if (check == null || ReadString(check, "id") != "health_runtime" || ReadString(check, "status") != "fail")
+            {
+                throw new InvalidDataException("Recovery-health report is not bound to a backup plan.");
+            }
+            string detail = ReadOptionalString(check, "detail") ?? string.Empty;
+            string summary = Sanitize(ReadString(check, "summary"));
+            return detail.Length == 0 ? summary : summary + "\n\n" + Sanitize(detail);
+        }
+
         private static RecoveryHealthReport ParseBoundReport(
             IDictionary<string, object> document,
             SourceConfiguration configuration)
         {
+            if (document != null && !document.ContainsKey("plan_id") &&
+                ReadLong(document, "schema_version") == 1 && ReadString(document, "schema") == ExpectedSchema)
+            {
+                return RecoveryHealthReport.Failure(StoppedCheckMessage(document));
+            }
             if (document == null || ReadLong(document, "schema_version") != 1 ||
                 ReadString(document, "schema") != ExpectedSchema ||
                 ReadString(document, "plan_id") != configuration.PlanId ||
@@ -470,6 +555,22 @@ namespace ResticBackuper.Dashboard
             SourceConfiguration configuration,
             Action onElevatedProcessStarted)
         {
+            return Run(configuration, false, onElevatedProcessStarted);
+        }
+
+        // Makes the recovery key name the folder the backups are in now, when an earlier move left the old one in it.
+        internal static CredentialRepairResult UpdateRecoveryKeyLocation(
+            SourceConfiguration configuration,
+            Action onElevatedProcessStarted)
+        {
+            return Run(configuration, true, onElevatedProcessStarted);
+        }
+
+        private static CredentialRepairResult Run(
+            SourceConfiguration configuration,
+            bool recoveryKeyLocation,
+            Action onElevatedProcessStarted)
+        {
             if (configuration == null)
                 return CredentialRepairResult.Failure("Protected configuration is unavailable.", null);
             // A backup without a password has no recovery key and no saved password, so there is nothing to repair and the
@@ -487,7 +588,7 @@ namespace ResticBackuper.Dashboard
                     return CredentialRepairResult.Failure("The protected credential-repair runtime is missing.", null);
                 string sid = WindowsIdentity.GetCurrent().User.Value;
                 string hash = FileSha256(config);
-                string[] arguments =
+                List<string> arguments = new List<string>(new[]
                 {
                     "-E", "-S", "-B", repair,
                     "--config", config,
@@ -495,10 +596,14 @@ namespace ResticBackuper.Dashboard
                     "--expected-plan-id", configuration.PlanId,
                     "--expected-generation", configuration.ConfigGeneration.ToString(CultureInfo.InvariantCulture),
                     "--expected-user-sid", sid
-                };
+                });
+                if (recoveryKeyLocation)
+                {
+                    arguments.Add("--recovery-key-location");
+                }
                 ProcessStartInfo start = new ProcessStartInfo();
                 start.FileName = python;
-                start.Arguments = ElevatedRequestSecurity.BuildArgumentString(arguments);
+                start.Arguments = ElevatedRequestSecurity.BuildArgumentString(arguments.ToArray());
                 start.WorkingDirectory = installRoot;
                 start.UseShellExecute = true;
                 start.Verb = "runas";
@@ -516,11 +621,20 @@ namespace ResticBackuper.Dashboard
                     {
                         RecoveryHealthReport failedHealth = RecoveryHealthLauncher.Inspect(configuration);
                         return CredentialRepairResult.Failure(
-                            "The configured recovery key could not repair the active credential. Review the independent checks.",
+                            HelperStop.Sentence(process.ExitCode, recoveryKeyLocation
+                                ? "Your recovery key couldn\u2019t be updated. Run the checks again to see how it stands."
+                                : "The configured recovery key could not repair the active credential. Review the independent checks."),
                             failedHealth);
                     }
                 }
                 RecoveryHealthReport health = RecoveryHealthLauncher.Inspect(configuration);
+                if (recoveryKeyLocation)
+                {
+                    return health.Loaded && CheckPassed(health, "recovery_key")
+                        ? CredentialRepairResult.Success(health)
+                        : CredentialRepairResult.Failure(
+                            "Your recovery key was written, but the check of it did not pass.", health);
+                }
                 if (!health.Loaded || !CheckPassed(health, "active_credential") ||
                     !CheckPassed(health, "recovery_key"))
                 {
@@ -660,7 +774,7 @@ namespace ResticBackuper.Dashboard
                         "Restic retained one or more locks because it did not classify them as stale.",
                         health);
                 return StaleLockRepairResult.Failure(
-                    "Stale-lock repair was blocked or could not be independently verified.",
+                    HelperStop.Sentence(exitCode, "Stale-lock repair was blocked or could not be independently verified."),
                     health);
             }
             catch (Win32Exception error)
@@ -740,8 +854,8 @@ namespace ResticBackuper.Dashboard
                 return AnomalyReviewResult.Failure(
                     "The protected configuration or held backup is unavailable.");
             if (!snapshot.NeedsAnomalyReview ||
-                string.IsNullOrWhiteSpace(snapshot.RunId) ||
-                !IsSha256(snapshot.SnapshotId))
+                string.IsNullOrWhiteSpace(snapshot.ReviewRunId) ||
+                !IsSha256(snapshot.ReviewSnapshotId))
                 return AnomalyReviewResult.Failure(
                     "The selected backup is not an exact, reviewable anomaly hold.");
 
@@ -755,6 +869,18 @@ namespace ResticBackuper.Dashboard
                 string config = SourceConfiguration.NormalizePath(configuration.ConfigurationPath);
                 string evidencePath = SourceConfiguration.NormalizePath(
                     Path.Combine(configuration.StateDirectory, "last-success.json"));
+                // Changes that are still waiting have their own record, which outlives the backup that found them.
+                string pendingPath = SourceConfiguration.NormalizePath(
+                    Path.Combine(configuration.StateDirectory, TelemetryReader.PendingAnomalyReviewName));
+                bool pending = false;
+                if (IsRegularFile(pendingPath))
+                {
+                    IDictionary<string, object> record = ReadJsonObject(pendingPath);
+                    pending = ReadString(record, "schema") == TelemetryReader.PendingAnomalyReviewSchema
+                        && ReadString(record, "run_id") == snapshot.ReviewRunId
+                        && ReadString(record, "snapshot_id") == snapshot.ReviewSnapshotId;
+                    if (pending) evidencePath = pendingPath;
+                }
                 string acknowledgementPath = SourceConfiguration.NormalizePath(
                     Path.Combine(configuration.StateDirectory, "anomaly-acknowledgement.json"));
                 if (!IsRegularFile(python) || !IsRegularFile(script) ||
@@ -764,7 +890,9 @@ namespace ResticBackuper.Dashboard
 
                 IDictionary<string, object> evidence = ReadJsonObject(evidencePath);
                 string repositoryId = ReadString(evidence, "repository_id");
-                if (!EvidenceMatches(configuration, snapshot, evidence, repositoryId))
+                if (pending
+                    ? !(ReadString(evidence, "plan_id") == configuration.PlanId && IsSha256(repositoryId))
+                    : !EvidenceMatches(configuration, snapshot, evidence, repositoryId))
                     return AnomalyReviewResult.Failure(
                         "The latest verified backup no longer matches the change set shown in the dashboard.");
 
@@ -781,8 +909,8 @@ namespace ResticBackuper.Dashboard
                     "--expected-plan-id", configuration.PlanId,
                     "--expected-generation", configuration.ConfigGeneration.ToString(CultureInfo.InvariantCulture),
                     "--expected-user-sid", sid,
-                    "--expected-run-id", snapshot.RunId,
-                    "--expected-snapshot-id", snapshot.SnapshotId,
+                    "--expected-run-id", snapshot.ReviewRunId,
+                    "--expected-snapshot-id", snapshot.ReviewSnapshotId,
                     "--expected-evidence-sha256", evidenceHash
                 });
                 start.WorkingDirectory = installRoot;
@@ -847,8 +975,8 @@ namespace ResticBackuper.Dashboard
                 && ReadString(evidence, "plan_id") == configuration.PlanId
                 && ReadLong(evidence, "config_generation") == configuration.ConfigGeneration
                 && IsSha256(repositoryId)
-                && ReadString(evidence, "run_id") == snapshot.RunId
-                && ReadString(evidence, "snapshot_id") == snapshot.SnapshotId;
+                && ReadString(evidence, "run_id") == snapshot.ReviewRunId
+                && ReadString(evidence, "snapshot_id") == snapshot.ReviewSnapshotId;
         }
 
         private static bool AcknowledgementMatches(
@@ -887,8 +1015,8 @@ namespace ResticBackuper.Dashboard
                 && ReadLong(acknowledgement, "config_generation")
                     == configuration.ConfigGeneration
                 && ReadString(acknowledgement, "repository_id") == repositoryId
-                && ReadString(acknowledgement, "run_id") == snapshot.RunId
-                && ReadString(acknowledgement, "snapshot_id") == snapshot.SnapshotId
+                && ReadString(acknowledgement, "run_id") == snapshot.ReviewRunId
+                && ReadString(acknowledgement, "snapshot_id") == snapshot.ReviewSnapshotId
                 && ReadString(acknowledgement, "backup_evidence_sha256") == evidenceHash
                 && string.Equals(
                     ReadString(acknowledgement, "reviewer_sid"),
@@ -1070,10 +1198,21 @@ namespace ResticBackuper.Dashboard
                     CheckPassed(health, "rotation_rollback_key") &&
                     CheckPassed(health, "pending_transaction"))
                     return KeyRotationResult.Success(health);
+                // Exit code 10, "can't reach your backups": with a key change waiting and the drive under a new letter, say so.
+                string oldLetter = exitCode == 10 &&
+                    File.Exists(Path.Combine(configuration.StateDirectory, "credential-rotation.journal.json"))
+                        ? configuration.ReletteredBackupDrive()
+                        : string.Empty;
                 return KeyRotationResult.Failure(
                     exitCode == 0
                         ? "Key rotation finished, but independent current and rollback authentication did not pass."
-                        : "Key rotation stopped safely. If a protected transaction is pending, run rotation again to recover it.",
+                        : oldLetter.Length > 0
+                        ? "Your backup drive has a new letter. In Windows Disk Management, give it the letter " + oldLetter +
+                            " again, then choose Resume key rotation."
+                        : exitCode == 3
+                            ? "The new key doesn\u2019t open your backups, so Rewindle kept your current keys."
+                            : HelperStop.Sentence(exitCode,
+                                "Key rotation stopped safely. If a protected transaction is pending, run rotation again to recover it."),
                     health);
             }
             catch (Win32Exception error)

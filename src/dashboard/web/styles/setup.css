@@ -89,7 +89,6 @@ button.rail-link:hover .rail-label { color: var(--ink); text-decoration: underli
 .callout.is-accent { background: var(--accent-tint); box-shadow: none; }
 .callout.is-info > svg, .callout.is-accent > svg { color: var(--accent-ink); }
 .callout.is-warning .callout-text, .callout.is-error .callout-text { color: var(--ink); }
-.callout-dot { flex-shrink: 0; width: 6px; height: 6px; margin: 8px 4px 0; border-radius: 50%; background: var(--ink-3); }
 .issue-list { display: flex; flex-direction: column; gap: 8px; }
 .issue-action { margin-left: auto; flex-shrink: 0; align-self: center; }
 /* Two ways out of one finding move together, and wrap under each other only when even their own line is too narrow. */
@@ -143,6 +142,8 @@ button.rail-link:hover .rail-label { color: var(--ink); text-decoration: underli
 .custom-row { display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 12px; }
 .custom-row + .custom-row { border-top: 1px solid var(--line-soft); }
 .custom-toggle { display: grid; place-items: center; padding: 4px; margin: -4px; border: 0; background: none; border-radius: var(--r-chip); }
+.custom-toggle:disabled { opacity: .45; cursor: default; }
+.custom-hint { font-size: var(--type-xs); color: var(--ink-2); }
 .custom-icon { flex-shrink: 0; color: var(--ink-3); }
 .custom-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .custom-text strong { font-size: var(--type-md); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -206,6 +207,13 @@ button.rail-link:hover .rail-label { color: var(--ink); text-decoration: underli
 .dark .time-input { color-scheme: dark; }
 .time-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .time-input[aria-invalid="true"] { box-shadow: inset 0 0 0 1.5px var(--red); }
+.key-entry { display: flex; flex-direction: column; gap: 4px; }
+.key-entry > p { display: flex; gap: 8px; margin: 0; }
+.key-entry > p > svg { flex: none; margin-top: 2px; }
+.key-entry-form { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.key-entry-form > div { display: flex; gap: 8px; align-items: center; }
+.key-input { flex: 1; min-width: 0; height: 34px; padding: 0 12px; border: 0; border-radius: var(--r-control); background: var(--field); color: var(--ink); font: inherit; box-shadow: var(--shadow-inset-field); }
+.key-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .preset-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
 .preset { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 0; border-radius: var(--r-control); background: var(--inset); color: var(--ink-2); font: inherit; text-align: left; box-shadow: var(--shadow-hairline); transition: background .15s, box-shadow .15s; }
 .preset:hover { background: var(--hover); }
@@ -230,6 +238,7 @@ button.rail-link:hover .rail-label { color: var(--ink); text-decoration: underli
 .switch-description { margin: 0; font-size: var(--type-sm); line-height: 1.6; color: var(--ink-2); }
 .switch { position: relative; flex-shrink: 0; width: 40px; height: 24px; margin-top: 1px; padding: 0; border: 0; border-radius: var(--r-pill); background: var(--line-strong); transition: background .18s; }
 .switch[aria-checked="true"] { background: var(--accent); }
+.switch:disabled { opacity: .5; cursor: default; }
 .switch-thumb { position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / .25); transition: transform .2s var(--ease-out-strong, ease-out); }
 .switch[aria-checked="true"] .switch-thumb { transform: translateX(16px); }
 .dark .switch[aria-checked="true"] .switch-thumb { background: var(--page); }
@@ -317,8 +326,9 @@ button.rail-link:hover .rail-label { color: var(--ink); text-decoration: underli
 .installed-text span { font-size: var(--type-sm); color: var(--ink-2); overflow-wrap: anywhere; }
 .choice-list { display: flex; flex-direction: column; gap: 10px; }
 .choice { display: flex; align-items: flex-start; gap: 14px; padding: 16px; border: 0; border-radius: var(--r-card); background: var(--surface); color: var(--ink); font: inherit; text-align: left; box-shadow: var(--shadow-card); transition: box-shadow .16s, transform .12s; }
-.choice:hover { box-shadow: 0 0 0 1px var(--line-strong), var(--shadow-sm); }
-.choice:active { transform: scale(.99); }
+.choice:hover:not(:disabled) { box-shadow: 0 0 0 1px var(--line-strong), var(--shadow-sm); }
+.choice:active:not(:disabled) { transform: scale(.99); }
+.choice:disabled { opacity: .55; }
 .choice-icon { flex-shrink: 0; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 11px; color: var(--accent-ink); background: var(--accent-tint); }
 .choice-icon.is-danger { color: var(--red-ink); background: var(--red-tint); }
 .choice-text { display: flex; flex-direction: column; gap: 3px; padding-top: 1px; }
@@ -336,7 +346,7 @@ button.rail-link:hover .rail-label { color: var(--ink); text-decoration: underli
 .bg-ink .shield-edge { stroke: rgb(255 255 255 / .35); }
 
 /* ── dialog ───────────────────────────────────────────── */
-.setup-dialog { width: min(460px, calc(100vw - 32px)); padding: 24px; border: 0; border-radius: var(--r-panel); background: var(--surface); color: var(--ink); box-shadow: var(--dialog-shadow); }
+.setup-dialog { width: min(460px, calc(100vw - 32px)); margin: auto; padding: 24px; border: 0; border-radius: var(--r-panel); background: var(--surface); color: var(--ink); box-shadow: var(--dialog-shadow); }
 .setup-dialog::backdrop { background: var(--dialog-backdrop); }
 .setup-dialog-title { margin: 0 0 10px; font-size: var(--type-xl); font-weight: 600; letter-spacing: -.4px; }
 .setup-dialog-body { display: flex; flex-direction: column; gap: 8px; color: var(--ink-2); font-size: var(--type-md); line-height: 1.6; }
@@ -399,6 +409,8 @@ button.rail-link:hover .rail-label { color: var(--ink); text-decoration: underli
 @media (forced-colors: active) {
   .folder-card, .drive-card, .review-card, .custom-list, .phase-list, .time-card, .stage-card, .key-file, .ack, .choice, .installed-card, .callout, .destination-row, .preset, .setup-dialog { border: 1px solid CanvasText; }
   .folder-card[data-selected="true"], .drive-card[data-selected="true"], .preset[aria-pressed="true"], .ack:has(input:checked) { outline: 3px solid Highlight; outline-offset: -1px; }
+  /* These fields draw their edge with a shadow, which forced colors removes. */
+  .key-input, .time-input { border: 1px solid CanvasText; }
   .check-box, .radio-dot, .ack-box { forced-color-adjust: none; border: 1.5px solid CanvasText; background: Canvas; color: Canvas; }
   [data-selected="true"] > .check-box, [aria-checked="true"] > .check-box, .drive-card[data-selected="true"] .radio-dot, .ack:has(input:checked) .ack-box { background: Highlight; color: HighlightText; border-color: Highlight; }
   .switch { forced-color-adjust: none; background: Canvas; border: 1.5px solid CanvasText; }

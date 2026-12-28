@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows;
@@ -241,6 +242,8 @@ namespace ResticBackuper.Dashboard
                         : "This folder (or a folder above it) is a link that Rewindle won't follow. Choose the real folder instead.");
             }
 
+            DriveType driveType;
+            string driveFormat;
             try
             {
                 DriveInfo drive = new DriveInfo(Path.GetPathRoot(normalized));
@@ -251,6 +254,8 @@ namespace ResticBackuper.Dashboard
                         normalized,
                         "That folder is on a drive that isn't ready, or isn't a hard drive or USB drive on this PC, so it can't be backed up.");
                 }
+                driveType = drive.DriveType;
+                driveFormat = drive.DriveFormat;
             }
             catch
             {
@@ -266,10 +271,39 @@ namespace ResticBackuper.Dashboard
                     "Rewindle can't read its backup settings right now. Try again.");
             }
 
+            // The folder tool's own drive rules (Assert-SourceDrive and Assert-SourceIsNotWholeDrive in Manage-Sources.ps1), said now
+            // rather than after the Windows prompt.
+            if (configuration.UseVss && !SupportsOpenFileBackup(driveType, driveFormat))
+            {
+                return InvalidSourcePickerPath(
+                    normalized,
+                    "This folder is on a USB stick, a memory card or a drive that isn't formatted as NTFS, so Rewindle can't back it up " +
+                    "while files are open. Move the folder to one of this PC's own NTFS drives, such as the one Windows is on" +
+                    (EngineProfile.Current.Id == EngineProfile.RewindleId
+                        ? ", or turn off open-file backup in Rewindle Setup (Reinstall or repair)."
+                        : "."));
+            }
+            if (IsWholeProtectedDrive(normalized, driveFormat))
+            {
+                return InvalidSourcePickerPath(
+                    normalized,
+                    "Rewindle can't back up a whole drive, because Windows keeps folders on it that no backup can open. " +
+                    "Choose the folders on it instead.");
+            }
+
             foreach (BackupSourceView source in configuration.Sources)
             {
+                // What was left out of a protected folder is not backed up, so nothing here may call it included.
+                string includeAgain = "choose Include again under \"" + source.DisplayName + "\" on the Protection page.";
                 if (string.Equals(source.SourcePath, normalized, StringComparison.OrdinalIgnoreCase))
                 {
+                    if (source.LeftOut.Count > 0)
+                    {
+                        return InvalidSourcePickerPath(
+                            normalized,
+                            "This folder is already in your backup, except for what you left out of it. To back that up again, " +
+                                includeAgain);
+                    }
                     return new SourcePickerValidation
                     {
                         Status = "duplicate",
@@ -285,6 +319,26 @@ namespace ResticBackuper.Dashboard
                 {
                     if (IsWithinPath(normalized, source.SourcePath))
                     {
+                        if (source.LeftOut.Any(item => IsWithinPath(normalized, item)))
+                        {
+                            return InvalidSourcePickerPath(
+                                normalized,
+                                "This folder isn't being backed up: you left it out of \"" + source.DisplayName +
+                                    "\". To back it up again, " + includeAgain);
+                        }
+                        if (source.LeftOut.Any(item => IsWithinPath(item, normalized)))
+                        {
+                            return InvalidSourcePickerPath(
+                                normalized,
+                                "This folder is inside \"" + source.DisplayName + "\", but some things in it are left out " +
+                                    "of your backup. You don't need to add it. To back those up again, " + includeAgain);
+                        }
+                        // Being inside a protected folder doesn't help what is always left out, such as its node_modules.
+                        SourcePickerValidation neverBackedUp = RefuseAlwaysLeftOut(configuration, normalized);
+                        if (neverBackedUp != null)
+                        {
+                            return neverBackedUp;
+                        }
                         return new SourcePickerValidation
                         {
                             Status = "covered",
@@ -294,14 +348,20 @@ namespace ResticBackuper.Dashboard
                                 source.DisplayName + "\". You don't need to add it."
                         };
                     }
+                    // The folder tool keeps at least one folder of the person's own, so when all of them are inside this one, another
+                    // has to be there before they can go.
+                    bool holdsEveryFolder = configuration.Sources.All(
+                        item => item.IsProtectedCanary || IsWithinPath(item.SourcePath, normalized));
                     return new SourcePickerValidation
                     {
                         Status = "invalid",
                         Path = normalized,
                         Name = new BackupSourceView(normalized, false).DisplayName,
                         Message = "This folder contains \"" + source.DisplayName + "\", which is already in your backup. " +
-                            "To back up the larger folder instead, remove \"" + source.DisplayName +
-                            "\" (and any other folders inside this one) first, then add this one."
+                            "To back up the larger folder instead, " +
+                            (holdsEveryFolder ? "first add a folder from somewhere outside it, then " : string.Empty) +
+                            "stop backing up \"" + source.DisplayName +
+                            "\" (and any other folders inside this one), then add this one."
                     };
                 }
             }
@@ -317,6 +377,12 @@ namespace ResticBackuper.Dashboard
                 }
             }
 
+            SourcePickerValidation alwaysLeftOut = RefuseAlwaysLeftOut(configuration, normalized);
+            if (alwaysLeftOut != null)
+            {
+                return alwaysLeftOut;
+            }
+
             // Under the plan's "strict" cloud placeholder policy the backup refuses a folder that holds files kept only in the cloud, so say
             // so now, not on the first backup; an "allow" plan backs such a folder up, so it is not scanned. The walk is bounded: a folder
             // too big to finish in time is let through, never refused on a guess.
@@ -327,11 +393,16 @@ namespace ResticBackuper.Dashboard
                 OnlineOnlyScanTimeLimit,
                 delegate(FileSystemInfo entry) { return entry.Attributes; }).Found)
             {
+                // Downloading them helps a folder that only holds cloud files. It doesn't help one inside OneDrive, which the folder
+                // tool refuses however its files are kept.
                 return InvalidSourcePickerPath(
                     normalized,
-                    "Some files in this folder are stored only in the cloud (OneDrive or a similar app). Rewindle can only back up files that are on this PC, " +
-                    "so backups of this folder would fail. In that app, right-click the folder, choose \"Always keep on this device\", " +
-                    "wait for the files to download, then choose Check folder.");
+                    IsInsideOneDrive(normalized)
+                        ? "This folder is inside OneDrive, and Rewindle can't back up OneDrive folders yet. " +
+                            "Choose a folder that isn't in OneDrive, or move the files out of OneDrive first."
+                        : "Some files in this folder are stored only in the cloud (OneDrive or a similar app). Rewindle can only back up files " +
+                            "that are on this PC, so backups of this folder would fail. In that app, right-click those files or their folder, " +
+                            "choose \"Always keep on this device\", wait for them to download, then choose Check folder.");
             }
 
             BackupSourceView view = new BackupSourceView(normalized, false);
@@ -343,6 +414,105 @@ namespace ResticBackuper.Dashboard
                 Message = "Ready to add. After you choose Add folder, Windows asks for your permission (\"Do you want to allow this app to make changes to your device?\"). " +
                     "It may say \"Windows PowerShell\": that is Rewindle's helper, so choose Yes. No backup starts now."
             };
+        }
+
+        // The refusal of a folder the exclusion list leaves out entirely, or null.
+        private static SourcePickerValidation RefuseAlwaysLeftOut(SourceConfiguration configuration, string normalized)
+        {
+            string rule = FindExclusionRule(normalized, ReadExclusionLines(configuration));
+            return rule == null
+                ? null
+                : InvalidSourcePickerPath(
+                    normalized,
+                    "Nothing in this folder would be backed up: Rewindle always leaves out \"" +
+                    (rule.StartsWith("**/", StringComparison.Ordinal) ? rule.Substring(3) : rule) +
+                    "\", and this folder is one, or is inside one. Choose a folder outside it.");
+        }
+
+        // Open-file backup (Windows' Volume Shadow Copy) is only used on fixed NTFS drives.
+        internal static bool SupportsOpenFileBackup(DriveType type, string format)
+        {
+            return type == DriveType.Fixed && string.Equals(format, "NTFS", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // The top of a drive that keeps permissions: it holds System Volume Information and other folders that no backup can open.
+        internal static bool IsWholeProtectedDrive(string path, string format)
+        {
+            return string.Equals(path, Path.GetPathRoot(path), StringComparison.OrdinalIgnoreCase) &&
+                (string.Equals(format, "NTFS", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(format, "ReFS", StringComparison.OrdinalIgnoreCase));
+        }
+
+        // The rule of excludes.txt that leaves out everything in `directory` when it is chosen as a folder, or null. Restic keeps a
+        // folder it is given, but matches each item below it by its full path: any run of names, "**" standing for any number of
+        // them, "*", "?" and "[...]" within one name, in any letter case. The same as Find-SourceExclusionRule in Manage-Sources.ps1.
+        internal static string FindExclusionRule(string directory, IEnumerable<string> lines)
+        {
+            if (string.IsNullOrEmpty(directory) || lines == null)
+            {
+                return null;
+            }
+            string names = directory.Replace('\\', '/').TrimEnd('/') + "/";
+            foreach (string raw in lines)
+            {
+                string rule = (raw ?? string.Empty).Trim();
+                if (rule.Length == 0 || rule.StartsWith("#", StringComparison.Ordinal) || rule.StartsWith("!", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                string expression = "(?:^|(?<=/))";
+                foreach (string part in ExcludeRuleParts(rule))
+                {
+                    if (part == "**")
+                    {
+                        expression += "(?:[^/]+/)*";
+                        continue;
+                    }
+                    for (int index = 0; index < part.Length; index++)
+                    {
+                        char character = part[index];
+                        int end = character == '[' ? part.IndexOf(']', index + 1) : -1;
+                        if (character == '*') expression += "[^/]*";
+                        else if (character == '?') expression += "[^/]";
+                        else if (end > index + 1)
+                        {
+                            expression += "[" + part.Substring(index + 1, end - index - 1).Replace("\\", "\\\\").Replace("[", "\\[") + "]";
+                            index = end;
+                        }
+                        else expression += Regex.Escape(character.ToString());
+                    }
+                    expression += "/";
+                }
+                try
+                {
+                    if (Regex.IsMatch(names, expression, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                    {
+                        return rule;
+                    }
+                }
+                catch (ArgumentException)
+                {
+                    // A class this cannot read is left to the folder tool and Restic.
+                }
+            }
+            return null;
+        }
+
+        private static string[] ReadExclusionLines(SourceConfiguration configuration)
+        {
+            try
+            {
+                string path = Path.Combine(configuration.InstallRoot, "excludes.txt");
+                return File.Exists(path) ? File.ReadAllLines(path) : new string[0];
+            }
+            catch (IOException)
+            {
+                return new string[0];
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return new string[0];
+            }
         }
 
         private static SourcePickerValidation InvalidSourcePickerPath(string path, string message)
@@ -398,6 +568,54 @@ namespace ResticBackuper.Dashboard
                 }
             }
             return false;
+        }
+
+        // The usual folders Windows now keeps somewhere that isn't backed up, while the one in the user's own profile still is:
+        // moved to another drive, or into OneDrive, after setup. Backups of the old place stay green, so nothing else says it.
+        private static List<Dictionary<string, object>> FindMovedKnownFolders(IList<BackupSourceView> sources)
+        {
+            List<Dictionary<string, object>> moved = new List<Dictionary<string, object>>();
+            string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (profile.Length == 0)
+            {
+                return moved;
+            }
+            foreach (KeyValuePair<string, Environment.SpecialFolder> folder in new Dictionary<string, Environment.SpecialFolder>
+            {
+                { "Desktop", Environment.SpecialFolder.DesktopDirectory },
+                { "Documents", Environment.SpecialFolder.MyDocuments },
+                { "Pictures", Environment.SpecialFolder.MyPictures },
+                { "Music", Environment.SpecialFolder.MyMusic },
+                { "Videos", Environment.SpecialFolder.MyVideos }
+            })
+            {
+                // As Windows has it on record, without looking at the disk: that drive or share may be away just now.
+                string current = Environment.GetFolderPath(folder.Value, Environment.SpecialFolderOption.DoNotVerify);
+                string original = Path.Combine(profile, folder.Key);
+                if (current.Length == 0 || !IsBackedUp(original, sources) || IsBackedUp(current, sources) ||
+                    sources.Any(source => IsWithinPath(source.SourcePath, current)))
+                {
+                    continue;
+                }
+                moved.Add(new Dictionary<string, object>
+                {
+                    { "name", folder.Key },
+                    { "oldPath", original },
+                    { "path", current },
+                    { "place", IsInsideOneDrive(current) ? "oneDrive"
+                        : current.StartsWith(@"\\", StringComparison.Ordinal) ? "network"
+                        : sources.Any(source => source.LeftOut.Any(item => IsWithinPath(current, item))) ? "leftOut"
+                        : "local" }
+                });
+            }
+            return moved;
+        }
+
+        // Inside a protected folder, and not inside anything left out of it.
+        private static bool IsBackedUp(string path, IList<BackupSourceView> sources)
+        {
+            return sources.Any(source => IsWithinPath(path, source.SourcePath) &&
+                !source.LeftOut.Any(item => IsWithinPath(path, item)));
         }
 
         private static string[] OneDriveRoots()
@@ -856,8 +1074,10 @@ namespace ResticBackuper.Dashboard
             {
                 return;
             }
+            // A usual folder that was left out is not marked as included: choosing it says how to include it again.
             bool protectedPath = configuration != null && configuration.Sources.Any(
-                source => IsWithinPath(normalized, source.SourcePath));
+                source => IsWithinPath(normalized, source.SourcePath) &&
+                    !source.LeftOut.Any(item => IsWithinPath(normalized, item)));
             suggestions.Add(new SourcePickerSuggestion
             {
                 Name = name,
@@ -912,9 +1132,13 @@ namespace ResticBackuper.Dashboard
                 PublishWebPresentationState();
                 return false;
             }
-            if (BackupBlocksSourceChanges() || sourceOperationInProgress)
+            // The same check the change itself makes, so a block is said here and the prompt is never announced for nothing.
+            string blocked = BackupBlocksSourceChanges() || sourceOperationInProgress
+                ? "A backup or settings change is running. Try again when it finishes."
+                : SourceChangeBlockedReason();
+            if (blocked.Length > 0)
             {
-                error = "A backup or settings change is running. Try again when it finishes.";
+                error = blocked;
                 sourcePickerStatus = "failed";
                 sourcePickerMessage = error;
                 PublishWebPresentationState();
@@ -952,6 +1176,16 @@ namespace ResticBackuper.Dashboard
             {
                 sourcePickerStatus = "cancelled";
                 sourcePickerMessage = "You didn't allow the change in the Windows permission prompt, so nothing changed. Choose Try again to check the folder and add it, or choose another folder.";
+            }
+            else if (sourceChangeOutcomeUnknown)
+            {
+                // The folder tool ran and nothing read since says what it did: never "nothing changed".
+                sourcePickerStatus = "unconfirmed";
+                sourcePickerMessage = "Rewindle couldn't confirm whether the folder was added. " +
+                    "Choose Check again to see where it stands before you add it again." +
+                    (string.IsNullOrWhiteSpace(sourceOperationError)
+                        ? string.Empty
+                        : " (Technical detail: " + sourceOperationError + ")");
             }
             else
             {
@@ -1042,50 +1276,7 @@ namespace ResticBackuper.Dashboard
                     dialog.SetOptions(options);
                     dialog.SetTitle(title);
                     dialog.SetOkButtonLabel(okButtonLabel);
-                    int result = dialog.Show(owner);
-                    if (result == HResult.Cancelled)
-                    {
-                        return string.Empty;
-                    }
-                    if (result < 0)
-                    {
-                        Marshal.ThrowExceptionForHR(result);
-                    }
-                    IShellItem item;
-                    int getResult = dialog.GetResult(out item);
-                    if (getResult < 0)
-                    {
-                        Marshal.ThrowExceptionForHR(getResult);
-                    }
-                    try
-                    {
-                        IntPtr displayName;
-                        int displayResult = item.GetDisplayName(
-                            ShellItemDisplayName.DesktopAbsoluteParsing,
-                            out displayName);
-                        if (displayResult < 0)
-                        {
-                            Marshal.ThrowExceptionForHR(displayResult);
-                        }
-                        try
-                        {
-                            return Marshal.PtrToStringUni(displayName);
-                        }
-                        finally
-                        {
-                            if (displayName != IntPtr.Zero)
-                            {
-                                Marshal.FreeCoTaskMem(displayName);
-                            }
-                        }
-                    }
-                    finally
-                    {
-                        if (item != null && Marshal.IsComObject(item))
-                        {
-                            Marshal.FinalReleaseComObject(item);
-                        }
-                    }
+                    return ShowAndReadPath(dialog, owner);
                 }
                 finally
                 {
@@ -1103,6 +1294,248 @@ namespace ResticBackuper.Dashboard
             {
                 return ShowLegacyFolderPicker(owner, legacyDescription);
             }
+        }
+
+        // Shows the dialog and reads the chosen path; empty when the person cancelled.
+        private static string ShowAndReadPath(IFileOpenDialog dialog, IntPtr owner)
+        {
+            int result = dialog.Show(owner);
+            if (result == HResult.Cancelled)
+            {
+                return string.Empty;
+            }
+            if (result < 0)
+            {
+                Marshal.ThrowExceptionForHR(result);
+            }
+            IShellItem item;
+            int getResult = dialog.GetResult(out item);
+            if (getResult < 0)
+            {
+                Marshal.ThrowExceptionForHR(getResult);
+            }
+            try
+            {
+                IntPtr displayName;
+                int displayResult = item.GetDisplayName(
+                    ShellItemDisplayName.DesktopAbsoluteParsing,
+                    out displayName);
+                if (displayResult < 0)
+                {
+                    Marshal.ThrowExceptionForHR(displayResult);
+                }
+                try
+                {
+                    return Marshal.PtrToStringUni(displayName);
+                }
+                finally
+                {
+                    if (displayName != IntPtr.Zero)
+                    {
+                        Marshal.FreeCoTaskMem(displayName);
+                    }
+                }
+            }
+            finally
+            {
+                if (item != null && Marshal.IsComObject(item))
+                {
+                    Marshal.FinalReleaseComObject(item);
+                }
+            }
+        }
+
+        // The picker for a folder or file to leave out, opened inside the protected folder it belongs to. Hidden items are
+        // shown, since the large ones (application data, caches) often are. Empty when the person cancelled.
+        private string PickItemToLeaveOut(string startFolder, bool file)
+        {
+            IntPtr owner = new WindowInteropHelper(this).Handle;
+            string title = file ? "Choose a file to leave out" : "Choose a folder to leave out";
+            try
+            {
+                IFileOpenDialog dialog = CreateFileOpenDialog();
+                try
+                {
+                    uint options;
+                    if (dialog.GetOptions(out options) < 0)
+                    {
+                        options = 0;
+                    }
+                    options |= (file ? FileOpenDialogOptions.FileMustExist : FileOpenDialogOptions.PickFolders) |
+                        FileOpenDialogOptions.ForceFileSystem |
+                        FileOpenDialogOptions.PathMustExist |
+                        FileOpenDialogOptions.NoChangeDirectory |
+                        FileOpenDialogOptions.NoDereferenceLinks |
+                        FileOpenDialogOptions.ForceShowHidden;
+                    dialog.SetOptions(options);
+                    dialog.SetTitle(title);
+                    dialog.SetOkButtonLabel("Leave out");
+                    IShellItem start;
+                    Guid shellItem = typeof(IShellItem).GUID;
+                    if (SHCreateItemFromParsingName(startFolder, IntPtr.Zero, ref shellItem, out start) >= 0 && start != null)
+                    {
+                        try
+                        {
+                            dialog.SetFolder(start);
+                        }
+                        finally
+                        {
+                            Marshal.FinalReleaseComObject(start);
+                        }
+                    }
+                    return ShowAndReadPath(dialog, owner);
+                }
+                finally
+                {
+                    if (Marshal.IsComObject(dialog))
+                    {
+                        Marshal.FinalReleaseComObject(dialog);
+                    }
+                }
+            }
+            catch (COMException)
+            {
+                return ShowLegacyLeaveOutPicker(owner, title, startFolder, file);
+            }
+            catch (InvalidCastException)
+            {
+                return ShowLegacyLeaveOutPicker(owner, title, startFolder, file);
+            }
+        }
+
+        private static string ShowLegacyLeaveOutPicker(IntPtr owner, string title, string startFolder, bool file)
+        {
+            if (file)
+            {
+                using (OpenFileDialog picker = new OpenFileDialog())
+                {
+                    picker.Title = title;
+                    picker.InitialDirectory = startFolder;
+                    picker.DereferenceLinks = false;
+                    picker.RestoreDirectory = true;
+                    return picker.ShowDialog(new NativeWindowHandle(owner)) == System.Windows.Forms.DialogResult.OK
+                        ? picker.FileName
+                        : string.Empty;
+                }
+            }
+            using (FolderBrowserDialog picker = new FolderBrowserDialog())
+            {
+                picker.Description = title;
+                picker.RootFolder = Environment.SpecialFolder.MyComputer;
+                picker.SelectedPath = startFolder;
+                picker.ShowNewFolderButton = false;
+                return picker.ShowDialog(new NativeWindowHandle(owner)) == System.Windows.Forms.DialogResult.OK
+                    ? picker.SelectedPath
+                    : string.Empty;
+            }
+        }
+
+        private BackupSourceView FindProtectedSource(string path)
+        {
+            if (currentSourceConfiguration == null || string.IsNullOrWhiteSpace(path))
+            {
+                return null;
+            }
+            return currentSourceConfiguration.Sources.FirstOrDefault(
+                source => !source.IsProtectedCanary &&
+                    string.Equals(source.SourcePath, path, StringComparison.OrdinalIgnoreCase));
+        }
+
+        // Why this choice can't be left out of this folder, or empty. The protected folder tool checks these again, and more.
+        private static string DescribeLeaveOutProblem(BackupSourceView source, string chosen)
+        {
+            string normalized;
+            try
+            {
+                normalized = SourceConfiguration.NormalizePath(chosen);
+            }
+            catch (Exception)
+            {
+                return "That folder or file can't be left out: its path is not one Rewindle can use.";
+            }
+            // NormalizePath drops a dot, a space or a no-break space from the end of a path, which would then name another
+            // folder or file. Only a choice it leaves exactly as picked goes on.
+            if (!string.Equals(normalized.TrimEnd('\\'), chosen.TrimEnd('\\'), StringComparison.Ordinal))
+            {
+                return "A name in that path ends in a character that can't be left out exactly, such as a space or a dot. " +
+                    "Rename it, or leave out a folder that holds it.";
+            }
+            if (string.Equals(normalized, source.SourcePath, StringComparison.OrdinalIgnoreCase))
+            {
+                return "That's the whole folder. To stop backing it up, choose Stop backing up instead.";
+            }
+            if (!IsWithinPath(normalized, source.SourcePath))
+            {
+                return "Choose a folder or file inside " + source.DisplayName + ".";
+            }
+            foreach (string item in source.LeftOut)
+            {
+                if (IsWithinPath(normalized, item))
+                {
+                    return "That is already left out.";
+                }
+                if (IsWithinPath(item, normalized))
+                {
+                    return "Something inside it is already left out (" + item + "). Include that again first.";
+                }
+            }
+            return string.Empty;
+        }
+
+        // Leave a folder or file out of one protected folder: choose it, confirm, then the protected folder tool records it
+        // after its own checks. Nothing changes here.
+        private async void LeaveOutFromSource(BackupSourceView source, bool file)
+        {
+            string chosen;
+            try
+            {
+                chosen = PickItemToLeaveOut(source.SourcePath, file);
+            }
+            catch (Exception)
+            {
+                SetSourceNotice("Windows' file browser couldn't open. Nothing was changed.", Amber, 10);
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(chosen))
+            {
+                return;
+            }
+            // The picker was open for a while: judge the choice against the settings as they are now.
+            BackupSourceView current = FindProtectedSource(source.SourcePath);
+            string problem = current == null
+                ? "That folder is no longer backed up, so nothing was changed."
+                : DescribeLeaveOutProblem(current, chosen);
+            if (problem.Length > 0)
+            {
+                SetSourceNotice(problem, Amber, 12);
+                return;
+            }
+            string path = SourceConfiguration.NormalizePath(chosen);
+            if (!ConfirmSourceChange(
+                    "Leave this out of future backups?",
+                    "Rewindle will stop backing up this " + (file ? "file" : "folder and everything in it") +
+                        ". Backups you've already made still hold it. If you use clean-up of old backups, it offers those " +
+                        "for removal as they age, and once you remove them, it is gone from your backups. " +
+                        "You can include it again at any time. Windows will ask for your permission.",
+                    new[] { new BackupSourceView(path, false) },
+                    "Keep backing it up",
+                    "Leave out",
+                    true))
+            {
+                return;
+            }
+            string blocked = SourceChangeBlockedReason();
+            if (blocked.Length > 0)
+            {
+                SetSourceNotice(blocked + " Try the folder change again afterward.", Amber, 10);
+                return;
+            }
+            await ApplySourceChange("Exclude", path);
+        }
+
+        private async void IncludeAgain(string path)
+        {
+            await ApplySourceChange("Include", path);
         }
 
         private string ShowLegacyFolderPicker()
@@ -1142,6 +1575,9 @@ namespace ResticBackuper.Dashboard
             internal const uint PathMustExist = 0x00000800;
             internal const uint ForceFileSystem = 0x00000040;
             internal const uint PickFolders = 0x00000020;
+            internal const uint FileMustExist = 0x00001000;
+            internal const uint NoDereferenceLinks = 0x00100000;
+            internal const uint ForceShowHidden = 0x10000000;
         }
 
         private static class ShellItemDisplayName
@@ -1203,6 +1639,13 @@ namespace ResticBackuper.Dashboard
             [PreserveSig] int GetAttributes(uint attributes, out uint result);
             [PreserveSig] int Compare(IShellItem item, uint hint, out int result);
         }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int SHCreateItemFromParsingName(
+            string path,
+            IntPtr bindContext,
+            ref Guid iid,
+            out IShellItem item);
 
         [DllImport("ole32.dll", ExactSpelling = true)]
         private static extern int CoCreateInstance(

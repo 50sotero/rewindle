@@ -1,15 +1,19 @@
-export type DashboardPage = 'Protection' | 'Activity' | 'Restore' | 'Settings';
+export type DashboardPage = 'Protection' | 'Activity' | 'Restore' | 'Settings' | 'Guides';
 export type ThemePreference = 'System' | 'Midnight' | 'Daylight';
 export type MotionPreference = 'System' | 'Full' | 'Reduced';
 export type CommandName = 'ready' | 'refresh' | 'navigate' | 'setTheme' | 'togglePreview'
   | 'setMotion' | 'setZoom'
-  | 'backupNow' | 'cancelBackup' | 'addSource' | 'removeSource' | 'editSchedule'
-  | 'changeRepository' | 'repairRepository' | 'reviewChanges' | 'openRestore'
+  | 'backupNow' | 'cancelBackup' | 'addSource' | 'removeSource' | 'leaveOut' | 'includeAgain' | 'editSchedule'
+  // A protected folder whose drive was replaced or reformatted: the host asks, then records the drive that is there now.
+  | 'acceptDrive'
+  | 'changeRepository' | 'repairRepository' | 'repairFolderChange' | 'reviewChanges' | 'openRestore'
+  // Beside the confirmation of unusual changes: the host compares the two backups and shows what changed in its own window.
+  | 'seeChanges'
   | 'checkReadiness' | 'selectRun' | 'viewRunDetails' | 'exportDiagnostics'
   | 'retrySourceChange' | 'dismissSourceChange' | 'closeRunDetails'
   | 'copyRunSummary' | 'copyRunEvents' | 'copyRunSnapshot' | 'openRunLogLocation'
   | 'browseSourcePicker' | 'validateSourcePath' | 'confirmSourcePicker' | 'closeSourcePicker'
-  | 'restoreFlowBrowseSnapshots' | 'restoreFlowBrowseFiles' | 'restoreFlowBrowseDestination'
+  | 'restoreFlowBrowseSnapshots' | 'restoreFlowBrowseFiles' | 'restoreFlowFilterFolder' | 'restoreFlowBrowseDestination'
   | 'restoreFlowValidateDestination' | 'restoreFlowSelectPaths' | 'restoreFlowReview' | 'restoreFlowStart'
   | 'restoreFlowCancel' | 'restoreFlowRetry' | 'restoreFlowClose' | 'restoreFlowNavigate'
   | 'restoreFlowOpenDestination' | 'restoreFlowCopyDestination'
@@ -17,11 +21,11 @@ export type CommandName = 'ready' | 'refresh' | 'navigate' | 'setTheme' | 'toggl
   // and a path the search found. See the file-search block at the end of this file.
   | 'restoreFlowFindFiles' | 'restoreFlowFindMore' | 'restoreFlowFindClear' | 'restoreFlowPickFound'
   // Settings > About: opens the licenses folder beside the app. The host builds the path itself; the page sends none.
-  | 'openLicensesFolder'
+  | 'openLicensesFolder' | 'showRecoveryKey'
   // Settings > Old backups (clean-up of old backups). Only the dialogs' own buttons send retentionConfigure and retentionApply.
   | 'retentionConfigure' | 'retentionCheckNow' | 'retentionOpenReview' | 'retentionReviewPage' | 'retentionApply'
   | 'retentionCloseReview'
-  // Settings > Backup alerts: notifications on or off ({ notify: 'on' | 'off' }). A per-user preference like the theme, not protected.
+  // Settings > Backup alerts: which notifications ({ notify: 'on' | 'problems' | 'off' }). A per-user preference like the theme, not protected.
   | 'setAlerts'
   // Settings > Backup location > Low space warning: { weeks: '4' | '8' | '12' }. Only changes when the page warns, so it is not protected.
   | 'setSpaceWarning';
@@ -34,8 +38,8 @@ export type CommandName = 'ready' | 'refresh' | 'navigate' | 'setTheme' | 'toggl
  * The host still checks every one of them again.
  */
 export const PROTECTED_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>([
-  'backupNow', 'cancelBackup', 'addSource', 'removeSource', 'editSchedule', 'changeRepository', 'repairRepository',
-  'reviewChanges', 'openRestore', 'checkReadiness', 'retrySourceChange',
+  'backupNow', 'cancelBackup', 'addSource', 'removeSource', 'leaveOut', 'includeAgain', 'editSchedule', 'changeRepository', 'repairRepository',
+  'reviewChanges', 'seeChanges', 'openRestore', 'checkReadiness', 'retrySourceChange', 'repairFolderChange', 'acceptDrive',
   'browseSourcePicker', 'validateSourcePath', 'confirmSourcePicker',
   'restoreFlowBrowseSnapshots', 'restoreFlowBrowseFiles', 'restoreFlowBrowseDestination', 'restoreFlowValidateDestination',
   'restoreFlowSelectPaths', 'restoreFlowReview', 'restoreFlowStart', 'restoreFlowCancel', 'restoreFlowRetry', 'restoreFlowNavigate',
@@ -51,10 +55,23 @@ export type Availability = 'ok' | 'offline' | 'dataError' | 'preview';
  */
 export interface Notice { id: number; text: string; error: boolean }
 export interface ActionState { enabled: boolean; visible: boolean; label: string; help: string }
-export interface SourceState { path: string; name: string; isCanary: boolean; exists: boolean; canRemove: boolean; detail: string }
+export interface SourceState {
+  path: string; name: string; isCanary: boolean; exists: boolean; canRemove: boolean; detail: string;
+  /** The folders and files inside this folder that are left out of backups, each also as its path inside the folder. */
+  leftOut?: { path: string; relative: string }[];
+  /** Whether that list can be changed now. */
+  canLeaveOut?: boolean;
+  /** Set when the backup program cannot leave anything out (the earlier personal edition), so nothing is offered. */
+  leaveOutUnsupported?: boolean;
+  /** Another drive answers at this folder's letter than the one it was protected on, so backups refuse it. Additive. */
+  driveChanged?: boolean;
+  /** `This is the new drive` can be pressed for it now. */
+  canAcceptDrive?: boolean;
+}
 export interface SourcePickerState {
   open: boolean; path: string; name: string;
-  status: 'idle' | 'checking' | 'ready' | 'duplicate' | 'covered' | 'invalid' | 'busy' | 'succeeded' | 'cancelled' | 'failed';
+  /** `unconfirmed`: the folder change ran, but whether it was made could not be read. */
+  status: 'idle' | 'checking' | 'ready' | 'duplicate' | 'covered' | 'invalid' | 'busy' | 'succeeded' | 'cancelled' | 'failed' | 'unconfirmed';
   message: string;
   suggestions: { name: string; path: string; protected: boolean }[];
 }
@@ -80,6 +97,8 @@ export interface RestoreEntry {
   type: 'file' | 'dir' | string;
   size: number;
   sizeDisplay: string;
+  /** When the item was last changed (ISO 8601), or empty when the backup does not say. */
+  modified?: string;
 }
 export interface RestoreValidation {
   ready: boolean;
@@ -103,6 +122,9 @@ export interface RestoreResult {
   error: string | null;
   /** An incomplete restore that brought back none of the chosen items, so the page does not say some files were copied. */
   nothingRestored?: boolean;
+  /** How many items an incomplete restore could not restore, and the first of them as Windows paths. */
+  failedCount?: number;
+  failedItems?: string[];
   snapshotId: string;
   title?: string;
   message?: string;
@@ -127,9 +149,12 @@ export interface RestoreFlowState {
   /**
    * `entries` is the folder's listing, and only while the step is "files". A large folder is cut short: `total` is how many
    * entries it holds and `truncated` says `entries` is not all of them (folders come first, so every subfolder can still be opened).
-   * `error` is set when a folder could not be read; the previous listing stays and `errorPath` is the folder to retry.
+   * The page cannot filter what it was not sent, so for a cut-short folder it sends the text with `restoreFlowFilterFolder`:
+   * `filter` is the text `entries` were then picked with, and `matched` how many of the folder's entries match it.
+   * `error` is set when a folder could not be read; the previous listing stays and `errorPath` is the folder to retry,
+   * or empty when trying again would not help.
    */
-  tree: { path: string; entries: RestoreEntry[]; total?: number; truncated?: boolean; loading: boolean; error?: string; errorPath?: string; loaded?: boolean };
+  tree: { path: string; entries: RestoreEntry[]; total?: number; truncated?: boolean; filter?: string; matched?: number; loading: boolean; error?: string; errorPath?: string; loaded?: boolean };
   selectedPaths: string[];
   wholeSnapshotSelected: boolean;
   /**
@@ -155,6 +180,8 @@ export interface RunState {
    * version, and from an older host: never a zero that stands for "not known".
    */
   changesDisplay?: string;
+  /** This backup changed far more than usual and was held for the person to look at. */
+  unusualChanges?: boolean;
 }
 export interface RunDetailsState {
   id: string;
@@ -176,6 +203,8 @@ export interface RunDetailsState {
   snapshotId: string;
   failure: string;
   remediation: string;
+  /** Something worth knowing about a run that did not fail, or empty. */
+  note?: string;
   affectedPaths: string[];
   events: string[];
   /** True when the log was longer than the part that is read, so the oldest events are not listed. */
@@ -237,6 +266,8 @@ export interface BackupSpaceState {
   backupsEstimated: boolean;
   /** The free space the backup service keeps; below it, a backup is refused. */
   reserveBytes: number; reserveDisplay: string;
+  /** Clean-up of old backups can make room here, so the advice to free space points to Old backups too. Missing from an older host. */
+  cleanUpOffered?: boolean;
   forecast: {
     /** 'unavailable': the backup service in use (the earlier personal edition) records no size, so there is no forecast with it. */
     state: 'unknown' | 'learning' | 'flat' | 'growing' | 'unavailable';
@@ -275,12 +306,22 @@ export interface DashboardState {
     unavailable?: boolean;
     phaseIndex: number;
     phaseLabel: string; progress: number; estimated: boolean; runId: string;
+    /** The unusual changes waiting to be confirmed are of an earlier backup, not the latest one. */
+    reviewEarlier?: boolean;
     files: string; bytes: string; speed: string; elapsed: string; errors: string;
     etaTitle: string; eta: string; etaHint: string;
     /** Why a backup that was asked for has not started (Windows accepted the request and the task did not run), or empty. Gone once a run appears. */
     backupNote?: string;
+    /** The note says Windows did start the backup and it has only not reported yet, so it is not a warning. */
+    backupStarting?: boolean;
+    /** What became of the last Cancel backup, while the host still shows it. */
+    cancelNotice?: { text: string; tone: 'info' | 'success' | 'warning' | 'error' } | null;
   };
   sources: SourceState[]; sourceStatus: string;
+  /** Usual folders (Documents, Pictures…) Windows now keeps somewhere not backed up, while the one in the user's profile still is. Additive. */
+  movedFolders?: { name: string; oldPath: string; path: string; place: 'oneDrive' | 'network' | 'leftOut' | 'local' }[];
+  /** Files and folders the latest verified backup lacks because their names end in a dot or a space: how many, and the first paths. Null when none. Additive. */
+  namesLeftOut?: { count: number; paths: string[] } | null;
   /** A short-lived outcome of a folder change ("Folder removed…", "Windows approval was cancelled…"); null once it expires. */
   sourceNotice?: { text: string; tone: 'info' | 'success' | 'warning' | 'error' } | null;
   sourcePicker?: SourcePickerState | null;
@@ -298,7 +339,9 @@ export interface DashboardState {
    * configuration, or one that names something else). The page claims nothing about protection for null (see repositoryAccess.ts, which
    * reads this strictly). Additive: an older host does not send it, which reads as null.
    */
-  repository: { path: string; volume: string; volumeReady?: boolean; space?: BackupSpaceState | null; repositoryAccess?: 'password' | 'no_password' | null };
+  repository: { path: string; volume: string; volumeReady?: boolean; space?: BackupSpaceState | null; repositoryAccess?: 'password' | 'no_password' | null;
+    /** Where the recovery key was saved, for backups with a password; null or absent otherwise. Additive: an older host does not send it. */
+    recoveryKeyPath?: string | null };
   /** How far back the backups in the backup location go, or null when that is not known for the plan and location in use. Additive: an older host sends nothing. */
   backupRange?: BackupRangeState | null;
   /** `CatchingUp`: a backup was missed while the PC was off, asleep or signed out, and Windows starts it by itself shortly (not a problem; an older host never sends it). */
@@ -311,7 +354,9 @@ export interface DashboardState {
     provider?: string;
     /** True when a check that is waiting (`Stale`) or running (`InProgress`) is overdue: none has worked for about two days. Additive. */
     checkOverdue?: boolean;
-    /** What to do about a check that failed (`Failed`): the check's own next step, or the host's. Empty for every other state. Additive: an older host does not send it. */
+    /** True when the Google Drive check was set up but its task is gone or turned off (`kind` is then `StatusUnavailable`). Additive. */
+    checkNotScheduled?: boolean;
+    /** What to do about a check that failed (`Failed`) or isn't scheduled: the check's own next step, or the host's. Empty for every other state. Additive: an older host does not send it. */
     nextStep?: string;
   };
   /**
@@ -321,7 +366,11 @@ export interface DashboardState {
    * `moveRunning` is true while a move of the backup location is still running: backups and changes wait for it, but nothing was
    * interrupted, so `repairNeeded` is false and nothing alarms. Additive: an older host does not send it.
    */
-  recovery: { title: string; detail: string; repairNeeded: boolean; repairMessage: string; repairState: string; repairBusy: boolean; repairPercent: number | null; next?: 'refresh' | 'setup' | 'wait' | ''; moveRunning?: boolean };
+  recovery: {
+    title: string; detail: string; repairNeeded: boolean; repairMessage: string; repairState: string; repairBusy: boolean; repairPercent: number | null; next?: 'refresh' | 'setup' | 'wait' | ''; moveRunning?: boolean;
+    /** A folder or key change that stopped part-way and pauses backups; null or missing when there is none. */
+    pendingChange?: { kind: 'folders' | 'keys'; title: string; detail: string; busy: boolean } | null;
+  };
   actions: Partial<Record<CommandName, ActionState>>;
   runDetails?: RunDetailsState | null;
   restoreFlow?: RestoreFlowState | null;
@@ -347,16 +396,20 @@ export interface MissedRunState {
 export interface AlertsState {
   /** Whether alerts are told with a Windows notification (Settings > Backup alerts). The tray mark shows either way. */
   notify: boolean;
+  /** Whether each backup starting and being verified is told too ("All"; false is "Problems only"). Additive. */
+  runs?: boolean;
   level: 'none' | 'attention' | 'failing';
-  reason: '' | 'overdue' | 'paused' | 'failing' | 'clock' | 'schedule';
+  reason: '' | 'overdue' | 'paused' | 'failing' | 'clock' | 'schedule' | 'unverified' | 'unfinished';
   /** Failed backups in a row since the last verified one, as far as the run history shows (0 when none). */
   failedRuns: number;
   /** How many failed backups in a row turn the mark red (the host's own number). */
   failingAfter: number;
   /** When Windows last started the backup task (ISO UTC) and what it recorded; null when that can't be read, it never ran, or Windows waited for a sign-in. */
   lastRun: { at: string; ok: boolean; code: string } | null;
-  /** Set while the backup is overdue; null otherwise. */
+  /** Set while the backup is overdue, or a first backup is; null otherwise. */
   missedRun: MissedRunState | null;
+  /** Set while the backup that is running isn't finishing; null or absent otherwise. */
+  run?: { text: string; nextStep: string } | null;
 }
 export interface NativeCommand { type: 'command'; id: string; command: CommandName; payload?: Record<string, string | boolean> }
 /** `heartbeat` carries no state: it says the app is alive when there is nothing new to show (an unchanged state, or a hidden window). */
@@ -400,7 +453,7 @@ export interface RetentionPreviewState {
   removeCount: number; keepCount: number;
   /** ISO 8601 times of the oldest and newest backup that would go. */
   oldestRemoveAt: string; newestRemoveAt: string;
-  /** Earlier backups to look over before anything is removed, newest first (see RetentionEarlierChange). */
+  /** Earlier backups to look over before anything is removed, unusual changes first, then newest first (see RetentionEarlierChange). */
   earlierChanges: RetentionEarlierChange[];
   earlierChangesUnknown: boolean;
   futureDatedAt: string;
@@ -446,6 +499,8 @@ export interface RetentionReviewState {
   removeCount: number; keepCount: number; newestKeptAt: string;
   earlierChanges: RetentionEarlierChange[]; earlierChangesUnknown: boolean; needsFilesConfirmed: boolean;
   pruneOnly: boolean; changed: boolean; running: boolean;
+  /** Why Remove would be refused right now (a backup is running), or ''. Missing from an older host. */
+  busy?: string;
   /** Changes whenever a different list is shown, so ticked boxes are cleared. */
   captureKey: string;
   months: { month: string; count: number }[];

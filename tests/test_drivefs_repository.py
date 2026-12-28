@@ -460,9 +460,9 @@ class DriveFsRepositoryTests(unittest.TestCase):
                 ),
                 mock.patch.dict(os.environ, {"LOCALAPPDATA": str(root)}),
             ):
-                # A full Google Drive cache is reported as low space, by type.
+                # A full Google Drive cache is its own kind of low space, by type.
                 with self.assertRaisesRegex(
-                    restic_common.RepositoryLowSpace, "cache free space"
+                    restic_common.DriveCacheLowSpace, "cache free space"
                 ):
                     restic_common.validate_repository_storage_readiness(config)
 

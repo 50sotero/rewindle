@@ -44,6 +44,23 @@ export interface KnownFolder { key: KnownFolderKey; path: string; exists: boolea
 /** What an existing Rewindle installation reported about itself. Every field is optional: the contract only promises null or an object. */
 export interface ExistingRewindle { version: string | null; installRoot: string | null }
 
+export const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+export type Weekday = typeof WEEKDAYS[number];
+
+/** What the earlier backup task chose beyond its time (`schedule_choices`), which the installer keeps. `days` is null for every day. */
+export interface ScheduleChoices {
+  days: Weekday[] | null; enabled: boolean; startWhenAvailable: boolean; wakeToRun: boolean; allowStartOnBatteries: boolean; stopIfGoingOnBatteries: boolean;
+}
+
+/** What an earlier installation backed up and when (`previous_choices`), which setting Rewindle up again starts from. */
+export interface PreviousChoices { folders: { path: string; exists: boolean }[]; schedule: string | null; vss: boolean | null; scheduleChoices: ScheduleChoices | null }
+
+/** The schedule choices this install keeps from the earlier one, or null when it starts with Rewindle's usual ones. */
+export const keptSchedule = (plan: InstallPlan | null | undefined): ScheduleChoices | null => plan?.environment.existingInstall.previousChoices?.scheduleChoices ?? null;
+
+/** A change the installed Rewindle started and has not finished (`unfinished_change`): backups wait for it. */
+export type UnfinishedChange = 'folders' | 'move' | 'keys' | 'settings';
+
 export interface PlanEnvironment {
   version: string;
   os: { caption: string; build: string; x64: boolean; supported: boolean };
@@ -56,7 +73,10 @@ export interface PlanEnvironment {
    * (null when there are none, or this account can't read them). It is a suggestion: the installer still checks the folder.
    * `keptRepositoryAccess` is the mode those same records name for it (null whenever `keptRepository` is null, or the record names none).
    */
-  existingInstall: { rewindle: ExistingRewindle | null; legacyPersonalEdition: boolean; keptRepository: string | null; keptRepositoryAccess: RepositoryAccess | null };
+  existingInstall: {
+    rewindle: ExistingRewindle | null; legacyPersonalEdition: boolean; keptRepository: string | null; keptRepositoryAccess: RepositoryAccess | null;
+    previousChoices: PreviousChoices | null; unfinishedChange: UnfinishedChange | null;
+  };
   volumes: PlanVolume[];
   drivefs: { detected: boolean; myDriveRoot: string | null };
   knownFolders: KnownFolder[];
@@ -80,6 +100,8 @@ export interface InstallPlan {
     vss: boolean;
     minimumFreeBytes: number;
     estimatedSourceBytes: number | null;
+    /** The folders and files a continued backup plan goes on leaving out; the host skips them when it measures. */
+    leftOut: string[];
   };
   defaults: { repository: string | null; storageMode: StorageMode; sources: string[]; schedule: string };
   environment: PlanEnvironment;
@@ -96,10 +118,13 @@ export interface PlanInputs {
   sources?: string[];
   schedule?: string;
   vss?: boolean;
+  /** The person gave the recovery key of the backups in `repository`: the host, which keeps it, hands it to the installer. */
+  useRecoveryKey?: boolean;
 }
 
 export interface InstallChoices extends Required<Pick<PlanInputs, 'repository' | 'storageMode' | 'sources' | 'schedule' | 'vss'>> {
   driveFsMyDriveRoot?: string;
+  useRecoveryKey?: boolean;
   /** Only for backups the person is starting (no backups at the location yet); see accessToSend. */
   repositoryAccess?: RepositoryAccess;
   startBackup: boolean;
@@ -127,7 +152,8 @@ export interface InstallResult {
   version: string | null;
   /** The mode the backups were made in; null when the installer did not say (older installers, an unreadable value). */
   repositoryAccess: RepositoryAccess | null;
-  /** Non-fatal findings: `dashboard_autostart_failed`, `first_backup_not_started`, `recovery_key_not_readable_by_user`. */
+  /** Non-fatal findings: `dashboard_autostart_failed`, `first_backup_not_started`, `recovery_key_not_readable_by_user`,
+   *  `unfinished_change_set_aside`, `backups_from_another_pc`, `google_drive_check_not_scheduled`. */
   warnings: { code: string; message: string }[];
   /** After an uninstall: what it deliberately kept, so the person can be told where. */
   kept: KeptPaths | null;
@@ -282,6 +308,33 @@ function drivePathOrNull(value: unknown): string | null {
   return typeof value === 'string' && /^[A-Za-z]:\\[^\\]/.test(value) && !/["\u0000-\u001f]/.test(value) && value.length <= 1024 ? value : null;
 }
 
+function scheduleChoices(value: unknown): ScheduleChoices | null {
+  if (!isObject(value)) return null;
+  const { enabled, start_when_available: startWhenAvailable, wake_to_run: wakeToRun,
+    allow_start_on_batteries: allowStartOnBatteries, stop_if_going_on_batteries: stopIfGoingOnBatteries } = value;
+  if (typeof enabled !== 'boolean' || typeof startWhenAvailable !== 'boolean' || typeof wakeToRun !== 'boolean'
+    || typeof allowStartOnBatteries !== 'boolean' || typeof stopIfGoingOnBatteries !== 'boolean') return null;
+  const days = value.days === null ? null : WEEKDAYS.filter(day => list(value.days).includes(day));
+  if (days?.length === 0) return null;
+  return { days, enabled, startWhenAvailable, wakeToRun, allowStartOnBatteries, stopIfGoingOnBatteries };
+}
+
+function previousChoices(value: unknown): PreviousChoices | null {
+  if (!isObject(value)) return null;
+  const folders = list(value.folders).filter(isObject).flatMap(item =>
+    typeof item.path === 'string' && /^[A-Za-z]:\\/.test(item.path) && !/["\u0000-\u001f]/.test(item.path) && item.path.length <= 1024
+      ? [{ path: item.path, exists: bool(item.exists) }] : []);
+  if (folders.length === 0) return null;
+  return {
+    folders,
+    schedule: typeof value.schedule === 'string' && SCHEDULE_PATTERN.test(value.schedule) ? value.schedule : null,
+    vss: typeof value.vss === 'boolean' ? value.vss : null,
+    scheduleChoices: scheduleChoices(value.schedule_choices),
+  };
+}
+
+const UNFINISHED_CHANGES: readonly UnfinishedChange[] = ['folders', 'move', 'keys', 'settings'];
+
 function existingRewindle(value: unknown): ExistingRewindle | null {
   if (value === null || value === undefined || value === false) return null;
   // `true`, or an object without details, still means "installed".
@@ -318,6 +371,7 @@ export function parsePlan(raw: unknown): InstallPlan {
       vss: bool(resolved.vss, true),
       minimumFreeBytes: count(resolved.minimum_free_bytes),
       estimatedSourceBytes: countOrNull(resolved.estimated_source_bytes),
+      leftOut: texts(resolved.left_out),
     },
     defaults: {
       repository: textOrNull(defaults.repository),
@@ -337,6 +391,8 @@ export function parsePlan(raw: unknown): InstallPlan {
         legacyPersonalEdition: bool(existing.legacy_personal_edition),
         keptRepository,
         keptRepositoryAccess: keptRepository === null ? null : access(existing.kept_repository_access),
+        previousChoices: previousChoices(existing.previous_choices),
+        unfinishedChange: UNFINISHED_CHANGES.find(change => change === existing.unfinished_change) ?? null,
       },
       volumes: volumes(environment.volumes),
       drivefs: { detected: bool(drivefs.detected), myDriveRoot: textOrNull(drivefs.my_drive_root) },
@@ -415,6 +471,11 @@ export function planFor(plan: InstallPlan | null, repository: string): InstallPl
   return plan !== null && planned !== null && repository.length > 0 && folderKey(planned) === folderKey(repository) ? plan : null;
 }
 
+/** True when `repository` holds backups on a drive too full to back up to: Setup connects them, but nothing backs up until there is room. */
+export function lowOnSpace(plan: InstallPlan | null, repository: string): boolean {
+  return !!planFor(plan, repository)?.warnings.some(warning => warning.code === 'repository_low_free_space');
+}
+
 /**
  * What goes to the installer as `-RepositoryAccess` when Install is chosen: the person's own pick, and only for a location the latest
  * plan found with no backups in it. For backups that are already there the installer uses what it recorded for them, or finds out
@@ -490,6 +551,29 @@ export const keptWords = (access: RepositoryAccess | null | undefined, tense: 'a
     : access === 'password' ? `Your backups and recovery key ${tense} kept`
       : `Your backups ${tense} kept, and so ${tense === 'were' ? 'was' : 'is'} any recovery key`;
 
+// ---- backups made on another PC ---------------------------------------------------------------------------------------------------
+// A PC that doesn't have the password of backups already in a folder opens them with their recovery key. The installer then runs
+// with it (-RecoveryKeyFile) and raises none of its findings about their password.
+
+/**
+ * Whether the backups in the chosen folder may need their recovery key: 'required' when the installer says this PC lacks their
+ * password; 'optional' when it can't tell whether they have one (a folder another PC's account closed, say), or when they have one
+ * and are not the backups this PC kept, so that the password saved here may be that of other ones; else null.
+ */
+export function recoveryKeyNeed(plan: InstallPlan | null, repository: string): 'required' | 'optional' | null {
+  const current = planFor(plan, repository);
+  if (current === null) return null;
+  if (current.errors.some(issue => issue.code === 'repository_password_unavailable')) return 'required';
+  const access = current.resolved.existingRepositoryAccess;
+  if (access === 'unknown') return 'optional';
+  const kept = current.environment.existingInstall.keptRepository;
+  return access === 'password' && (kept === null || folderKey(kept) !== folderKey(repository)) ? 'optional' : null;
+}
+
+/** True for an install error that the recovery key of the backups there answers: this PC lacked their password, or the key was not theirs. */
+export const asksForRecoveryKey = (code: string | null | undefined) =>
+  code === 'repository_password_unavailable' || code === 'recovery_key_rejected';
+
 // ---- findings that depend on the password choice ---------------------------------------------------------------------------------
 
 /**
@@ -511,10 +595,56 @@ export function passwordFindingsApply(plan: InstallPlan | null, repository: stri
   return planFor(plan, repository)?.resolved.existingRepositoryAccess !== 'no_password';
 }
 
+// A protected folder that holds the backup location, or is inside it: shown where the location is chosen too, since either
+// choice can be what has to change.
+export function overlapIssues(plan: InstallPlan | null) {
+  return issuesFor(plan, 'sources').errors.filter(issue => issue.code === 'source_overlaps_repository');
+}
+
+/** The folders among these findings that the installer refuses as links (OneDrive's are), whatever is kept on this PC. */
+export function refusedAsLink(errors: PlanIssue[]): string[] {
+  return errors.flatMap(issue => (issue.code === 'source_has_reparse_point' || issue.code === 'source_in_onedrive') && issue.path ? [issue.path] : []);
+}
+
 /**
  * The environment findings that keep the first page from going on: all but the ones that depend on the password, which is chosen
  * later (they count where Install is, see installIssues). A problem with the PC itself stops the person at once.
  */
+// What a plan made before a reinstall says only because Rewindle is still installed.
+const EXPECTED_WHILE_INSTALLED = ['already_installed', 'stale_registration', 'start_menu_shortcut_exists', 'task_name_in_use'];
+
+/**
+ * What a plan made for the folder an earlier copy kept its backups in says became of them: 'full' when it holds none and its
+ * drive has no room to start new ones, 'empty' when it holds none although the drive has (moved, deleted, or another drive has
+ * the letter now), and null when they are there or the installer couldn't look (it refused the folder or its drive, and says why).
+ */
+export function keptGone(plan: InstallPlan): 'full' | 'empty' | null {
+  if (plan.errors.some(issue => issue.code === 'repository_low_space')) return 'full';
+  const unread = plan.errors.some(issue => issue.field === 'repository' || issue.field === 'storage_mode' || issue.code.startsWith('protected_path'));
+  return !unread && plan.resolved.repository !== null && plan.resolved.existingRepositoryAccess === null
+    && !plan.warnings.some(issue => issue.code === 'repository_exists') ? 'empty' : null;
+}
+
+/**
+ * Why setting Rewindle up again would stop, from a plan of it made while the installed copy is still there, or null. Problems
+ * with a folder or the time don't count: those are chosen after the removal. So is the location when none is kept
+ * (`keptChecked` false): the plan was then only about setup's own suggestion. When it is the kept location that stops it (its
+ * drive may be gone for good), the way to new backups is named too.
+ */
+export function reinstallProblem(plan: InstallPlan, keptChecked: boolean): string | null {
+  const chosenLater: IssueField[] = keptChecked ? ['sources', 'schedule'] : ['sources', 'schedule', 'repository', 'storage_mode'];
+  const stops = plan.errors.filter(issue => !EXPECTED_WHILE_INSTALLED.includes(issue.code) && !chosenLater.includes(issue.field));
+  if (stops.length > 0) {
+    const startOver = stops.some(issue => issue.field === 'repository' || issue.field === 'storage_mode')
+      ? ['If that can’t be put right, you can start new backups somewhere else: choose Uninstall, then run Setup again and pick another drive under Backup location.']
+      : [];
+    return [...stops.map(issue => issue.message), ...startOver].join(' ');
+  }
+  return keptChecked && keptGone(plan) === 'empty'
+    ? `Your backups aren’t in ${plan.resolved.repository} any more. If they are on a drive that isn’t connected, connect it and try again. To start new backups without them, choose Uninstall, then run Setup again.`
+    : null;
+}
+
 export function welcomeIssues(plan: InstallPlan | null) {
   const { errors, warnings } = issuesFor(plan, 'environment');
   return { errors: errors.filter(issue => !dependsOnPassword(issue)), warnings: warnings.filter(issue => !dependsOnPassword(issue)) };

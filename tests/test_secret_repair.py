@@ -29,7 +29,7 @@ class SecretRepairTests(unittest.TestCase):
             secret_store.replace_secret(path, replacement)
 
             self.assertEqual(replacement, secret_store.load_secret(path))
-            secret_store.verify_restricted_acl(path)
+            secret_store.verify_record_acl(path)
             self.assertEqual([], list(root.glob("*.tmp")))
 
     def test_post_publish_failure_restores_original_envelope(self) -> None:
@@ -50,7 +50,7 @@ class SecretRepairTests(unittest.TestCase):
 
             self.assertEqual(original_bytes, path.read_bytes())
             self.assertEqual(original_password, secret_store.load_secret(path))
-            secret_store.verify_restricted_acl(path)
+            secret_store.verify_record_acl(path)
 
     def test_a_backup_without_a_password_never_touches_an_older_install_s_secret(self) -> None:
         with tempfile.TemporaryDirectory(prefix="secret-no-password-") as root_text:

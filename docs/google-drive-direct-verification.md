@@ -81,13 +81,22 @@ following:
 2. Local and API-backed `restic cat config` return the same complete repository
    ID.
 3. Every local repository file has one case-sensitive API object match with the
-   same byte length, MD5, SHA-256, and a provider object ID. Missing, extra,
-   duplicate, hashless, unstable, or mismatched objects fail the run.
+   same byte length and a provider object ID. Restic names every file except
+   `config` after the SHA-256 of its bytes (under `data/`, `index/`, `keys/`,
+   `locks/` and `snapshots/`), so for those files the object's SHA-256 must
+   equal the file name and nothing is read from them: Google Drive holds exactly
+   the bytes Restic wrote. `config`, and any file not named that way, is read,
+   and its MD5 and SHA-256 must equal the object's. Missing, extra, duplicate,
+   hashless, unstable, or mismatched objects fail the run (a difference an upload
+   still in progress explains is waited for first, see below).
 4. The direct-cloud Restic snapshot listing is a top-level JSON array whose
    every item has a unique complete identity and valid RFC3339Nano timestamp.
    Timestamps are ordered at full nanosecond precision after numeric offsets are
-   normalized to UTC; the protected last-success snapshot must be among the
-   newest timestamps.
+   normalized to UTC. The protected last-success snapshot must be among them.
+   It need not be the newest: a backup Restic could only finish in part, or one
+   that failed its own checks, leaves a newer snapshot behind, which the file
+   comparison of requirement 3 covers too. The proof records
+   `direct_cloud_latest_snapshot_verified: false` then.
 5. Restic restores the protected canary from the complete snapshot ID through
    the `rclone:` backend with `--no-lock`, `--no-cache`, and `--verify`. It
    selects the canary's own folder (`<snapshot ID>:<folder>`), so only the
@@ -113,10 +122,14 @@ The dashboard reads only the atomically replaced current proof:
 C:\ProgramData\ResticBackuperCloudVerification\evidence\latest-verification.json
 ```
 
-It accepts only schema 2, post-activation, direct-cloud evidence. A new backup
+It accepts only schema 2, post-activation, direct-cloud evidence, with
+`path_case_size_sha256_verified` (or, from a check run before the content names
+were used, `path_case_size_md5_sha256_verified`). A new backup
 attempt, plan or generation change, repository move, repository-ID change, or
-new snapshot makes the old proof stale. Legacy local-mirror status cannot
-produce a green off-site state.
+new snapshot makes the old proof stale. A check made after that counts for the
+last verified backup, also when a newer run saved a snapshot and then failed its
+own checks or was stopped. Legacy local-mirror status cannot produce a green
+off-site state.
 
 ## Waits, deadlines and failure records
 
@@ -132,18 +145,38 @@ limits, for what it needs:
    the DNS lookup is made (each one for at most 10 seconds); nothing is sent
    to Google.
 3. A due or missed backup. While the latest backup started more than 20 hours
-   earlier, the check gives a backup up to 15 minutes to start first.
-   Meanwhile it reads only the backup's `status.json` and does not try the run
-   lock: the backup takes the lock without waiting and gives up until the next
-   night if it is held.
+   earlier, the check gives a backup up to 15 minutes to start first. A backup
+   set for within three hours of then goes first too: the check waits until up
+   to 15 minutes past its time, then for it to finish, and checks what it saved.
+   It does not wait for that one when the latest backup started less than three
+   hours earlier, so that a PC which is on only for a while still gets its
+   check. While it waits it reads only the backup's `status.json` and the backup
+   task's next run time, and does not try the run lock: the backup takes the
+   lock without waiting and gives up until the next night if it is held. A
+   backup the check did not wait for is still skipped if its time comes while
+   the check is running.
 4. The run lock, which a running backup holds, up to 6 hours. Only a lock
    violation counts as held; any other error opening the lock stops the check.
+5. Google Drive for desktop finishing its upload. When the only differences are
+   files Google Drive doesn't have yet, holds a shorter copy of, or still has
+   although this PC no longer does, the check releases the run lock, waits 10
+   minutes, takes the lock again, rechecks the settings and the latest backup
+   and compares again. It goes on while what is left shrinks, gives up after two
+   comparisons in a row without progress, and stops waiting an hour before its
+   own time ends. A backup made during a wait is what the check then verifies.
+
+The check asks Windows not to sleep on its own while it works. While it only
+waits, as in the five cases above, it asks that only on mains power, and looks
+again during the wait: on battery the PC sleeps as it normally would, and the
+check goes on when it wakes. Time asleep doesn't count against how long it waits
+for any one of them (the time until a backup set for soon after is the one
+reckoned by the clock), but it still counts towards the check's own 11 hours.
 
 Each Restic, rclone and Python step then has a deadline sized from the
 repository, measured from its folder listing alone: a fixed allowance plus one
-second per file for the Google Drive listing, 2 MiB/s for the inventory helper
-(which reads every repository file through Google Drive for desktop, which
-downloads it) and 32 MiB/s for the direct-cloud restore. If the listing fails,
+second per file for the Google Drive listing and for the inventory helper (which
+reads only the files not named after their SHA-256) and 32 MiB/s for the
+direct-cloud restore. If the listing fails,
 the deadlines are not sized and each step may use the rest of the check's
 time. No Restic, rclone or Python step runs past 11 hours after the check
 started, before Task Scheduler's own 12-hour limit; one stopped there is
@@ -184,8 +217,8 @@ permission check (the first thing it does), it replaces
 The steps are `checking_setup`, `waiting_for_google_drive`,
 `waiting_for_network`, `waiting_for_backup`, `checking_latest_backup`,
 `checking_rclone`, `opening_local_backup`, `connecting_to_google_drive`,
-`listing_google_drive`, `comparing_files`, `listing_cloud_backups`,
-`test_restore` and `saving_result`. A check that passes deletes the record
+`listing_google_drive`, `comparing_files`, `waiting_for_upload`,
+`listing_cloud_backups`, `test_restore` and `saving_result`. A check that passes deletes the record
 after it writes the new proof. Should that deletion fail, the record is older
 than the proof, so a reader should trust it only when its `failed_utc` is later
 than the proof's `verified_utc`. The task itself still ends with an error, as
@@ -214,7 +247,8 @@ not report. Provisioning runs `rclone version` on the protected copy (without
 a window, and stops it after a minute), refuses an older build, and records
 the version in `assets-manifest.json` as `rclone_version`. Create a dedicated
 Google Drive remote named `ResticBackuperGoogleReadOnly` and authorize it with
-the `drive.readonly` scope from the beginning. The verifier forces the
+the `drive.readonly` scope from the beginning. (For a remote with another name,
+add `-RemoteName <name>` to the command below.) The verifier forces the
 read-only backend option and My Drive root for every invocation, but it cannot
 retroactively reduce the OAuth grant of a token that was originally issued
 with broader access.
@@ -253,12 +287,6 @@ $credentialSource = Join-Path $env:TEMP 'rclone-config-password.clixml'
 $rcloneExeHash = (
   Get-FileHash $rcloneExe -Algorithm SHA256
 ).Hash.ToLowerInvariant()
-$rcloneConfigHash = (
-  Get-FileHash $rcloneConfig -Algorithm SHA256
-).Hash.ToLowerInvariant()
-$credentialHash = (
-  Get-FileHash $credentialSource -Algorithm SHA256
-).Hash.ToLowerInvariant()
 
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 & $powershell -NoProfile -ExecutionPolicy Bypass `
@@ -267,10 +295,13 @@ $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powersh
   -RcloneExecutableSource $rcloneExe `
   -RcloneConfigSource $rcloneConfig `
   -RcloneCredentialSource $credentialSource `
-  -ExpectedRcloneExecutableSha256 $rcloneExeHash `
-  -ExpectedRcloneConfigSha256 $rcloneConfigHash `
-  -ExpectedRcloneCredentialSha256 $credentialHash
+  -ExpectedRcloneExecutableSha256 $rcloneExeHash
 ```
+
+`-ExpectedRcloneConfigSha256` and `-ExpectedRcloneCredentialSha256` are
+optional and are checked when given. The SHA-256 of `rclone.exe` is required:
+independently compare it with the checksum published for the build you reviewed
+before running the command.
 
 The task installer runs in a new Windows PowerShell process, without your
 profile or the modules this session loaded, and loads modules only from
@@ -279,13 +310,63 @@ Windows' own folder.
 The password helper is `reveal-rclone-config-password.ps1`, which hands rclone
 its configuration password; the check needs it whether or not the backups have
 a password. The helper is always copied from the manifest-authorized Program
-Files runtime; an arbitrary helper is rejected. Independently compare the
-rclone executable hash with the checksum published for the build you reviewed
-before running the command.
+Files runtime; an arbitrary helper is rejected.
 
-Updating Rewindle removes the verification task and keeps the protected assets.
-Afterwards, register the task again from a same-user elevated Windows
-PowerShell 5.1 session, without `-ProvisionAssets` or any of the sources:
+Before the assets are put in place, the installer proves that the saved password
+opens the configuration and that its sign-in reaches the backup: it lists the top
+of the backup folder in Google Drive, read-only, and requires the repository's
+`config` file there. So this PC has to be online, and Google Drive for desktop
+has to have uploaded the backup. If the test fails, the installer says why
+(a wrong password, a remote name the configuration doesn't have, a sign-in
+Google no longer accepts, a folder that isn't in this account's Drive, or no
+answer) and nothing is set up.
+
+Until the first check has run, the dashboard's **Off-site copy** card says that
+the copy is waiting for its first check. If no check has worked two days after
+this setup, it says so.
+
+Once the installer has finished without an error, delete the two temporary files:
+the saved password and the configuration you made for this check. The check uses
+its own protected copies. Keep `$rcloneConfig` if it is the configuration file
+you use for other things.
+
+```powershell
+Remove-Item -LiteralPath $credentialSource
+Remove-Item -LiteralPath $rcloneConfig
+```
+
+### Set up the check again
+
+To replace the assets (a new rclone, a new or renewed sign-in, a new
+configuration password, another Google account), make the two temporary files
+again as above, run the command above with `-ReplaceAssets` added after
+`-ProvisionAssets`, and delete the temporary files once it has succeeded. The new assets are copied and
+tested first. The installer then renames the folder that was there to
+`ResticBackuperCloudVerification.replaced-<UTC time>-<id>` beside it, puts the
+new one in its place and registers the task. It refuses while the check, a
+backup or another protected change is running, and when the check's task belongs
+to another account. If anything fails before the new folder is in place, the
+earlier assets stay (or are put back). Once it is in place, a warning names the
+renamed folder, as `replaced_assets_folder` in the output does; delete that
+folder once a check has worked. If registering the task fails after that, the new
+assets stay: register the task as described below, without `-ProvisionAssets`.
+The new assets hold no earlier result, so the dashboard shows the copy as waiting
+for its first check until the next run.
+
+Moving the backups to another drive leaves the task registered. It then ends
+without checking anything, removes a failure it recorded before, and checks again
+if the backups move back into Google Drive. The dashboard shows no off-site copy
+meanwhile.
+
+To stop using the check, delete the task `ResticBackuperGoogleDriveSync` in Task
+Scheduler and the folder `C:\ProgramData\ResticBackuperCloudVerification`.
+
+Updating or reinstalling Rewindle removes the verification task and keeps the
+protected assets, and Setup then registers the task again with them. If it can't,
+Setup says so on its last page, and the dashboard shows **Check not scheduled**
+while the assets exist and the task is missing or turned off. Then register the
+task from a same-user elevated Windows PowerShell 5.1 session, without
+`-ProvisionAssets` or any of the sources:
 
 ```powershell
 $runtime = 'C:\Program Files\ResticBackuper'
@@ -319,10 +400,11 @@ release builds with CRLF):
   a new `evidence\password-helper-<UTC time>-<id>` folder under the assets
   root;
 - a helper no Rewindle shipped, or assets set up by a newer Rewindle, are
-  refused, and nothing changes. For a helper no Rewindle shipped, rename the
-  assets folder that the message names, from an elevated window, then provision
-  the check again as described above. For assets set up by a newer Rewindle,
-  install that version or a later one, then register the task again.
+  refused, and nothing changes. For a helper no Rewindle shipped, set the check
+  up again with `-ReplaceAssets` (see above), or rename the assets folder that
+  the message names, from an elevated window, then provision the check again.
+  For assets set up by a newer Rewindle, install that version or a later one,
+  then register the task again.
 
 The two files are replaced while the task installer holds the run lock, so no
 backup or check runs meanwhile, and each in a single rename. If a backup or the
@@ -373,10 +455,11 @@ restore bound to the latest successful backup.
   that reaches Google only through a proxy set in those variables cannot run
   it.
 - Updating rclone, changing its encrypted configuration, rotating the
-  configuration password, changing accounts, or changing the remote requires a
-  reviewed reprovisioning procedure. Registering the task again replaces only
-  the password helper and its manifest record, as described above, and keeps
-  the replaced copies; nothing else in the protected assets is overwritten.
+  configuration password, changing accounts, or changing the remote means
+  setting the check up again with `-ReplaceAssets`. Registering the task again
+  replaces only the password helper and its manifest record, as described above,
+  and keeps the replaced copies; nothing else in the protected assets is
+  overwritten.
 - An exact API inventory and direct restore prove that the verified repository
   generation was readable from Google Drive at that time. They do
   not make the provider account immutable or offline.

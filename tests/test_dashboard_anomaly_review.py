@@ -45,8 +45,8 @@ class DashboardAnomalyReviewTests(unittest.TestCase):
     def test_dashboard_requires_uac_and_revalidates_protected_evidence(self) -> None:
         for evidence in (
             'start.Verb = "runas"',
-            '"--expected-run-id", snapshot.RunId',
-            '"--expected-snapshot-id", snapshot.SnapshotId',
+            '"--expected-run-id", snapshot.ReviewRunId',
+            '"--expected-snapshot-id", snapshot.ReviewSnapshotId',
             '"--expected-evidence-sha256", evidenceHash',
             "FileSha256(evidencePath) != evidenceHash",
             'ReadString(acknowledgement, "backup_evidence_sha256") == evidenceHash',

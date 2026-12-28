@@ -91,7 +91,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 /* That ring is drawn outside the element, so an overflow:hidden/auto ancestor clips it when the
  * focusable fills the ancestor (step rows, history rows). Such rows draw the ring inside instead.
  * Rule of thumb: any focusable inside an overflow clip needs an inset ring or >= 5px of padding. */
-.backup-tasks button:focus-visible, .restore-steps button:focus-visible { outline-offset: -2px; border-radius: inherit; }
+.backup-tasks button:focus-visible { outline-offset: -2px; border-radius: inherit; }
 .history-table .filter-table-row:focus-visible { outline-offset: -2px; border-radius: 0; }
 /* The sidebar's search draws its focus ring on the field, not on the bare input inside it. The field clips its overflow, so the
  * input's own outline (drawn outside the input) was cut off; the ring is inset for the same reason, and the field sits flush
@@ -121,7 +121,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .topbar { height: 44px; min-height: 44px; padding: 0 max(var(--page-gutter), calc((100% - var(--page-width)) / 2)); border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: flex-end; gap: 12px; background: var(--page); }
 .toolbar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; white-space: nowrap; }
 /* The stable gutter keeps the page from shifting sideways when its scrollbar comes and goes (filtering the history, a page change). */
-.page-scroll { overflow-y: auto; overflow-x: hidden; overflow-anchor: none; padding: 24px var(--page-gutter) 28px; scrollbar-gutter: stable; flex: 1; min-height: 0; }
+/* Positioned, so the hidden screen-reader labels inside scroll with the page. Without it they lengthened the document itself, and
+ * moving to a control could shift the whole window up with no way to scroll back. */
+.page-scroll { position: relative; overflow-y: auto; overflow-x: hidden; overflow-anchor: none; padding: 24px var(--page-gutter) 28px; scrollbar-gutter: stable; flex: 1; min-height: 0; }
 .page { max-width: var(--page-width); margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
 .section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
 .page-title { margin: 0; font-size: var(--type-3xl); font-weight: 600; letter-spacing: -1px; line-height: 1.25; }
@@ -230,7 +232,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .operation-note { display: flex; align-items: center; gap: 12px; padding: 14px 16px; background: var(--accent-tint); border-radius: var(--r-card); font-size: var(--type-sm); }
 .attention-note { border-radius: var(--r-card); padding: 18px; color: var(--ink); background: var(--orange-tint); box-shadow: var(--shadow-hairline); }
 .attention-note strong { font-size: var(--type-base); font-weight: 550; }
-.attention-note p { font-size: var(--type-sm); line-height: 1.6; margin: 7px 0 12px; }
+.attention-note p { font-size: var(--type-sm); line-height: 1.6; margin: 7px 0 12px; overflow-wrap: anywhere; }
 .settings-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
 .setting-row { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 18px; padding: 20px; }
 .setting-copy { min-width: 0; }
@@ -299,7 +301,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .toast-region { position: fixed; right: 26px; bottom: 24px; z-index: 80; max-width: min(440px, calc(100vw - 52px)); }
 .toast { display: flex; align-items: flex-start; gap: 14px; padding: 13px 18px; border-radius: var(--r-card); background: var(--surface); box-shadow: var(--shadow-overlay); font-size: var(--type-sm); color: var(--ink); }
 .toast.error { border-left: 3px solid var(--red); }
-.restore-steps { max-width: none !important; }
 .restore-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; }
 .restore-layout .surface { padding: 24px; }
 .restore-layout h2 { font-size: var(--type-xl); font-weight: 500; letter-spacing: -.5px; margin: 15px 0 8px; }
@@ -461,6 +462,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focu
 .protected-folder-copy strong { font-size: var(--type-sm); font-weight: 550; overflow-wrap: anywhere; }
 .protected-folder-copy > span { font-size: var(--type-xs); color: var(--ink-3); overflow-wrap: anywhere; user-select: text; }
 .protected-folder-copy small { color: var(--ink-3); font-size: var(--type-xs); }
+.left-out { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.left-out .left-out-title { color: var(--orange-ink); }
+.left-out ul { list-style: none; margin: 0; padding: 0; width: 100%; display: flex; flex-direction: column; gap: 2px; }
+.left-out li { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.left-out li > span { min-width: 0; font-size: var(--type-xs); color: var(--ink-2); overflow-wrap: anywhere; user-select: text; }
+.left-out li > button, .left-out-add > button { flex-shrink: 0; }
+.left-out-add { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: -10px; }
 .folder-row-lock { width: 79px; display: flex; justify-content: center; color: var(--ink-3); }
 .folder-list-footnote { display: flex; align-items: center; gap: 6px; font-size: var(--type-xs); color: var(--ink-3); margin: 12px 0 0; }
 .folder-full-path { display: block; overflow-wrap: anywhere; user-select: text; font-family: var(--font-mono-face), monospace; font-size: var(--type-xs); line-height: 1.65; }
@@ -598,7 +606,6 @@ html[data-reduced-motion=true] dialog.app-dialog::backdrop { animation: none; ba
 .connection-warning .inline-details { margin-top: 4px; }
 .connection-warning .inline-details .muted-copy { margin: 4px 0 0; }
 .sidebar-view-all { border: 1px solid var(--line); }
-.restore-steps button { min-height: 50px; }
 /* The page's breakpoints, asked of the workspace (see .workspace) and not of the window: the width each one names is what is left once
  * the sidebar has taken its share, so the layout answers to the room it has whether the sidebar is open (224px) or folded (52px), or
  * the window is zoomed. With the sidebar open they come where the window widths they replace did, less its 224px (1180, 1080 and 980
@@ -813,4 +820,17 @@ html[data-reduced-motion=true] dialog.app-dialog::backdrop { animation: none; ba
   .run-detail-header { padding-top: 17px; padding-bottom: 14px; }
   .run-detail-scroll { padding-top: 13px; padding-bottom: 16px; }
   .run-detail-footer { padding-top: 10px; padding-bottom: 10px; }
+}
+/* A very short window (a small screen at 175-200% zoom) can be shorter than a dialog's header and footer together, and a panel
+ * that hid its overflow clipped whatever did not fit, the buttons among it. The whole panel scrolls there instead, so everything
+ * is within reach. The restore and clean-up dialogs do the same in their own stylesheets. */
+@media (max-height: 480px) {
+  .folder-picker-panel, .run-details-panel { overflow-y: auto; overscroll-behavior: contain; }
+  .folder-picker-body, .run-detail-scroll { flex: none; overflow: visible; }
+  .run-detail-events { min-height: 0; }
+  /* The timeline keeps its own scroll: with no height of its own it would be as long as the log. */
+  .run-detail-event-list { max-height: max(180px, 60vh); }
+  /* The run details notice is placed against the panel, which now scrolls: it stays at the bottom of what is on screen. */
+  .run-details-panel > [role="status"], .run-details-panel > [role="alert"] { position: sticky; bottom: 0; z-index: 3; }
+  .run-detail-notice { position: static; margin: 0 12px 8px auto; }
 }

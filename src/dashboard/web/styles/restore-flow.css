@@ -245,6 +245,7 @@ label.restore-entry-name { cursor: pointer; }
 .restore-entry-name > svg:first-child { flex: 0 0 auto; color: var(--accent-ink); }
 .restore-entry-name > svg:last-child { flex: 0 0 auto; margin-left: auto; color: var(--ink-3); }
 .restore-entry-size { flex: 0 0 80px; overflow: hidden; color: var(--ink-3); font-family: var(--font-mono-face), monospace; font-size: var(--type-sm); text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.restore-entry-date { flex: 0 1 auto; color: var(--ink-3); font-size: var(--type-sm); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .restore-destination-card { padding: 17px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface); }
 .restore-destination-card > label { display: block; margin-bottom: 8px; color: var(--ink); font-size: var(--type-sm); font-weight: 550; }
 .restore-destination-entry { display: flex; align-items: center; gap: 9px; padding: 0 11px; border: 1px solid var(--line-strong); border-radius: var(--r-control); color: var(--ink-3); background: var(--inset); }
@@ -322,6 +323,11 @@ label.restore-entry-name { cursor: pointer; }
 /* Where inside the folder the files are, and what to do next: said under the path it is about. */
 .restore-flow-result p.restore-result-where { max-width: 520px; margin: 4px 0 0; text-align: center; }
 .restore-flow-result .restore-result-path { max-width: 100%; margin: 0; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: var(--r-control); background: var(--surface); color: var(--ink); font-size: var(--type-sm); line-height: 1.55; overflow-wrap: anywhere; text-align: left; user-select: text; }
+/* The first items an incomplete restore could not restore; the list scrolls on its own, so it never pushes the folder away. */
+.restore-result-failed { display: flex; max-width: min(620px, 100%); flex-direction: column; align-items: center; gap: 4px; margin-top: 6px; font-size: var(--type-sm); }
+.restore-result-failed strong { color: var(--ink); font-weight: 550; }
+.restore-result-failed ul { max-height: 120px; margin: 0; padding: 0; overflow-y: auto; list-style: none; text-align: left; user-select: text; }
+.restore-result-failed li code { margin: 0; }
 /* The live regions the notice is put into (see RestoreFlowModal). They are always there and empty most of the time, so they take no
  * room of their own, and a short panel does not squeeze the notice they hold. */
 .restore-flow-notice-region { flex-shrink: 0; }
@@ -390,6 +396,7 @@ html[data-reduced-motion=true] .restore-spin { animation: none; }
   .restore-flow-progress { align-items: flex-start; flex-direction: column; }
   .restore-progress-rail { width: min(100%, 490px); }
   .restore-destination-actions { align-items: flex-start; flex-direction: column; }
+  .restore-entry-date { display: none; }
 }
 /* The Restore page (RestorePage in App.tsx): the card beside the four steps, in the dialog's own order and words. */
 .restore-permission { margin-top: 14px; }
@@ -404,6 +411,11 @@ html[data-reduced-motion=true] .restore-spin { animation: none; }
 @media (forced-colors: active) {
   .restore-flow-panel, .restore-snapshot-card, .restore-tree, .restore-destination-card, .restore-validation, .restore-review-card, .restore-flow-note, .restore-flow-confirm { border-color: CanvasText; }
   .restore-snapshot-card:disabled { opacity: 1; color: GrayText; }
+  /* The selected backup. app.css fills the current button with Highlight and turns its text to HighlightText, but .is-selected's
+   * tint (Canvas here) outranked the fill, which left that text on Canvas. The whole card takes the fill and the one text color. */
+  .restore-snapshot-card.is-selected[aria-current] { forced-color-adjust: none; color: HighlightText; border-color: Highlight; background: Highlight; }
+  .restore-snapshot-card.is-selected[aria-current] * { color: HighlightText; background: transparent; }
+  .restore-snapshot-card.is-selected[aria-current]:focus-visible { outline-color: HighlightText; }
   /* The rail's fill and track are plain backgrounds, which forced colors repaints as Canvas. */
   .restore-progress-rail { outline: 1px solid CanvasText; outline-offset: -1px; }
   .restore-progress-rail > div { forced-color-adjust: none; background: Highlight; }
@@ -455,4 +467,12 @@ html[data-reduced-motion=true] .restore-spin { animation: none; }
 @media (forced-colors: active) {
   .restore-find-tabs, .restore-find-result, .restore-find-summary { border-color: CanvasText; }
   .restore-find-tabs > button.is-active { outline: 2px solid Highlight; outline-offset: -2px; }
+}
+/* Shorter still than the short window above (a small screen at 175-200% zoom): the heading, the steps and the buttons are taller
+ * than what is left, so the whole panel scrolls and nothing is clipped. A notice, and the question before closing, stay on
+ * screen while it does. */
+@media (max-height: 480px) {
+  .restore-flow-panel { overflow-y: auto; overscroll-behavior: contain; }
+  .restore-flow-body { flex: none; overflow: visible; }
+  .restore-flow-notice-region, .restore-flow-confirm { position: sticky; bottom: 0; z-index: 2; }
 }

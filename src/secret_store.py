@@ -19,7 +19,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
-from typing import Final
+from typing import Callable, Final
 
 
 SCHEMA_VERSION: Final = 1
@@ -142,6 +142,13 @@ def _atomic_create(path: Path, data: bytes, *, replace: bool = False) -> None:
             temporary.unlink()
 
 
+def replace_with_private_copy(path: Path, data: bytes) -> None:
+    """Puts `data`, the bytes just read from `path`, there again as a new file with the private access list. A new file
+    rather than a changed list: an elevated caller changing the list of a file in the person's own folder could be led,
+    through a link put there meanwhile, to another file."""
+    _atomic_create(path, data, replace=True)
+
+
 def _current_user_sid() -> str:
     result = subprocess.run(
         ["whoami.exe", "/user", "/fo", "csv", "/nh"],
@@ -157,6 +164,16 @@ def _current_user_sid() -> str:
     if len(row) < 2 or not row[1].startswith("S-1-"):
         raise RuntimeError("could not determine the current Windows user SID")
     return row[1]
+
+
+def _full_control_trustees(user_sid: str) -> set[str]:
+    """Who a restricted access list may name, as SDDL writes them."""
+    trustees = {user_sid, "SY", "BA", "S-1-5-18", "S-1-5-32-544"}
+    # Windows renders the built-in Administrator account (RID 500) as ``LA``.
+    # Accept it only when that account is the current DPAPI owner.
+    if user_sid.rsplit("-", 1)[-1] == "500":
+        trustees.add("LA")
+    return trustees
 
 
 def restrict_acl(path: Path, *, directory: bool = False) -> None:
@@ -196,7 +213,95 @@ def restrict_acl(path: Path, *, directory: bool = False) -> None:
             f"could not remove generic owner rights on {path}: "
             f"{owner_rights.stderr.strip()}"
         )
+    # A backup folder brought from another PC or Windows account still names that account, which the steps above leave
+    # in place and the check below refuses. Then the list is written whole: this only ever takes access away.
+    allowed = _full_control_trustees(user_sid)
+    if any(entry.split(";")[-1] not in allowed for entry in re.findall(r"\(([^)]*)\)", _dacl_sddl(path))):
+        flags = "OICI" if directory else ""
+        _write_acl(path, "D:P" + "".join(f"(A;{flags};FA;;;{sid})" for sid in (user_sid, "SY", "BA")))
     verify_restricted_acl(path, user_sid)
+
+
+def is_administrator() -> bool:
+    return os.name == "nt" and bool(ctypes.windll.shell32.IsUserAnAdmin())
+
+
+def _write_acl(path: Path, sddl: str) -> None:
+    """Give a file or folder exactly the protected access list that sddl names, and its owner when it names one.
+
+    The list is written whole: icacls cannot remove an account this PC does not know.
+    """
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    convert = advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+    convert.restype = wintypes.BOOL
+    get_owner = advapi32.GetSecurityDescriptorOwner
+    get_owner.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
+    get_owner.restype = wintypes.BOOL
+    get_dacl = advapi32.GetSecurityDescriptorDacl
+    get_dacl.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.BOOL),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.BOOL),
+    ]
+    get_dacl.restype = wintypes.BOOL
+    set_named = advapi32.SetNamedSecurityInfoW
+    set_named.argtypes = [
+        wintypes.LPWSTR,
+        ctypes.c_int,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    set_named.restype = wintypes.DWORD
+    descriptor = ctypes.c_void_p()
+    if not convert(sddl, 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        owner = ctypes.c_void_p()
+        dacl = ctypes.c_void_p()
+        present = wintypes.BOOL()
+        defaulted = wintypes.BOOL()
+        if not get_owner(descriptor, ctypes.byref(owner), ctypes.byref(defaulted)) or not get_dacl(
+            descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        # SE_FILE_OBJECT; the access list, no inheritance from the folder above, and the owner when there is one.
+        information = 0x4 | 0x80000000 | (0x1 if owner.value else 0)
+        error = set_named(str(path), 1, information, owner, None, dacl, None)
+        if error:
+            raise ctypes.WinError(error)
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def restrict_record_acl(path: Path) -> None:
+    """Let only Administrators and SYSTEM change a record in the protected state folder; the person may read it.
+
+    The elevated helpers write these records, and the dashboard believes some of them, so a program running as the person
+    must not be able to rewrite one. An unelevated run (tests and their fixtures) cannot make Administrators the owner and
+    could not write the file again, so it keeps the user-restricted form, as run.lock does.
+    """
+    if not is_administrator():
+        restrict_acl(path)
+        return
+    user_sid = _current_user_sid()
+    _write_acl(
+        path, f"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;{user_sid})(A;;0x1200a9;;;OW)"
+    )
+    _verify_admin_only_file(path)
+
+
+def _verify_admin_only_file(path: Path) -> None:
+    problem = admin_only_writable_problem(_security_sddl(path, include_owner=True), owner_limited_by_owner_rights=True)
+    if problem:
+        raise RuntimeError(f"The record is not protected ({problem}): {path}")
 
 
 def _security_sddl(path: Path, *, include_owner: bool = False) -> str:
@@ -270,11 +375,7 @@ def verify_restricted_acl(path: Path, user_sid: str | None = None) -> None:
     prefix = sddl.split("(", 1)[0]
     if not prefix.startswith("D:") or "P" not in prefix[2:]:
         raise RuntimeError(f"ACL inheritance is not protected on {path}: {sddl}")
-    allowed_sids = {current_sid, "SY", "BA", "S-1-5-18", "S-1-5-32-544"}
-    # Windows renders the built-in Administrator account (RID 500) as ``LA``.
-    # Accept it only when that account is the current DPAPI owner.
-    if current_sid.rsplit("-", 1)[-1] == "500":
-        allowed_sids.add("LA")
+    allowed_sids = _full_control_trustees(current_sid)
     entries = re.findall(r"\(([^)]*)\)", sddl)
     if not entries:
         raise RuntimeError(f"ACL has no access entries on {path}: {sddl}")
@@ -425,9 +526,80 @@ def admin_only_writable_problem(sddl: str, *, owner_limited_by_owner_rights: boo
     return None
 
 
+def verify_admin_only_record(path: Path) -> None:
+    """Refuse a record, or the folder that holds it, that anyone but Administrators or SYSTEM can change.
+
+    Entries inherited from the protected state folder count: an update or reinstall resets every record to those.
+    """
+    for target, label in ((path, "file"), (path.parent, "folder")):
+        problem = admin_only_writable_problem(
+            _security_sddl(target, include_owner=True), owner_limited_by_owner_rights=True
+        )
+        if problem:
+            raise RuntimeError(f"The record's {label} is not protected ({problem}): {target}")
+
+
+def verify_record_acl(path: Path, verify: Callable[[Path], None] = verify_restricted_acl) -> None:
+    """Accept a record in the protected state folder as it was written, or as installing Rewindle again left it.
+
+    verify checks the permissions of its own that a record is written with (the user-restricted form older versions wrote
+    passes the default too). Setup resets everything in the state folder it keeps to the folder's inherited permissions,
+    under which only Administrators and SYSTEM can change a record, so a record and folder like that pass as well.
+    """
+    try:
+        verify(path)
+    except RuntimeError:
+        verify_admin_only_record(path)
+
+
+def _icacls(path: Path, *arguments: str) -> None:
+    result = subprocess.run(
+        ["icacls.exe", str(path), *arguments],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"could not restrict ACL on {path}: {result.stderr.strip()}")
+
+
 def secure_directory(path: Path) -> None:
+    """Make one of Rewindle's folders private.
+
+    Setup runs elevated, and there the user only gets to read it: Setup goes on to reset the permissions of everything
+    inside, following any link it finds, so a program running as the user must never be able to put one there. Without
+    administrator rights (tests and other disposable runs) the folder is the current user's own.
+    """
     path.mkdir(parents=True, exist_ok=True)
-    restrict_acl(path, directory=True)
+    if not is_administrator():
+        restrict_acl(path, directory=True)
+        return
+    _icacls(
+        path,
+        "/inheritance:r",
+        "/grant:r",
+        "*S-1-5-18:(OI)(CI)F",
+        "*S-1-5-32-544:(OI)(CI)F",
+        f"*{_current_user_sid()}:(OI)(CI)RX",
+        "*S-1-3-4:(OI)(CI)RX",
+    )
+    _icacls(path, "/setowner", "*S-1-5-32-544")
+    # A backup folder brought from another PC or Windows account still names that account, which the steps above leave
+    # in place and the check below refuses. Then the list is written whole: this only ever takes access away.
+    user_sid = _current_user_sid()
+    allowed = _full_control_trustees(user_sid) | OWNER_RIGHTS_SIDS
+    if any(entry.split(";")[-1] not in allowed for entry in re.findall(r"\(([^)]*)\)", _dacl_sddl(path))):
+        _write_acl(
+            path,
+            "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+            f"(A;OICI;0x1200a9;;;{user_sid})(A;OICI;0x1200a9;;;OW)",
+        )
+    problem = admin_only_writable_problem(_security_sddl(path, include_owner=True))
+    if problem:
+        raise RuntimeError(f"could not protect {path}: {problem}")
 
 
 def create_secret(path: Path) -> str:
@@ -482,7 +654,7 @@ def replace_secret(path: Path, password: str) -> None:
     descriptor: int | None = None
     try:
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        restrict_acl(temporary)
+        restrict_record_acl(temporary)
         with os.fdopen(descriptor, "wb") as handle:
             descriptor = None
             handle.write(data)
@@ -492,7 +664,7 @@ def replace_secret(path: Path, password: str) -> None:
             raise RuntimeError("staged DPAPI secret did not round-trip")
         os.replace(temporary, path)
         published = True
-        verify_restricted_acl(path)
+        verify_record_acl(path)
         if load_secret(path) != password:
             raise RuntimeError("published DPAPI secret did not round-trip")
     except BaseException as error:
@@ -509,7 +681,7 @@ def replace_secret(path: Path, password: str) -> None:
                         rollback, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
                     )
                     try:
-                        restrict_acl(rollback)
+                        restrict_record_acl(rollback)
                         with os.fdopen(rollback_descriptor, "wb") as handle:
                             rollback_descriptor = -1
                             handle.write(original)
@@ -551,10 +723,12 @@ def write_recovery_key(
 ) -> None:
     """Writes the recovery key. `replace` is only for a key whose password the caller has checked to be this one."""
     content = (
-        "RESTIC PERSONAL BACKUP RECOVERY KEY\r\n"
-        "===================================\r\n\r\n"
+        "REWINDLE BACKUP RECOVERY KEY\r\n"
+        "============================\r\n\r\n"
         f"Repository: {repository}\r\n"
         f"Password: {password}\r\n\r\n"
+        "PC lost or replaced? Install Rewindle on the new one, choose the folder that holds your backups,\r\n"
+        "and give Setup this file. The guide: https://github.com/50sotero/rewindle#if-this-pc-is-lost-or-replaced\r\n\r\n"
         "Store a printed or password-manager copy away from this computer.\r\n"
         "Anyone with this password and the repository can read the backup.\r\n"
     ).encode("utf-8")

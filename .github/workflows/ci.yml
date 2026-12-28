@@ -13,10 +13,13 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# The first three jobs run side by side, each on a runner of its own, so none waits for another and a failure in one still
+# shows what the others find. The last one, windows-safety-tests, passes only when all three did.
 jobs:
-  windows-safety-tests:
+  # Everything that needs no build: the Python sources compile, every script parses, and the unit tests run.
+  unit-tests:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
 
     steps:
       - name: Check out source
@@ -29,14 +32,12 @@ jobs:
         with:
           python-version: "3.14"
 
-      # The dashboard interface is bundled with Node.js; .node-version pins the release line that
+      # Some unit tests run parts of the dashboard interface with Node.js; .node-version pins the release line that
       # src/dashboard/web/package.json accepts.
       - name: Set up Node.js for the dashboard interface
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: src/dashboard/web/package-lock.json
 
       - name: Compile Python sources
         shell: pwsh
@@ -69,13 +70,71 @@ jobs:
         shell: pwsh
         run: python -m unittest discover -s tests -v
 
+  # The two longest suites that need no release build: source management and the installer's plan mode.
+  source-and-plan-tests:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
       - name: Exercise protected source-management transactions
         shell: powershell
         run: .\tests\Test-ManageSources.ps1
 
+      # The plan suite also checks the real signature of the pinned WebView2 SDK's loader when the SDK is unpacked, and
+      # passes over it when it is not. This job builds nothing, so it fetches the hash-checked package itself.
+      - name: Fetch the pinned WebView2 SDK
+        shell: pwsh
+        run: |
+          . .\build\RewindleWebView2.ps1
+          $sdk = Get-RewindleWebView2Sdk -ProjectRoot $env:GITHUB_WORKSPACE
+          if (-not (Test-Path -LiteralPath $sdk.LoaderDll -PathType Leaf)) { throw "The WebView2 loader is missing: $($sdk.LoaderDll)" }
+
+      # The installer's machine-readable backend (docs/setup-contract.md): plan mode, the progress feed writer and the
+      # decision functions. Plan mode is pointed at fixture folders and a fixture temp folder, so nothing is installed and
+      # no real Program Files, ProgramData or profile folder is read. It also runs elevated here; the local run is unelevated.
+      - name: Exercise the installer plan mode and progress feed
+        shell: powershell
+        run: .\tests\Test-InstallPlan.ps1
+
+  # The release build, and every check that needs what it builds.
+  release-tests:
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      # The dashboard interface is bundled with Node.js; .node-version pins the release line that
+      # src/dashboard/web/package.json accepts.
+      - name: Set up Node.js for the dashboard interface
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: src/dashboard/web/package-lock.json
+
       # Installs the locked web dependencies, type-checks and bundles the dashboard interface, downloads
-      # and verifies the pinned WebView2 SDK, compiles the dashboard host and the task launcher with the
-      # .NET Framework compiler, and assembles the checksum-pinned payload and setup executable.
+      # and verifies the pinned WebView2 SDK, compiles the dashboard host with the .NET Framework compiler
+      # and the task launcher with the Visual C++ compiler, and assembles the checksum-pinned payload and
+      # setup executable.
       - name: Build checksum-pinned Windows release
         id: build
         shell: pwsh
@@ -156,13 +215,6 @@ jobs:
         shell: pwsh
         run: .\tests\Test-ReleaseArtifact.ps1
 
-      # The installer's machine-readable backend (docs/setup-contract.md): plan mode, the progress feed writer and the
-      # decision functions. Plan mode is pointed at fixture folders and a fixture temp folder, so nothing is installed and
-      # no real Program Files, ProgramData or profile folder is read. It also runs elevated here; the local run is unelevated.
-      - name: Exercise the installer plan mode and progress feed
-        shell: powershell
-        run: .\tests\Test-InstallPlan.ps1
-
       # A REAL install and uninstall on this disposable hosted runner, driven the way a setup wizard drives them: plan mode
       # as a standard user, an unattended install with a progress feed (as a test administrator named by -ExpectedUserSid),
       # a refused second install, an uninstall with a progress feed, and a check that the machine is clean afterwards. The
@@ -171,7 +223,7 @@ jobs:
         shell: powershell
         run: .\tests\Test-InstallerContract.ps1 -AllowSystemInstall
 
-      # The unit-test step runs before the build, so it skips the checks that need the pinned restic.exe. Run them here
+      # The unit-tests job builds nothing, so it skips the checks that need the pinned restic.exe. Run them here
       # against the release built above: what it leaves out with the shipped exclusion list and with the file each backup
       # generates for WSL links, also with --use-fs-snapshot (as installed backups run; this runner is elevated). With the
       # variable set, a missing restic.exe, a WSL special file Windows refuses to create or a VSS run that cannot happen
@@ -186,7 +238,7 @@ jobs:
 
       # The first backup of a new configuration generation (after a reinstall or an update that changed what is backed up, or a
       # move of the backup location) compares its files with the latest verified backup instead of reading every file again.
-      # Checked with the pinned restic.exe in a throwaway repository, which the unit-test step skips; with the variable set, a
+      # Checked with the pinned restic.exe in a throwaway repository, which the unit-tests job skips; with the variable set, a
       # missing restic.exe fails the step instead. Like the step above, it runs whenever the release was built.
       - name: Check that a new generation's first backup reads only what changed
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -198,7 +250,7 @@ jobs:
       # Backups without a password are opened with Restic's --insecure-no-password flag, and only the pinned restic.exe can say
       # what it does with them. These throwaway repositories show how every engine command opens such backups, how the
       # initializer's --detect-access tells them from backups with a password, and that existing backups are never switched
-      # from one kind to the other. The unit-test step skips that module; with the variable set, a missing restic.exe fails the
+      # from one kind to the other. The unit-tests job skips that module; with the variable set, a missing restic.exe fails the
       # step instead. Like the steps above, it runs whenever the release was built.
       - name: Check backups without a password with the pinned Restic
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -207,7 +259,7 @@ jobs:
           REWINDLE_REQUIRE_PINNED_RESTIC: "1"
         run: python -m unittest -v tests.test_repository_access_restic
 
-      # The unit-test step runs before the build, so it skips the Setup wizard's rendered pages and the checks that run its state:
+      # The unit-tests job builds nothing, so it skips the Setup wizard's rendered pages and the checks that run its state:
       # they bundle the wizard with esbuild from src/dashboard/web/node_modules, which the release build installs. Run them here;
       # with the variable set, a missing Node.js or esbuild fails the step instead of skipping. Like the steps above, it runs
       # whenever the release was built.
@@ -217,3 +269,22 @@ jobs:
         env:
           REWINDLE_REQUIRE_WEB_BUNDLE: "1"
         run: python -m unittest -v tests.test_setup_wizard
+
+  # The one check that main's branch protection requires, under the name it requires. It passes only when every job in
+  # `needs` passed, so list each new job there. always() matters: without it a failed job would leave this one skipped, and
+  # GitHub counts a skipped required check as passed.
+  windows-safety-tests:
+    needs: [unit-tests, source-and-plan-tests, release-tests]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Require every job above to have passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results of the jobs above: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then exit 1; fi
+          done

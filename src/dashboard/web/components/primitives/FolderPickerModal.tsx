@@ -36,7 +36,7 @@ export default function FolderPickerModal({ picker, send, reducedMotion, availab
   const success = current?.status === 'succeeded';
   const ready = !!picker?.open && !closing && current?.status === 'ready' && draft.trim() === current.path && connected;
   const changed = draft.trim() !== (current?.path ?? '');
-  const failed = current?.status === 'invalid' || current?.status === 'failed';
+  const failed = current?.status === 'invalid' || current?.status === 'failed' || current?.status === 'unconfirmed';
 
   useEffect(() => {
     if (picker?.open) {
@@ -135,10 +135,10 @@ export default function FolderPickerModal({ picker, send, reducedMotion, availab
             initial={{ opacity: 0, y: reducedMotion ? 0 : 5 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: reducedMotion ? 0 : .14 }}>
             {busy || checking ? <LoadingState label={current.message || (busy ? 'Waiting for the Windows permission prompt…' : 'Checking folder…')} variant="Orbit" live={false} /> : <>
               <span className="folder-review-icon">{!changed && (ready || current.status === 'duplicate' || current.status === 'covered') ? <Check size={18} /> : (!changed && failed) || !connected ? <CircleAlert size={18} /> : <Folder size={18} />}</span>
-              <div><strong>{unavailable ? unavailable.title : changed ? 'Check this folder to continue' : ready ? 'Ready to add' : current.status === 'duplicate' || current.status === 'covered' ? 'Already included in your backup' : current.status === 'cancelled' ? 'Permission not given' : current.status === 'failed' ? 'The folder wasn’t added' : failed ? 'Choose another location' : 'Choose a folder to begin'}</strong>
+              <div><strong>{unavailable ? unavailable.title : changed ? 'Check this folder to continue' : ready ? 'Ready to add' : current.status === 'duplicate' || current.status === 'covered' ? 'Already included in your backup' : current.status === 'cancelled' ? 'Permission not given' : current.status === 'failed' ? 'The folder wasn’t added' : current.status === 'unconfirmed' ? 'The change wasn’t confirmed' : failed ? 'Choose another location' : 'Choose a folder to begin'}</strong>
                 <p>{unavailable ? unavailable.text : changed ? 'Rewindle will check the folder and what your backup already includes.' : current.message || 'Nothing changes until you choose Add folder and say Yes to the Windows permission prompt.'}</p>
                 {ready && <span className="folder-full-path">{current.path}</span>}
-                {connected && !changed && ['failed', 'cancelled'].includes(current.status) && <Button size="sm" className="folder-review-retry" onClick={() => check(draft)}><ArrowRight size={13} />Try again</Button>}
+                {connected && !changed && ['failed', 'cancelled', 'unconfirmed'].includes(current.status) && <Button size="sm" className="folder-review-retry" onClick={() => check(draft)}><ArrowRight size={13} />{current.status === 'unconfirmed' ? 'Check again' : 'Try again'}</Button>}
               </div>
             </>}
           </motion.div></AnimatePresence></div>

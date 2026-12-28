@@ -362,16 +362,17 @@ PRINT_COUNTS_OPTION = "--print-password-source-counts"
 # the mode: no password source next to --insecure-no-password) and the count here is updated. Print the current counts
 # with:  python tests\test_repository_access.py --print-password-source-counts
 PASSWORD_SOURCE_COUNTS = {
+    # Both in backup.py are the name RESTIC_PASSWORD_UNREADABLE (Restic's message), not a password source.
+    "src/backup.py": 2,
     "src/credential_repair.py": 4,
     "src/dashboard/RunDetailsWindow.cs": 1,
-    "src/key_rotation.py": 7,
+    "src/key_rotation.py": 9,
     "src/Manage-Repository.ps1": 1,
     "src/Manage-Restore.ps1": 1,
     "src/recovery_health.py": 6,
-    "src/restic_common.py": 10,
+    "src/restic_common.py": 11,
     "src/restore.py": 12,
     "src/secret_store.py": 1,
-    "src/sync_repository_to_google_drive.ps1": 6,
     "src/verify_my_drive_cloud_repository.ps1": 3,
 }
 
@@ -679,43 +680,6 @@ class PasswordSourceSweepOnACopyTests(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text('const x = "--password-command";\n', encoding="utf-8")
         self.assertEqual([], password_source_problems(self.copy))
-
-
-class RetiredMirrorTests(unittest.TestCase):
-    """src/sync_repository_to_google_drive.ps1 is retired and never shipped, but it is still in the tree and opens the backups with
-    their saved password, so it must refuse backups without one before it reads or starts anything else."""
-
-    def test_the_retired_mirror_refuses_backups_without_a_password_before_anything_else(self) -> None:
-        system = os.environ.get("SystemRoot", r"C:\Windows")
-        powershell = Path(system) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-        if os.name != "nt" or not powershell.is_file():
-            self.skipTest("Windows PowerShell 5.1 is unavailable")
-        with tempfile.TemporaryDirectory(prefix="rewindle-retired-mirror-", ignore_cleanup_errors=True) as temp:
-            root = Path(temp)
-            config = root / "backup-config.json"
-            # Nothing else the script checks is there (no repository, no saved password, no Restic): the refusal has to come first.
-            config.write_text(json.dumps({"schema_version": 1, "repository_access": "no_password"}), encoding="utf-8")
-            state = root / "state"
-            destination = root / "destination"
-            environment = dict(os.environ)
-            # The Python step on CI runs under PowerShell 7, whose module path Windows PowerShell 5.1 can't load.
-            environment["PSModulePath"] = str(Path(system) / "System32" / "WindowsPowerShell" / "v1.0" / "Modules")
-            completed = subprocess.run(
-                [
-                    str(powershell), "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
-                    str(PROJECT / "src" / "sync_repository_to_google_drive.ps1"), "-ConfigPath", str(config),
-                    "-DestinationRoot", str(destination), "-StateRoot", str(state), "-ValidateOnly",
-                ],
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", env=environment,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=120, check=False,
-            )
-            output = completed.stdout + completed.stderr
-            self.assertEqual(1, completed.returncode, output)
-            # Windows PowerShell wraps a long error at the console width, even inside a word.
-            refusal = "This retired local mirror copies only backups that have a password. These backups have none, so it stops here."
-            self.assertIn("".join(refusal.split()), "".join(output.split()), output)
-            self.assertFalse(state.exists())
-            self.assertFalse(destination.exists())
 
 
 class FakeContractTests(unittest.TestCase):

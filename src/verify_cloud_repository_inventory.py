@@ -6,12 +6,19 @@ in process-scoped environment variables and never cross this helper's command
 line. Successful evidence contains only aggregate counts and cryptographic
 fingerprints; object IDs and repository paths remain in the private run folder.
 
-The comparison runs the cheap checks first. The local repository sits in a
-streamed Google Drive folder, so reading a file downloads it. The helper
-therefore lists the local files without reading any of them, compares paths
-and sizes with the Drive inventory, and reads every local file once for
-MD5 and SHA-256 only when those all match. A missing, extra or resized file
-fails in moments instead of after the whole repository has been read.
+The local repository sits in a streamed Google Drive folder, so reading a file
+downloads it. Restic names every file except ``config`` after the SHA-256 of
+its bytes (under data/, index/, keys/, locks/ and snapshots/), and Drive
+reports the SHA-256 of what it holds. The helper therefore lists the local
+files without reading them, compares paths and sizes with the Drive inventory,
+and requires Drive's SHA-256 of each such file to equal its name. That shows
+Drive holds exactly the bytes Restic wrote. Only the other files, ``config``
+among them, are read, for MD5 and SHA-256.
+
+When the only differences are files that Drive doesn't have yet, holds a
+shorter version of, or still has although this PC no longer does, the failure
+also says how many of each and how many bytes are outstanding (``pending``), so
+that the check can wait while Google Drive for desktop finishes uploading.
 """
 
 from __future__ import annotations
@@ -28,15 +35,25 @@ from typing import Any, Iterable, Mapping, NamedTuple
 
 MD5_PATTERN = re.compile(r"[0-9a-f]{32}")
 SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
+# The files Restic names after the SHA-256 of their bytes; the name is group 1.
+CONTENT_NAMED_PATTERN = re.compile(
+    r"(?:data/[0-9a-f]{2}|index|keys|locks|snapshots)/([0-9a-f]{64})"
+)
 
 
 class InventoryError(RuntimeError):
     """Fail-closed inventory verification error with a non-sensitive category."""
 
-    def __init__(self, category: str, count: int = 0) -> None:
+    def __init__(
+        self,
+        category: str,
+        count: int = 0,
+        pending: dict[str, int] | None = None,
+    ) -> None:
         super().__init__(category)
         self.category = category
         self.count = count
+        self.pending = pending
 
 
 def _is_safe_relative_path(value: str) -> bool:
@@ -105,12 +122,25 @@ def local_listing(repository: Path) -> dict[str, LocalFile]:
     return entries
 
 
+def content_name(relative: str) -> str | None:
+    """The SHA-256 a file is named after, or None for a file not named that way."""
+    match = CONTENT_NAMED_PATTERN.fullmatch(relative)
+    return match.group(1) if match else None
+
+
 def hash_local_files(
     listing: Mapping[str, LocalFile],
 ) -> dict[str, dict[str, Any]]:
-    """Read each listed file once; refuse a file that changed since the listing."""
+    """Read once each listed file whose name doesn't say what it contains.
+
+    A file named after its SHA-256 keeps only its size here, so nothing is read
+    from it. Refuse a file that changed since the listing.
+    """
     entries: dict[str, dict[str, Any]] = {}
     for relative, local_file in listing.items():
+        if content_name(relative) is not None:
+            entries[relative] = {"size": local_file.size}
+            continue
         try:
             length, md5, sha256 = _hash_file(local_file.path)
         except FileNotFoundError as error:
@@ -232,12 +262,23 @@ def compare_paths_and_sizes(
         for relative in expected.keys() & observed.keys()
         if expected[relative] != observed[relative]
     }
+    # What an upload still in progress looks like: nothing Drive holds is longer
+    # than the file on this PC.
+    pending = None
+    if all(observed[relative] < expected[relative] for relative in resized):
+        pending = {
+            "missing": len(missing),
+            "extra": len(extra),
+            "short": len(resized),
+            "bytes": sum(expected[relative] for relative in missing)
+            + sum(expected[relative] - observed[relative] for relative in resized),
+        }
     if missing:
-        raise InventoryError("cloud_files_missing", len(missing))
+        raise InventoryError("cloud_files_missing", len(missing), pending)
     if extra:
-        raise InventoryError("cloud_files_extra", len(extra))
+        raise InventoryError("cloud_files_extra", len(extra), pending)
     if resized:
-        raise InventoryError("cloud_size_mismatch", len(resized))
+        raise InventoryError("cloud_size_mismatch", len(resized), pending)
 
 
 def _sizes(entries: Mapping[str, Mapping[str, Any]]) -> dict[str, int]:
@@ -249,26 +290,26 @@ def compare_inventories(
     observed: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     compare_paths_and_sizes(_sizes(expected), _sizes(observed))
-    mismatched = {
-        relative
-        for relative in expected
-        if expected[relative] != observed[relative]
-    }
+    mismatched = set()
+    for relative, entry in expected.items():
+        name = content_name(relative)
+        held = observed[relative]
+        if name is not None:
+            if held["sha256"] != name:
+                mismatched.add(relative)
+        elif (entry["md5"], entry["sha256"]) != (held["md5"], held["sha256"]):
+            mismatched.add(relative)
     if mismatched:
         raise InventoryError("cloud_content_mismatch", len(mismatched))
 
-    expected_fingerprint = _fingerprint(expected)
-    observed_fingerprint = _fingerprint(observed)
-    if expected_fingerprint != observed_fingerprint:
-        raise InventoryError("inventory_fingerprint_mismatch")
     return {
         "schema_version": 1,
         "state": "verified",
         "exact_file_inventory_verified": True,
-        "path_case_size_md5_sha256_verified": True,
+        "path_case_size_sha256_verified": True,
         "files": len(expected),
         "bytes": sum(int(entry["size"]) for entry in expected.values()),
-        "inventory_fingerprint_sha256": expected_fingerprint,
+        "inventory_fingerprint_sha256": _fingerprint(observed),
         "cloud_objects_with_ids": len(observed),
         "missing_files": 0,
         "extra_files": 0,
@@ -329,17 +370,14 @@ def main(arguments: Iterable[str] | None = None) -> int:
         )
         return 0
     except InventoryError as error:
-        print(
-            json.dumps(
-                {
-                    "state": "failed",
-                    "category": error.category,
-                    "count": error.count,
-                },
-                sort_keys=True,
-                separators=(",", ":"),
-            )
-        )
+        failure = {
+            "state": "failed",
+            "category": error.category,
+            "count": error.count,
+        }
+        if error.pending is not None:
+            failure["pending"] = error.pending
+        print(json.dumps(failure, sort_keys=True, separators=(",", ":")))
         return 2
     except (KeyError, OSError, TypeError, ValueError):
         print(

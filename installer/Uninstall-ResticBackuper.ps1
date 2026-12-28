@@ -2,6 +2,8 @@
 param(
     [switch]$Unattended,
     [string]$ExpectedUserSid,
+    # Given by the script to the elevated copy it starts: wait for Enter before that copy's window closes.
+    [switch]$PauseBeforeClosing,
     # Machine-readable setup backend; see docs/setup-contract.md.
     [string]$ProgressPath
 )
@@ -404,6 +406,10 @@ function Invoke-SelfElevation {
     if ($Unattended) {
         $arguments += '-Unattended'
     }
+    else {
+        # The elevated copy gets a window of its own, so it waits for Enter before that window closes.
+        $arguments += '-PauseBeforeClosing'
+    }
     $process = Start-Process `
         -FilePath $windowsPowerShell `
         -ArgumentList $arguments `
@@ -412,6 +418,15 @@ function Invoke-SelfElevation {
         -Wait `
         -PassThru
     exit $process.ExitCode
+}
+
+# The elevated copy that Invoke-SelfElevation starts has a window of its own, which closes the moment the script ends and
+# takes with it what was removed and kept, or why nothing was. It waits for Enter first. An unattended run never waits, and
+# neither does one in a console the person opened (nothing passes it -PauseBeforeClosing).
+function Wait-BeforeClosing {
+    if (-not $PauseBeforeClosing -or $Unattended) { return }
+    Write-Host ''
+    try { [void](Read-Host 'Press Enter to close this window') } catch { }
 }
 
 function Get-NormalizedPath {
@@ -569,6 +584,229 @@ function Import-TrustedScheduledTasksModule {
 # Returns the runtime manifest when the program folder is there and provably Rewindle's. With -AllowMissing, a missing folder
 # returns $false instead of stopping, so the leftovers of a removed program folder can still be cleaned up
 # (see Test-UninstallLeftovers).
+function Test-EmptyFolder {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $false }
+    if ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+    return @(Get-ChildItem -LiteralPath $Path -Force | Select-Object -First 1).Count -eq 0
+}
+
+# Removes everything in a folder of the program folder that can be removed, except the files -Keep, and returns what is left: the
+# files and folders that could not be removed, and every reparse point, which is never followed or removed. The installer's
+# rollback removes a failed install the same way.
+function Remove-RuntimeContent {
+    param(
+        [Parameter(Mandatory)][string]$Directory,
+        [Parameter(Mandatory)][string[]]$Keep
+    )
+    $left = [Collections.Generic.List[IO.FileSystemInfo]]::new()
+    $folder = [IO.DirectoryInfo]::new($Directory)
+    try {
+        $entries = $folder.GetFileSystemInfos()
+    }
+    catch {
+        $left.Add($folder)
+        return ,$left
+    }
+    foreach ($entry in $entries) {
+        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            $left.Add($entry)
+        }
+        elseif ($entry -is [IO.DirectoryInfo]) {
+            $inner = Remove-RuntimeContent -Directory $entry.FullName -Keep $Keep
+            if ($inner.Count -gt 0) {
+                $left.AddRange($inner)
+            }
+            else {
+                try { $entry.Delete() } catch { $left.Add($entry) }
+            }
+        }
+        elseif ($entry.FullName -notin $Keep) {
+            try {
+                $entry.Attributes = [IO.FileAttributes]::Normal
+                $entry.Delete()
+            }
+            catch {
+                $left.Add($entry)
+            }
+        }
+    }
+    return ,$left
+}
+
+# Removes the program folder, this uninstaller and runtime-manifest.json last: while anything else is left, both stay, so that
+# Installed apps, whose entry runs the script, can run it again. A folder that only some program still has as its working folder
+# is left empty, which counts as removed. Returns how many files or folders could not be removed.
+function Remove-ProgramFolder {
+    param([Parameter(Mandatory)][string]$Path)
+    # In this order: the script is refused in a folder that no longer has the list of its files.
+    $last = @((Join-Path $Path 'Uninstall-ResticBackuper.ps1'), (Join-Path $Path 'runtime-manifest.json'))
+    Set-Location -LiteralPath $systemDirectory
+    [Environment]::CurrentDirectory = $systemDirectory
+    $left = 0
+    # Each attempt after the first waits half a second: a program that was just stopped, or one it started (a web view
+    # helper), can keep a file or its working folder open a moment longer.
+    for ($attempt = 1; $attempt -le 10; $attempt++) {
+        if (-not [IO.Directory]::Exists($Path)) { return 0 }
+        if ($attempt -gt 1) { Start-Sleep -Milliseconds 500 }
+        $remaining = Remove-RuntimeContent -Directory $Path -Keep $last
+        $left = $remaining.Count
+        if ($left -eq 0) {
+            try {
+                foreach ($file in $last) {
+                    if ([IO.File]::Exists($file)) {
+                        [IO.File]::SetAttributes($file, [IO.FileAttributes]::Normal)
+                        [IO.File]::Delete($file)
+                    }
+                }
+            }
+            catch {
+                $left = 1
+                continue
+            }
+            try { [IO.Directory]::Delete($Path); return 0 } catch { }
+        }
+    }
+    return $left
+}
+
+# A change Rewindle started and hasn't finished, or $null. The engine starts no backup while its record is there, and only the
+# installation that started it can finish it.
+function Get-UnfinishedChange {
+    foreach ($change in @(
+        @('source-update.journal.json', 'changing your backup folders', 'Open Rewindle and choose Repair interrupted folder change (in an earlier version, add or remove a folder instead)'),
+        @('repository-relocation.journal.json', 'moving your backups', 'Open Rewindle and choose Repair interrupted move'),
+        @('credential-rotation.journal.json', 'changing your backup keys', 'Open Rewindle, run the Recovery readiness check and choose Resume key rotation'),
+        @('plan-migration.journal.json', 'changing your backup settings', 'Open Rewindle and let it finish')
+    )) {
+        if (Test-Path -LiteralPath (Join-Path $stateRoot $change[0]) -PathType Leaf) {
+            return [pscustomobject]@{
+                message = "Rewindle hasn't finished $($change[1]), and removing it now would cut that off. $($change[2]), then uninstall."
+            }
+        }
+    }
+    return $null
+}
+
+# Every restore, move, clean-up and key change holds run.lock while it works, so removing the program then would cut it off.
+# Returns the lock, which is held until the uninstaller ends so that none can start meanwhile, or $null when there is none to
+# take. A backup that was just stopped lets go within moments.
+function Enter-UninstallRunLock {
+    $file = Join-Path $stateRoot 'run.lock'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $null }
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    while ($true) {
+        $stream = $null
+        try {
+            $stream = [IO.File]::Open($file, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
+            $stream.Lock(0, 1)
+            return $stream
+        }
+        catch {
+            if ($null -ne $stream) { $stream.Dispose() }
+            if ([DateTime]::UtcNow -ge $deadline) {
+                Stop-UninstallValidation -Code 'operation_running' `
+                    -Message 'Rewindle is restoring, moving or cleaning up your backups, so nothing was removed. Try again when it finishes.' `
+                    -Console "Another Rewindle operation holds $file; nothing was removed."
+            }
+            Start-Sleep -Milliseconds 500
+        }
+    }
+}
+
+# The local time of day (HH:mm) a task trigger's start means, or $null when it can't be read. 0.2.0-alpha.1 and alpha.2 kept
+# New-ScheduledTaskTrigger's own start, which is in UTC ("...T05:00:00Z" for 02:00 at UTC-3); one without an offset is already
+# a local clock time.
+function ConvertTo-LocalTimeOfDay {
+    param([string]$StartBoundary)
+    if ($StartBoundary -match '(Z|[+-]\d{2}:\d{2})$') {
+        $invariant = [Globalization.CultureInfo]::InvariantCulture
+        $moment = [DateTimeOffset]::MinValue
+        if (-not [DateTimeOffset]::TryParse($StartBoundary, $invariant, [Globalization.DateTimeStyles]::None, [ref]$moment)) { return $null }
+        return $moment.ToLocalTime().ToString('HH:mm', $invariant)
+    }
+    if ($StartBoundary -match 'T([01]\d|2[0-3]):([0-5]\d)') { return $Matches[1] + ':' + $Matches[2] }
+    return $null
+}
+
+# The choices of a backup task beyond its time, which Edit schedule sets: its days (null for every day), whether automatic
+# backups are on, catch-up, wake and the two battery choices. $null when the task doesn't say them.
+function Get-TaskScheduleChoices {
+    param([object]$Task)
+    try {
+        $settings = $Task.Settings
+        $trigger = @($Task.Triggers)[0]
+        $days = $null
+        if ($null -ne $trigger.PSObject.Properties['DaysOfWeek']) {
+            $names = @('Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat')
+            $mask = [int]$trigger.DaysOfWeek
+            $days = @(0..6 | Where-Object { $mask -band (1 -shl $_) } | ForEach-Object { $names[$_] })
+            if ($days.Count -eq 0) { return $null }
+        }
+        return [ordered]@{
+            days = $days
+            enabled = [bool]$settings.Enabled
+            start_when_available = [bool]$settings.StartWhenAvailable
+            wake_to_run = [bool]$settings.WakeToRun
+            allow_start_on_batteries = -not [bool]$settings.DisallowStartIfOnBatteries
+            stop_if_going_on_batteries = [bool]$settings.StopIfGoingOnBatteries
+        }
+    }
+    catch {
+        return $null
+    }
+}
+
+# The folders, the schedule and the open-file setting of this installation, for the next Setup to start from. The state folder is
+# kept, and only one that Administrators or SYSTEM own is written to: any account can create that folder, and put a link in it.
+function Save-PreviousSetup {
+    param(
+        [object]$Configuration,
+        [object]$BackupTask
+    )
+    try {
+        if ($null -eq $Configuration -or -not (Test-Path -LiteralPath $stateRoot -PathType Container)) { return }
+        if ((Get-Item -LiteralPath $stateRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+        if ((Get-FeedOwnerSid -Path $stateRoot) -cnotin @('S-1-5-32-544', 'S-1-5-18')) { return }
+        $own = $stateRoot.TrimEnd('\') + '\'
+        $sources = @(
+            foreach ($source in @($Configuration.sources)) {
+                # The restore canary is Rewindle's own folder, not one the person chose.
+                if ($source -is [string] -and -not ($source.TrimEnd('\') + '\').StartsWith($own, [StringComparison]::OrdinalIgnoreCase)) {
+                    $source
+                }
+            }
+        )
+        if ($sources.Count -eq 0) { return }
+        $schedule = $null
+        $choices = $null
+        if ($null -ne $BackupTask) {
+            $trigger = @($BackupTask.Triggers)[0]
+            if ($null -ne $trigger) {
+                $schedule = ConvertTo-LocalTimeOfDay -StartBoundary ([string]$trigger.StartBoundary)
+            }
+            $choices = Get-TaskScheduleChoices -Task $BackupTask
+        }
+        $record = [ordered]@{
+            schema_version = 1
+            removed_utc = [DateTime]::UtcNow.ToString('o')
+            sources = $sources
+            schedule = $schedule
+            schedule_choices = $choices
+            use_vss = [bool]$Configuration.use_vss
+        }
+        $path = Join-Path $stateRoot 'previous-setup.json'
+        if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
+        $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($record | ConvertTo-Json -Depth 4))
+        $stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try { $stream.Write($bytes, 0, $bytes.Length) }
+        finally { $stream.Dispose() }
+    }
+    catch {
+        Write-Warning "Could not note this installation's folders and schedule for the next setup: $($_.Exception.Message)"
+    }
+}
+
 function Assert-OwnedRuntime {
     param([switch]$AllowMissing)
     $expected = Get-NormalizedPath (Join-Path $programFilesRoot $productName)
@@ -585,6 +823,10 @@ function Assert-OwnedRuntime {
             -Console "Rewindle is not installed: $actual does not exist."
     }
     Assert-NormalDirectory -Path $actual
+    # An empty folder holds nothing of anyone's: a removal leaves one when a program still had it as its working folder.
+    if ($AllowMissing -and (Test-EmptyFolder -Path $actual)) {
+        return $false
+    }
 
     $notOwned = 'Rewindle could not confirm that the program folder is its own, so nothing was removed.'
     $manifestPath = Join-Path $actual 'runtime-manifest.json'
@@ -831,6 +1073,35 @@ function Get-RecordedRepositoryAccess {
     return $null
 }
 
+# Stops the given tasks that are running and waits for them to end, for up to 20 seconds.
+function Stop-UninstallTasks {
+    param(
+        [object[]]$Task,
+        [string[]]$Name
+    )
+    foreach ($item in $Task) {
+        if ($item -and $item.State -eq 'Running') {
+            Stop-ScheduledTask -InputObject $item -ErrorAction Stop
+        }
+    }
+    $stopDeadline = [DateTime]::UtcNow.AddSeconds(20)
+    foreach ($taskName in $Name) {
+        while ([DateTime]::UtcNow -lt $stopDeadline) {
+            $currentTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+            if (-not $currentTask -or $currentTask.State -ne 'Running') {
+                break
+            }
+            Start-Sleep -Milliseconds 250
+        }
+        $currentTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+        if ($currentTask -and $currentTask.State -eq 'Running') {
+            Stop-UninstallValidation -Code 'process_not_stopped' `
+                -Message 'Rewindle is still running a task and would not stop, so its program files were kept. Try again in a few minutes.' `
+                -Console "Scheduled task did not stop; runtime is preserved: $taskName"
+        }
+    }
+}
+
 # What an uninstall keeps, so a setup program can tell the user. A path is null when it is not known. Backups without a password
 # have no recovery key, so that path is reported only for backups with one (repository_access says which kind these are; it is
 # null when the configuration names a kind this program doesn't know).
@@ -855,6 +1126,37 @@ function Get-KeptData {
         $kept['cloud_verification_root'] = $cloudVerificationRoot
     }
     return $kept
+}
+
+# The folders and files the person left out of their backups go with the program folder, so they are saved in the state
+# folder, which an uninstall keeps, for a reinstall that continues this plan (Get-KeptExclusions in
+# Install-ResticBackuper.ps1, which checks each one again). With nothing left out no such file is kept. It never stops an
+# uninstall.
+function Save-KeptExclusions {
+    if ($null -eq $script:configuration) { return }
+    $property = $script:configuration.PSObject.Properties['excluded_paths']
+    $leftOut = @(if ($null -ne $property -and $null -ne $property.Value) { $property.Value })
+    try {
+        if (-not (Test-Path -LiteralPath $stateRoot -PathType Container) -or
+            ((Get-Item -LiteralPath $stateRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            if ($leftOut.Count -eq 0) { return }
+            throw "The state folder is not a normal folder: $stateRoot"
+        }
+        $path = Join-Path $stateRoot 'left-out.json'
+        [IO.File]::Delete($path)
+        if ($leftOut.Count -eq 0) { return }
+        $saved = [ordered]@{
+            schema_version = 1
+            plan_id = [string]$script:configuration.plan_id
+            excluded_paths = $leftOut
+        }
+        [IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject $saved -Depth 3), [Text.UTF8Encoding]::new($false))
+    }
+    catch {
+        Write-Warning "Could not save the list of folders and files left out of the backups: $($_.Exception.Message)"
+        Add-UninstallWarning -Code 'left_out_not_saved' `
+            -Message "The list of folders and files you left out of your backups couldn't be saved. If you install Rewindle again, leave them out again on the Protection page."
+    }
 }
 
 function Write-UninstallFailure {
@@ -909,6 +1211,7 @@ function Complete-UninstallFeed {
 
 $configuration = $null
 $progressOpened = $false
+$runLock = $null
 try {
     if ($ProgressPath -and (Test-Administrator)) {
         Open-ProgressFeed -Path $ProgressPath -ExpectedSid $ExpectedUserSid
@@ -931,11 +1234,12 @@ try {
     Import-TrustedScheduledTasksModule
 
     $runtimePresent = [bool](Assert-OwnedRuntime -AllowMissing)
-    if (-not $runtimePresent -and -not (Test-UninstallLeftovers)) {
+    $emptyFolder = -not $runtimePresent -and (Test-EmptyFolder -Path $installRoot)
+    if (-not $runtimePresent -and -not $emptyFolder -and -not (Test-UninstallLeftovers)) {
         $null = Assert-OwnedRuntime
     }
     if (-not $runtimePresent) {
-        Write-Warning "The program folder $installRoot is already gone; removing the Installed apps entry, shortcut and tasks it left behind."
+        Write-Warning "The program files in $installRoot are already gone; removing what they left behind."
     }
     $configurationPath = Join-Path $installRoot 'backup-config.json'
     if (Test-Path -LiteralPath $configurationPath -PathType Leaf) {
@@ -962,10 +1266,14 @@ try {
     $cloudTaskCandidate = Get-ScheduledTask `
         -TaskName $cloudVerificationTaskName `
         -ErrorAction SilentlyContinue
-    if ($null -ne $cloudTaskCandidate -and -not $runtimePresent) {
-        # Leftovers of a removed program folder: the configuration that names the repository went with it, so the task is
-        # matched on everything else it must hold: this product's launcher, or its verifier, configuration and protected
-        # evidence folder, a well-formed repository ID, and this account as its principal.
+    # Only while the backup plan is still Google Drive can the task be matched against its repository. Moving the backups to
+    # another drive leaves the task registered, and a removed program folder took its configuration with it.
+    $drivePlan = $runtimePresent -and $null -ne $configuration -and
+        $configuration.PSObject.Properties.Name -contains 'repository_storage_mode' -and
+        [string]$configuration.repository_storage_mode -ceq 'google_drivefs_stream'
+    if ($null -ne $cloudTaskCandidate -and -not $drivePlan) {
+        # The task is then matched on everything else it must hold: this product's launcher, or its verifier, configuration
+        # and protected evidence folder, a well-formed repository ID, and this account as its principal.
         $cloudExpectation = Get-CloudTaskExpectation -Task $cloudTaskCandidate
         $cloudTask = Assert-OwnedTask `
             -TaskName $cloudVerificationTaskName `
@@ -980,12 +1288,6 @@ try {
     }
     elseif ($null -ne $cloudTaskCandidate) {
         $cloudNotOwned = 'The Google Drive verification task does not belong to this Rewindle installation, so nothing was removed.'
-        if ($null -eq $configuration -or
-            [string]$configuration.repository_storage_mode -cne
-                'google_drivefs_stream') {
-            Stop-UninstallValidation -Code 'cloud_task_not_owned' -Message $cloudNotOwned `
-                -Console 'The Google Drive verification task lacks matching protected configuration.'
-        }
         $repositoryStatePath = Join-Path $stateRoot 'repository.json'
         if (-not (Test-Path -LiteralPath $repositoryStatePath -PathType Leaf)) {
             Stop-UninstallValidation -Code 'cloud_task_not_owned' -Message $cloudNotOwned `
@@ -1015,6 +1317,21 @@ try {
         }
     }
 
+    # With the program files gone there is nothing left to finish it with; the next install sets its record aside.
+    $unfinished = if ($runtimePresent) { Get-UnfinishedChange } else { $null }
+    if ($null -ne $unfinished) {
+        if ($Unattended) {
+            Stop-UninstallValidation -Code 'unfinished_change' `
+                -Message ("$($unfinished.message) If it can't finish, remove Rewindle from Windows Settings (Apps, " +
+                    'Installed apps), which asks whether to remove it anyway.') `
+                -Console "$($unfinished.message) Nothing was removed."
+        }
+        Write-Warning $unfinished.message
+        if ((Read-Host 'Remove Rewindle anyway? The next install sets the unfinished change aside. [y/N]') -notmatch '^(?i)y(?:es)?$') {
+            throw 'Uninstall cancelled before any changes were made.'
+        }
+    }
+
     if (-not $Unattended) {
         Write-Host ''
         Write-Host "$productDisplayName uninstall" -ForegroundColor Cyan
@@ -1036,35 +1353,20 @@ try {
         }
     }
     Complete-UninstallPhase 'preflight'
+    Save-KeptExclusions
 
     Start-UninstallPhase 'stop'
-    foreach ($task in @($cloudTask, $dashboardTask, $backupTask)) {
-        if ($task -and $task.State -eq 'Running') {
-            Stop-ScheduledTask -InputObject $task -ErrorAction Stop
-        }
-    }
-    $stopDeadline = [DateTime]::UtcNow.AddSeconds(20)
-    foreach ($taskName in @(
-        $cloudVerificationTaskName,
-        $dashboardTaskName,
-        $backupTaskName
-    )) {
-        while ([DateTime]::UtcNow -lt $stopDeadline) {
-            $currentTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-            if (-not $currentTask -or $currentTask.State -ne 'Running') {
-                break
-            }
-            Start-Sleep -Milliseconds 250
-        }
-        $currentTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-        if ($currentTask -and $currentTask.State -eq 'Running') {
-            Stop-UninstallValidation -Code 'process_not_stopped' `
-                -Message 'Rewindle is still running a task and would not stop, so its program files were kept. Try again in a few minutes.' `
-                -Console "Scheduled task did not stop; runtime is preserved: $taskName"
-        }
-    }
-    Stop-OwnedProcesses -ProcessName 'ResticBackuperDashboard' -ExpectedExecutable $dashboardExecutable
+    Stop-UninstallTasks -Task @($cloudTask, $backupTask) -Name @($cloudVerificationTaskName, $backupTaskName)
     Stop-OwnedProcesses -ProcessName 'ResticBackuperTaskLauncher' -ExpectedExecutable (Join-Path $installRoot 'ResticBackuperTaskLauncher.exe')
+    # The dashboard stays open when a restore or move turns out to be running.
+    if ($runtimePresent) {
+        $runLock = Enter-UninstallRunLock
+    }
+    Stop-UninstallTasks -Task @($dashboardTask) -Name @($dashboardTaskName)
+    Stop-OwnedProcesses -ProcessName 'ResticBackuperDashboard' -ExpectedExecutable $dashboardExecutable
+    if ($runtimePresent) {
+        Save-PreviousSetup -Configuration $configuration -BackupTask $backupTask
+    }
     Complete-UninstallPhase 'stop'
 
     Start-UninstallPhase 'tasks'
@@ -1076,15 +1378,19 @@ try {
     }
     Complete-UninstallPhase 'tasks'
 
-    if ($runtimePresent) {
+    if ($runtimePresent -or $emptyFolder) {
         Start-UninstallPhase 'program_files'
         $resolved = Get-NormalizedPath $installRoot
         $expected = Get-NormalizedPath (Join-Path $programFilesRoot $productName)
         if ($resolved -ne $expected) {
             throw "Install path changed during uninstall: $resolved"
         }
-        Set-Location -LiteralPath $systemDirectory
-        Remove-Item -LiteralPath $resolved -Recurse -Force
+        $left = Remove-ProgramFolder -Path $resolved
+        if ($left -gt 0) {
+            Stop-UninstallValidation -Code 'program_files_removal_failed' `
+                -Message 'Some of Rewindle''s program files are in use, so they were kept. Restart Windows, then uninstall Rewindle again.' `
+                -Console "$left files or folders in $resolved could not be removed."
+        }
         Complete-UninstallPhase 'program_files'
     }
     else {
@@ -1138,7 +1444,7 @@ try {
     }
 
     Start-UninstallPhase 'verification'
-    if (Test-Path -LiteralPath $installRoot) {
+    if ((Test-Path -LiteralPath $installRoot) -and -not (Test-EmptyFolder -Path $installRoot)) {
         Stop-UninstallValidation -Code 'verification_failed' `
             -Message 'Setup finished, but could not confirm that the Rewindle program files are gone.' `
             -Console "Uninstall verification failed: $installRoot still exists."
@@ -1178,7 +1484,7 @@ try {
         operation = 'uninstall'
         install_root = $installRoot
         removed = [ordered]@{
-            install_root = $runtimePresent
+            install_root = $runtimePresent -or $emptyFolder
             scheduled_tasks = @($removedTasks)
             start_menu_shortcut = $shortcutRemoved
             installed_apps_entry = $registrationRemoved
@@ -1190,8 +1496,22 @@ try {
 }
 catch {
     Write-UninstallFailure -ErrorRecord $_
+    if ($PauseBeforeClosing) {
+        # Written here rather than thrown: the finally block, which waits, runs before a thrown error is shown.
+        Write-Host $_.Exception.Message -ForegroundColor Red
+        # The window opened from Installed apps has no progress feed, so what to do next, and whether backups still run, are
+        # said here.
+        $finding = Get-UninstallFinding -ErrorRecord $_
+        if ($null -ne $finding) { Write-Host $finding.message -ForegroundColor Yellow }
+        if ($removedTasks -contains $backupTaskName) {
+            Write-Host 'Scheduled backups are off until Rewindle is installed again.' -ForegroundColor Yellow
+        }
+        exit 1
+    }
     throw
 }
 finally {
+    if ($null -ne $runLock) { $runLock.Dispose() }
     Complete-UninstallFeed
+    Wait-BeforeClosing
 }

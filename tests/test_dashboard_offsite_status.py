@@ -1125,13 +1125,13 @@ class DashboardOffsiteStatusTests(unittest.TestCase):
         self.assertIn('offsite["nextStep"] = status == null ? string.Empty : status.NextStep ?? string.Empty;', host)
         self.assertRegex(types, r"/\*\* [^\n]*Additive: an older host does not send it\. \*/\n\s+nextStep\?: string;")
         self.assertIn("cloud.kind === 'Failed' ? cloud.nextStep?.trim() || `Make sure", card)
-        self.assertIn("status.Kind == OffsiteStatusKind.Failed && !string.IsNullOrEmpty(status.NextStep)", window)
+        self.assertIn("(status.Kind == OffsiteStatusKind.Failed || status.CheckNotScheduled) && !string.IsNullOrEmpty(status.NextStep)", window)
         self.assertIn('"Off-site copy detail: " + offsiteDetail', window)
         # The page shows the next step on a line of its own, so a failed check's details reach it without the next step the
         # settings card adds to them.
         web_state = host[host.index("private Dictionary<string, object> BuildWebOffsiteState(") :]
         web_state = web_state[: web_state.index("\n        }\n")]
-        self.assertIn('offsite["detail"] = status != null && status.Kind == OffsiteStatusKind.Failed', web_state)
+        self.assertIn('offsite["detail"] = status != null && (status.Kind == OffsiteStatusKind.Failed || status.CheckNotScheduled)', web_state)
         self.assertIn("? status.StatusDetail ?? string.Empty", web_state)
         # An overdue check always reads as overdue, so the reader has no waiting words for it that could never be shown.
         self.assertNotIn("more than two days old. The next check will renew it.", telemetry)

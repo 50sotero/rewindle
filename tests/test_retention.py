@@ -248,6 +248,7 @@ class Harness:
             expected_remove_set_sha256=remove_sha or document["remove_set_sha256"],
             expected_remove_count=document["remove_count"] if count is None else count,
             confirm_earlier_changes=confirm,
+            request_nonce="a" * 64,
         )
 
 
